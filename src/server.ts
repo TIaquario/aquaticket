@@ -26,6 +26,7 @@ import { pinpadService } from './services/hardware/PinpadService';
 import { getCliSitefService } from './services/payment/CliSitefService';
 import { CustomerAuthService } from './services/CustomerAuthService';
 import { authenticateCustomer, generateCustomerToken } from './middleware/customerAuth';
+import { publicRoutes } from './routes/public.routes';
 
 const server = fastify({ logger: true });
 const accessControl = new AccessControlEngine();
@@ -51,6 +52,9 @@ server.register(fastifyStatic, {
   root: path.join(process.cwd(), 'reports'),
   prefix: '/reports/files/',
 });
+
+// Registrar rotas públicas da API
+server.register(publicRoutes);
 
 // Configurar Socket.IO para WebSocket
 server.ready().then(() => {
