@@ -1,0 +1,298 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model ApiKey {
+  id          String    @id
+  name        String
+  key         String    @unique
+  isActive    Boolean   @default(true)
+  rateLimit   Int       @default(100)
+  description String?
+  lastUsedAt  DateTime?
+  usageCount  Int       @default(0)
+  createdBy   String
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime
+}
+
+model Coupon {
+  id            String       @id
+  code          String       @unique
+  description   String?
+  discountType  DiscountType
+  discountValue Float
+  minPurchase   Float?
+  maxDiscount   Float?
+  maxUses       Int?
+  currentUses   Int          @default(0)
+  isActive      Boolean      @default(true)
+  startsAt      DateTime?
+  expiresAt     DateTime?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime
+
+  @@index([code])
+  @@index([isActive])
+}
+
+model Customer {
+  id                  String            @id
+  email               String            @unique
+  passwordHash        String
+  name                String
+  phone               String?
+  document            String?
+  dateOfBirth         DateTime?
+  isActive            Boolean           @default(true)
+  emailVerified       Boolean           @default(false)
+  emailVerifiedAt     DateTime?
+  resetPasswordToken  String?           @unique
+  resetPasswordExpiry DateTime?
+  lastLoginAt         DateTime?
+  loyaltyPoints       Int               @default(0)
+  totalSpent          Float             @default(0)
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime
+  CustomerAddress     CustomerAddress[]
+  CustomerOrder       CustomerOrder[]
+  Review              Review[]
+  WishlistItem        WishlistItem[]
+
+  @@index([document])
+  @@index([email])
+}
+
+model CustomerAddress {
+  id           String   @id
+  customerId   String
+  label        String
+  street       String
+  number       String
+  complement   String?
+  neighborhood String
+  city         String
+  state        String
+  zipCode      String
+  isDefault    Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime
+  Customer     Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+}
+
+model CustomerOrder {
+  id            String        @id
+  customerId    String
+  orderId       String        @unique
+  paymentStatus PaymentStatus @default(PENDING)
+  paymentMethod String?
+  couponCode    String?
+  discount      Float         @default(0)
+  subtotal      Float
+  total         Float
+  pointsEarned  Int           @default(0)
+  notes         String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime
+  Customer      Customer      @relation(fields: [customerId], references: [id])
+  Order         Order         @relation(fields: [orderId], references: [id])
+
+  @@index([customerId])
+}
+
+model FechamentoCaixa {
+  id                String           @id
+  userId            String
+  dataAbertura      DateTime         @default(now())
+  dataFechamento    DateTime?
+  totalDinheiro     Float            @default(0)
+  totalPix          Float            @default(0)
+  totalDebito       Float            @default(0)
+  totalCredito      Float            @default(0)
+  totalCortesias    Float            @default(0)
+  totalVendido      Float            @default(0)
+  totalCancelado    Float            @default(0)
+  quantidadeVendas  Int              @default(0)
+  quantidadeCancela Int              @default(0)
+  observacoes       String?
+  status            FechamentoStatus @default(ABERTO)
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime
+  User              User             @relation(fields: [userId], references: [id])
+}
+
+model MovimentacaoFiscal {
+  id           String   @id
+  orderId      String   @unique
+  xml          String?
+  status       String
+  contingencia Boolean  @default(false)
+  errorLog     String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime
+  Order        Order    @relation(fields: [orderId], references: [id])
+}
+
+model Order {
+  id                 String              @id
+  userId             String
+  status             OrderStatus         @default(PENDING)
+  total              Float
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime
+  canceledAt         DateTime?
+  canceledBy         String?
+  cancelReason       String?
+  CustomerOrder      CustomerOrder?
+  MovimentacaoFiscal MovimentacaoFiscal?
+  User               User                @relation(fields: [userId], references: [id])
+  OrderItem          OrderItem[]
+  Transaction        Transaction[]
+}
+
+model OrderItem {
+  id             String           @id
+  orderId        String
+  ticketId       String?
+  productId      String?
+  quantity       Int
+  price          Float
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime
+  Order          Order            @relation(fields: [orderId], references: [id])
+  Product        Product?         @relation(fields: [productId], references: [id])
+  Ticket         Ticket?          @relation(fields: [ticketId], references: [id])
+  TicketInstance TicketInstance[]
+}
+
+model Product {
+  id          String      @id
+  name        String
+  description String?
+  price       Float
+  stock       Int
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime
+  OrderItem   OrderItem[]
+}
+
+model Review {
+  id         String   @id
+  customerId String
+  orderId    String
+  rating     Int
+  comment    String?
+  isPublic   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime
+  Customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+  @@index([rating])
+}
+
+model Ticket {
+  id             String         @id
+  name           String         @unique
+  description    String?
+  price          Float
+  stock          Int
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime
+  ticketsPerUnit Int            @default(1)
+  OrderItem      OrderItem[]
+  WishlistItem   WishlistItem[]
+}
+
+model TicketInstance {
+  id          String       @id
+  orderItemId String
+  status      TicketStatus @default(VALID)
+  checkInAt   DateTime?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime
+  maxUses     Int          @default(1)
+  usedCount   Int          @default(0)
+  qrCode      String?      @unique
+  OrderItem   OrderItem    @relation(fields: [orderItemId], references: [id])
+}
+
+model Transaction {
+  id            String   @id
+  orderId       String
+  paymentMethod String
+  amount        Float
+  status        String
+  fiscalData    Json?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime
+  Order         Order    @relation(fields: [orderId], references: [id])
+}
+
+model User {
+  id              String            @id
+  email           String            @unique
+  name            String
+  role            Role              @default(CASHIER)
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime
+  passwordHash    String
+  isActive        Boolean           @default(true)
+  lastLoginAt     DateTime?
+  FechamentoCaixa FechamentoCaixa[]
+  Order           Order[]
+}
+
+model WishlistItem {
+  id         String   @id
+  customerId String
+  ticketId   String
+  createdAt  DateTime @default(now())
+  Customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  Ticket     Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@unique([customerId, ticketId])
+  @@index([customerId])
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED
+}
+
+enum FechamentoStatus {
+  ABERTO
+  FECHADO
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  CANCELED
+}
+
+enum PaymentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  REFUNDED
+}
+
+enum Role {
+  ADMIN
+  CASHIER
+  GATE
+}
+
+enum TicketStatus {
+  VALID
+  USED
+  INVALID
+}

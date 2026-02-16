@@ -1,0 +1,28 @@
+.layout {
+  display: flex;
+  min-height: 100vh;
+}
+
+.layout-content {
+  flex: 1;
+  margin-left: 280px;
+  transition: margin-left 0.3s ease;
+  min-height: 100vh;
+  background: #f3f4f6;
+}
+
+/* Quando sidebar está colapsado */
+body.sidebar-collapsed .layout-content {
+  margin-left: 80px;
+}
+
+/* Mobile: sem margem */
+@media (max-width: 768px) {
+  .layout-content {
+    margin-left: 0;
+  }
+  
+  body.sidebar-collapsed .layout-content {
+    margin-left: 0;
+  }
+}

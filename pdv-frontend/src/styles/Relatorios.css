@@ -1,0 +1,176 @@
+.relatorio-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.relatorio-table thead {
+  background: #f3f4f6;
+  border-bottom: 2px solid #e5e7eb;
+}
+
+.relatorio-table th {
+  padding: 12px;
+  text-align: left;
+  font-weight: 600;
+  color: #374151;
+  border-bottom: 2px solid #d1d5db;
+}
+
+.relatorio-table td {
+  padding: 12px;
+  border-bottom: 1px solid #e5e7eb;
+  color: #4b5563;
+}
+
+.relatorio-table tbody tr:hover {
+  background: #f9fafb;
+}
+
+.relatorio-table .valor {
+  text-align: right;
+  font-family: monospace;
+  font-weight: 500;
+}
+
+.relatorio-table .cancelado {
+  color: #ef4444;
+}
+
+.relatorio-table tfoot {
+  background: #f3f4f6;
+  font-weight: bold;
+}
+
+.relatorio-table .total-row td {
+  padding: 16px 12px;
+  border-top: 2px solid #d1d5db;
+  color: #1f2937;
+}
+
+.table-container {
+  overflow-x: auto;
+  border-radius: 8px;
+  border: 1px solid #e5e7eb;
+}
+
+/* Bar graph for visitantes */
+.bar-graph {
+  width: 100%;
+  height: 20px;
+  background: #f3f4f6;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.bar {
+  height: 100%;
+  background: linear-gradient(90deg, #3b82f6 0%, #2563eb 100%);
+  transition: width 0.3s ease;
+}
+
+/* Tributário */
+.tributario-container {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.tributario-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 20px;
+}
+
+.tributario-card {
+  background: #f9fafb;
+  padding: 20px;
+  border-radius: 10px;
+  border: 1px solid #e5e7eb;
+}
+
+.tributario-card h3 {
+  font-size: 1.1rem;
+  font-weight: bold;
+  color: #1f2937;
+  margin-bottom: 16px;
+  padding-bottom: 8px;
+  border-bottom: 2px solid #e5e7eb;
+}
+
+.tributario-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 0;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.tributario-item:last-child {
+  border-bottom: none;
+}
+
+.tributario-item span {
+  color: #6b7280;
+  font-size: 0.9rem;
+}
+
+.tributario-item strong {
+  color: #1f2937;
+  font-size: 1rem;
+}
+
+.valor-positivo {
+  color: #10b981 !important;
+}
+
+.valor-negativo {
+  color: #ef4444 !important;
+}
+
+.valor-destaque {
+  color: #3b82f6 !important;
+  font-size: 1.2rem !important;
+}
+
+.mt-4 {
+  margin-top: 1.5rem;
+}
+
+/* Badges */
+.badge {
+  padding: 4px 12px;
+  border-radius: 12px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: white;
+}
+
+.badge-admin {
+  background: #8b5cf6;
+}
+
+.badge-cashier {
+  background: #3b82f6;
+}
+
+.badge-gate {
+  background: #10b981;
+}
+
+/* Responsivo */
+@media (max-width: 768px) {
+  .tributario-grid {
+    grid-template-columns: 1fr;
+  }
+  
+  .relatorio-table {
+    font-size: 0.8rem;
+  }
+  
+  .relatorio-table th,
+  .relatorio-table td {
+    padding: 8px;
+  }
+}

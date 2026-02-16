@@ -1,0 +1,85 @@
+@import "tailwindcss";
+
+/* Estilos para impressora térmica 80mm (Epson TM-T20II) */
+.ticket-thermal {
+  background: white;
+  color: black;
+  padding: 5mm;
+}
+
+.ticket-thermal-header {
+  margin-bottom: 3mm;
+}
+
+.ticket-divider {
+  border-bottom: 1px dashed #000;
+  margin: 3mm 0;
+}
+
+/* CSS de impressão para impressora térmica */
+@media print {
+  * {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+  }
+
+  body {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+  }
+
+  /* Esconder elementos não necessários */
+  header, nav, button, input, select, .no-print {
+    display: none !important;
+  }
+
+  /* Configuração da página */
+  @page {
+    size: 80mm auto;
+    margin: 0;
+  }
+
+  /* Ticket térmico */
+  .ticket-thermal {
+    width: 80mm;
+    padding: 5mm;
+    page-break-after: always;
+    font-family: 'Courier New', monospace;
+  }
+
+  .ticket-thermal:last-child {
+    page-break-after: auto;
+  }
+
+  .ticket-divider {
+    border-bottom: 1px dashed #000;
+    margin: 3mm 0;
+  }
+
+  /* QR Code otimizado para térmica */
+  .ticket-thermal svg {
+    width: 50mm !important;
+    height: 50mm !important;
+  }
+
+  /* Ajustes de texto para térmica */
+  .ticket-thermal {
+    font-size: 12px;
+    line-height: 1.3;
+  }
+
+  .ticket-thermal h3 {
+    font-size: 14px;
+    font-weight: bold;
+  }
+
+  .ticket-thermal .text-xs {
+    font-size: 10px;
+  }
+
+  .ticket-thermal .text-sm {
+    font-size: 11px;
+  }
+}
