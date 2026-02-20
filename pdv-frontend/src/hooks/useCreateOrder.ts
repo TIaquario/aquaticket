@@ -16,7 +16,7 @@ interface CreateOrderPayload {
 }
 
 // Define a estrutura da resposta da API em caso de sucesso
-interface GeneratedTicket {
+export interface GeneratedTicket {
   name: string;
   qrToken: string;
 }
@@ -43,7 +43,13 @@ export const useCreateOrder = () => {
     mutationFn: createOrder,
     // Por padrão, o React Query já faz 3 tentativas em caso de falha de rede.
     // Podemos configurar mais se necessário.
-    retry: 3,
+    retry: (failureCount, error) => {
+      if (axios.isAxiosError(error)) {
+        const status = error.response?.status;
+        if (status && status >= 400 && status < 500) return false;
+      }
+      return failureCount < 2;
+    },
     retryDelay: (attemptIndex) => Math.min(1000 * 2 ** attemptIndex, 30000), // Backoff exponencial
   });
 };

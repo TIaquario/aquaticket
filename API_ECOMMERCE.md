@@ -19,7 +19,8 @@ Sistema completo de vendas externas que permite hotéis, agências de turismo e 
 
 ## 🔑 Autenticação
 
-Todas as requisições exigem uma **API Key** no campo `apiKey` do body.
+No fluxo atual do site público, a compra exige **JWT de cliente** (Bearer token).
+A `SITE_PUBLIC_API_KEY` é usada internamente pelo backend (não deve ir do frontend para a API).
 
 ### Como obter uma API Key:
 
@@ -36,29 +37,18 @@ Todas as requisições exigem uma **API Key** no campo `apiKey` do body.
 
 ## 🛒 Endpoint de Compra
 
-### `POST /api/public/tickets/purchase`
+### `POST /api/public/purchase`
 
 **Request:**
 ```json
 {
-  "apiKey": "aqua_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-  "customerName": "João Silva",
-  "customerEmail": "joao@email.com",
-  "customerPhone": "11999999999",
-  "customerDocument": "12345678900",
-  "items": [
+  "tickets": [
     {
       "ticketId": "cmlxxxxxxxxxxxxx",
       "quantity": 2
     }
   ],
-  "paymentMethod": "PIX",
-  "transactionId": "TXN_123456789",
-  "metadata": {
-    "source": "hotel_website",
-    "hotel_name": "Hotel Paradise",
-    "booking_id": "BOOK123"
-  }
+  "paymentMethod": "PIX"
 }
 ```
 
@@ -90,7 +80,7 @@ Todas as requisições exigem uma **API Key** no campo `apiKey` do body.
 
 | Código | Mensagem | Causa |
 |--------|----------|-------|
-| 400 | API Key inválida | Chave não existe ou revogada |
+| 401 | Não autenticado | Token JWT ausente ou inválido |
 | 400 | Rate limit excedido | Muitas requisições em 1 minuto |
 | 400 | Estoque insuficiente | Não há ingressos disponíveis |
 | 400 | Ingresso não encontrado | ticketId inválido |
@@ -100,7 +90,7 @@ Todas as requisições exigem uma **API Key** no campo `apiKey` do body.
 
 ## 🔔 Webhook de Pagamento
 
-### `POST /api/webhooks/payment`
+### `POST /payment/pix/webhook`
 
 Use este endpoint para **confirmar pagamentos assíncronos** (PIX, boleto, etc).
 
@@ -188,7 +178,8 @@ Você precisa do `ticketId` para fazer vendas. Para obter:
 ## 🔒 Segurança
 
 ✅ **Validações Implementadas:**
-- API Key obrigatória e validada a cada request
+- JWT de cliente obrigatório no endpoint de compra
+- API Key do site público validada internamente no backend
 - Rate limiting por chave (padrão: 100 req/min)
 - Validação de estoque em tempo real
 - Verificação de preços no servidor (não confia no cliente)
@@ -208,24 +199,17 @@ Você precisa do `ticketId` para fazer vendas. Para obter:
 
 ```javascript
 async function comprarIngressos() {
-  const response = await fetch('http://localhost:3000/api/public/tickets/purchase', {
+  const response = await fetch('http://localhost:3000/api/public/purchase', {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json'
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${customerToken}`
     },
     body: JSON.stringify({
-      apiKey: process.env.AQUATICKET_API_KEY,
-      customerName: 'João Silva',
-      customerEmail: 'joao@email.com',
-      customerPhone: '11999999999',
-      items: [
+      tickets: [
         { ticketId: 'cmlxxxxxxxxxxxxx', quantity: 2 }
       ],
-      paymentMethod: 'PIX',
-      transactionId: 'TXN_' + Date.now(),
-      metadata: {
-        source: 'hotel_website'
-      }
+      paymentMethod: 'PIX'
     })
   });
 

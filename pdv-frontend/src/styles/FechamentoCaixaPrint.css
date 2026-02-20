@@ -1,0 +1,76 @@
+.cashier-print-receipt {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: 80mm auto;
+    margin: 2mm;
+  }
+
+  body.print-fechamento-caixa * {
+    visibility: hidden !important;
+  }
+
+  body.print-fechamento-caixa .cashier-print-receipt,
+  body.print-fechamento-caixa .cashier-print-receipt * {
+    visibility: visible !important;
+  }
+
+  body.print-fechamento-caixa .cashier-print-receipt {
+    display: block !important;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 78mm;
+    padding: 2mm;
+    color: #000;
+    background: #fff;
+    font-family: "Courier New", monospace;
+    font-size: 13px;
+    line-height: 1.35;
+  }
+
+  .receipt-title {
+    font-weight: 700;
+    text-align: center;
+    font-size: 15px;
+    margin-bottom: 4px;
+  }
+
+  .receipt-title-sm {
+    font-weight: 700;
+    font-size: 13px;
+    margin-bottom: 3px;
+  }
+
+  .receipt-sub {
+    font-size: 12px;
+  }
+
+  .receipt-sep {
+    border-top: 1px dashed #000;
+    margin: 4px 0;
+  }
+
+  .receipt-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 2px 0;
+  }
+
+  .receipt-row.total {
+    font-weight: 700;
+  }
+
+  .receipt-line {
+    margin: 2px 0;
+    word-break: break-word;
+  }
+
+  .receipt-center {
+    text-align: center;
+    font-weight: 700;
+  }
+}

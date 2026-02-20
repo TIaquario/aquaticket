@@ -4,7 +4,15 @@ import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
-const JWT_SECRET = process.env.JWT_SECRET || 'aquaticket-secret-key-change-in-production';
+const getRequiredEnv = (name: string): string => {
+  const value = process.env[name]?.trim();
+  if (!value) {
+    throw new Error(name + ' nao configurado. Defina ' + name + ' no ambiente.');
+  }
+  return value;
+};
+
+const JWT_SECRET: string = getRequiredEnv('JWT_SECRET');
 const JWT_EXPIRES_IN = '12h'; // Token expira em 12 horas (um turno de trabalho)
 const SALT_ROUNDS = 10;
 
@@ -31,6 +39,48 @@ export class AuthService {
   }
 
   /**
+   * Valida senha gerencial de um usuario ADMIN ativo.
+   * Retorna dados do admin que autorizou quando valido.
+   */
+  static async verifyActiveAdminPassword(password: string): Promise<{
+    id: string;
+    email: string;
+    name: string;
+    role: string;
+  } | null> {
+    const normalized = password?.trim();
+    if (!normalized) return null;
+
+    const admins = await prisma.user.findMany({
+      where: {
+        role: 'ADMIN',
+        isActive: true,
+      },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        role: true,
+        passwordHash: true,
+      },
+    });
+
+    for (const admin of admins) {
+      const ok = await bcrypt.compare(normalized, admin.passwordHash);
+      if (ok) {
+        return {
+          id: admin.id,
+          email: admin.email,
+          name: admin.name,
+          role: admin.role,
+        };
+      }
+    }
+
+    return null;
+  }
+
+  /**
    * Gera JWT token
    */
   static generateToken(payload: JWTPayload): string {
@@ -42,7 +92,7 @@ export class AuthService {
    */
   static verifyToken(token: string): JWTPayload {
     try {
-      return jwt.verify(token, JWT_SECRET) as JWTPayload;
+      return jwt.verify(token, JWT_SECRET) as unknown as JWTPayload;
     } catch (error) {
       throw new Error('Token inválido ou expirado');
     }
@@ -219,3 +269,4 @@ export class AuthService {
     return { success: true, message: 'Senha alterada com sucesso' };
   }
 }
+

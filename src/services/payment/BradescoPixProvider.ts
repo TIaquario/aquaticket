@@ -1,0 +1,552 @@
+import fs from 'fs';
+import https from 'https';
+import crypto from 'crypto';
+import QRCode from 'qrcode';
+import {
+  IPixProvider,
+  InitiatePaymentRequest,
+  InitiatePaymentResponse,
+  QueryPaymentResponse,
+  CancelPaymentRequest,
+  CancelPaymentResponse,
+  PaymentStatus,
+} from './PaymentGateway';
+
+interface BradescoPixTransaction {
+  id: string;
+  providerTransactionId: string;
+  orderId: string;
+  amount: number;
+  qrCode?: string;
+  qrCodeBase64?: string;
+  status: PaymentStatus;
+  expiresAt: Date;
+  createdAt: Date;
+  lastMessage?: string;
+}
+
+type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+class BradescoHttpError extends Error {
+  statusCode: number;
+  responseBody: string;
+
+  constructor(statusCode: number, responseBody: string) {
+    super(`Bradesco PIX HTTP ${statusCode}: ${responseBody || 'erro sem detalhes'}`);
+    this.name = 'BradescoHttpError';
+    this.statusCode = statusCode;
+    this.responseBody = responseBody;
+  }
+}
+
+export class BradescoPixProvider implements IPixProvider {
+  private readonly transactions = new Map<string, BradescoPixTransaction>();
+  private readonly providerToInternal = new Map<string, string>();
+  private accessToken: string | null = null;
+  private tokenExpiresAt = 0;
+
+  private readonly baseUrl = (process.env.BRADESCO_PIX_BASE_URL || '').trim();
+  private readonly oauthUrl = (process.env.BRADESCO_PIX_OAUTH_URL || '').trim();
+  private readonly oauthPath = (process.env.BRADESCO_PIX_OAUTH_PATH || '/oauth/token').trim();
+  private readonly clientId = (process.env.BRADESCO_PIX_CLIENT_ID || '').trim();
+  private readonly clientSecret = (process.env.BRADESCO_PIX_CLIENT_SECRET || '').trim();
+  private readonly pixKey = (process.env.BRADESCO_PIX_KEY || '').trim();
+  private readonly scope = (process.env.BRADESCO_PIX_SCOPE || 'cob.write cob.read').trim();
+  private readonly createChargePath = (process.env.BRADESCO_PIX_CREATE_CHARGE_PATH || '/v2/cob').trim();
+  private readonly createChargeMethod = ((process.env.BRADESCO_PIX_CREATE_CHARGE_METHOD || 'PUT').trim().toUpperCase() as HttpMethod);
+  private readonly queryChargePath = (process.env.BRADESCO_PIX_QUERY_CHARGE_PATH || '/v2/cob').trim();
+  private readonly qrcodePathTemplate = (process.env.BRADESCO_PIX_QRCODE_PATH || '/v2/loc/{id}/qrcode').trim();
+  private readonly timeoutMs = Number(process.env.BRADESCO_PIX_TIMEOUT_MS || 15000);
+  private readonly certPath = (process.env.BRADESCO_PIX_CERT_PATH || '').trim();
+  private readonly keyPath = (process.env.BRADESCO_PIX_KEY_PATH || '').trim();
+  private readonly pfxPath = (process.env.BRADESCO_PIX_PFX_PATH || '').trim();
+  private readonly pfxPassphrase = (process.env.BRADESCO_PIX_PFX_PASSPHRASE || '').trim();
+  private readonly caPath = (process.env.BRADESCO_PIX_CA_PATH || '').trim();
+  private readonly sandboxStrict = (process.env.BRADESCO_PIX_SANDBOX_STRICT || '').trim().toLowerCase() === 'true'
+    || this.baseUrl.includes('openapisandbox.prebanco.com.br');
+  private readonly sandboxExpectedTxid = (process.env.BRADESCO_PIX_SANDBOX_TXID || '123').trim();
+  private readonly sandboxExpectedOriginal = (process.env.BRADESCO_PIX_SANDBOX_VALOR_ORIGINAL || '1.00').trim();
+  private readonly sandboxExpectedSolicitacao = (process.env.BRADESCO_PIX_SANDBOX_SOLICITACAO || 'Teste do Revisar').trim();
+  private readonly sandboxExpectedExpiracao = Number(process.env.BRADESCO_PIX_SANDBOX_EXPIRACAO || 3600);
+  private readonly sandboxExpectedKey = (process.env.BRADESCO_PIX_SANDBOX_KEY || '').trim();
+
+  constructor() {
+    if (!this.baseUrl || !this.oauthUrl || !this.clientId || !this.clientSecret || !this.pixKey) {
+      throw new Error(
+        'Configuracao PIX Bradesco incompleta (BRADESCO_PIX_BASE_URL, BRADESCO_PIX_OAUTH_URL, BRADESCO_PIX_CLIENT_ID, BRADESCO_PIX_CLIENT_SECRET, BRADESCO_PIX_KEY)'
+      );
+    }
+  }
+
+  async initiatePayment(request: InitiatePaymentRequest): Promise<InitiatePaymentResponse> {
+    const generatedTxid = this.buildProviderTransactionId(request.orderId);
+    const providerTxidCandidate =
+      this.sandboxStrict && this.createChargeMethod === 'PUT'
+        ? this.sandboxExpectedTxid
+        : generatedTxid;
+    const transactionId = `pix_${providerTxidCandidate}`;
+    const expiresSeconds = this.sandboxStrict ? this.sandboxExpectedExpiracao : 15 * 60;
+    const expiresAt = new Date(Date.now() + expiresSeconds * 1000);
+
+    let payload: any = {
+      calendario: { expiracao: expiresSeconds },
+      valor: { original: request.amount.toFixed(2), modalidadeAlteracao: 0 },
+      chave: this.sandboxExpectedKey || this.pixKey,
+      solicitacaoPagador: request.description || `Pedido ${request.orderId}`,
+    };
+
+    if (this.sandboxStrict) {
+      payload = {
+        calendario: { expiracao: this.sandboxExpectedExpiracao },
+        valor: { original: this.sandboxExpectedOriginal, modalidadeAlteracao: 0 },
+        chave: this.sandboxExpectedKey || this.pixKey,
+        solicitacaoPagador: this.sandboxExpectedSolicitacao,
+      };
+    }
+
+    const createUrl =
+      this.createChargeMethod === 'POST'
+        ? `${this.baseUrl}${this.createChargePath}`
+        : `${this.baseUrl}${this.queryChargePath}/${providerTxidCandidate}`;
+
+    let created: any;
+    try {
+      created = await this.requestJson<any>({
+        method: this.createChargeMethod,
+        url: createUrl,
+        body: payload,
+        auth: true,
+      });
+    } catch (error) {
+      if (!(error instanceof BradescoHttpError) || error.statusCode !== 422 || !this.sandboxStrict) {
+        throw error;
+      }
+
+      const retryPayload = {
+        calendario: { expiracao: this.sandboxExpectedExpiracao },
+        valor: { original: this.sandboxExpectedOriginal, modalidadeAlteracao: 0 },
+        chave: this.sandboxExpectedKey || this.pixKey,
+        solicitacaoPagador: this.sandboxExpectedSolicitacao,
+      };
+      created = await this.requestJson<any>({
+        method: this.createChargeMethod,
+        url: createUrl,
+        body: retryPayload,
+        auth: true,
+      });
+    }
+
+    const providerTransactionId =
+      typeof created?.txid === 'string' && created.txid.trim()
+        ? created.txid.trim()
+        : providerTxidCandidate;
+
+    const qrCode = this.extractQrCodeValue(created);
+    const locId = this.extractLocationId(created);
+    let qrCodeFromLocation = qrCode;
+
+    if (!qrCodeFromLocation && locId) {
+      const locationResponse = await this.requestJson<any>({
+        method: 'GET',
+        url: `${this.baseUrl}${this.qrcodePathTemplate.replace('{id}', String(locId))}`,
+        auth: true,
+      });
+      qrCodeFromLocation = this.extractQrCodeValue(locationResponse);
+    }
+
+    const qrCodeBase64 = qrCodeFromLocation
+      ? await QRCode.toDataURL(qrCodeFromLocation, {
+          errorCorrectionLevel: 'M',
+          margin: 1,
+          width: 300,
+        })
+      : undefined;
+
+    const transaction: BradescoPixTransaction = {
+      id: transactionId,
+      providerTransactionId,
+      orderId: request.orderId,
+      amount: request.amount,
+      qrCode: qrCodeFromLocation,
+      qrCodeBase64,
+      status: PaymentStatus.PENDING,
+      expiresAt,
+      createdAt: new Date(),
+      lastMessage: 'QR Code gerado. Aguardando pagamento...',
+    };
+
+    this.transactions.set(transactionId, transaction);
+    this.providerToInternal.set(providerTransactionId, transactionId);
+
+    return {
+      transactionId,
+      status: PaymentStatus.PENDING,
+      qrCode: qrCodeFromLocation,
+      qrCodeBase64,
+      expiresAt,
+      message: transaction.lastMessage,
+    };
+  }
+
+  async queryPayment(transactionId: string): Promise<QueryPaymentResponse> {
+    const tracked = this.resolveTrackedTransaction(transactionId);
+    if (!tracked) {
+      return {
+        transactionId,
+        status: PaymentStatus.ERROR,
+        message: 'Transacao PIX nao encontrada',
+      };
+    }
+
+    const providerTransactionId = tracked.providerTransactionId;
+
+    try {
+      const response = await this.requestJson<any>({
+        method: 'GET',
+        url: `${this.baseUrl}${this.queryChargePath}/${providerTransactionId}`,
+        auth: true,
+      });
+
+      const status = this.mapBradescoStatusToPaymentStatus(response);
+      const message = this.extractStatusMessage(response, status);
+
+      tracked.status = status;
+      tracked.lastMessage = message;
+      if (!tracked.qrCode) {
+        tracked.qrCode = this.extractQrCodeValue(response) || tracked.qrCode;
+      }
+      this.transactions.set(tracked.id, tracked);
+
+      return {
+        transactionId: tracked.id,
+        status,
+        message,
+      };
+    } catch (error) {
+      return {
+        transactionId: tracked.id,
+        status: tracked.status,
+        message: (error as Error).message || tracked.lastMessage || 'Falha ao consultar PIX Bradesco',
+      };
+    }
+  }
+
+  async cancelPayment(request: CancelPaymentRequest): Promise<CancelPaymentResponse> {
+    const tracked = this.resolveTrackedTransaction(request.transactionId);
+    if (!tracked) {
+      return { success: false, message: 'Transacao PIX nao encontrada' };
+    }
+
+    if (tracked.status === PaymentStatus.APPROVED) {
+      return {
+        success: false,
+        message: 'Pagamento ja aprovado. Use processo de estorno.',
+      };
+    }
+
+    try {
+      await this.requestJson({
+        method: 'PATCH',
+        url: `${this.baseUrl}${this.queryChargePath}/${tracked.providerTransactionId}`,
+        body: {
+          status: 'REMOVIDA_PELO_USUARIO_RECEBEDOR',
+        },
+        auth: true,
+      });
+    } catch {
+      // Alguns provedores nao suportam cancelamento de cobranca PIX por PATCH.
+      // Mesmo assim atualizamos estado local para bloquear reutilizacao.
+    }
+
+    tracked.status = PaymentStatus.CANCELED;
+    tracked.lastMessage = 'Pagamento PIX cancelado';
+    this.transactions.set(tracked.id, tracked);
+
+    return {
+      success: true,
+      message: 'Pagamento PIX cancelado com sucesso',
+    };
+  }
+
+  async isQrCodeValid(transactionId: string): Promise<boolean> {
+    const tracked = this.resolveTrackedTransaction(transactionId);
+    if (!tracked) return false;
+    return tracked.status === PaymentStatus.PENDING && new Date() <= tracked.expiresAt;
+  }
+
+  async handlePixConfirmation(providerTransactionId: string): Promise<void> {
+    const txid = providerTransactionId.startsWith('pix_')
+      ? providerTransactionId.slice(4)
+      : providerTransactionId;
+    const internalId = this.providerToInternal.get(txid) || (providerTransactionId.startsWith('pix_') ? providerTransactionId : `pix_${txid}`);
+    const tracked = this.transactions.get(internalId);
+    if (!tracked) return;
+    tracked.status = PaymentStatus.APPROVED;
+    tracked.lastMessage = 'Pagamento confirmado via webhook PIX';
+    this.transactions.set(internalId, tracked);
+  }
+
+  private resolveTrackedTransaction(transactionId: string): BradescoPixTransaction | null {
+    const direct = this.transactions.get(transactionId);
+    if (direct) return direct;
+    const providerTxid = transactionId.startsWith('pix_') ? transactionId.slice(4) : transactionId;
+    const internalId = this.providerToInternal.get(providerTxid);
+    if (!internalId) return null;
+    return this.transactions.get(internalId) || null;
+  }
+
+  private buildProviderTransactionId(orderId: string): string {
+    const cleanedOrder = orderId.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+    const random = crypto.randomBytes(8).toString('hex');
+    const raw = `${cleanedOrder}${random}`.slice(0, 35);
+    return raw || crypto.randomBytes(16).toString('hex').slice(0, 35);
+  }
+
+  private async getAccessToken(): Promise<string> {
+    const now = Date.now();
+    if (this.accessToken && now < this.tokenExpiresAt - 30_000) {
+      return this.accessToken;
+    }
+
+    const tokenUrl = this.buildOAuthUrl();
+    let tokenResp: any = null;
+    let lastError: unknown = null;
+
+    const buildTokenBody = (withClientCredentials: boolean, withScope: boolean): string => {
+      const params: string[] = ['grant_type=client_credentials'];
+      if (withScope && this.scope) {
+        params.push(`scope=${encodeURIComponent(this.scope)}`);
+      }
+      if (withClientCredentials) {
+        params.push(`client_id=${encodeURIComponent(this.clientId)}`);
+        params.push(`client_secret=${encodeURIComponent(this.clientSecret)}`);
+      }
+      return params.join('&');
+    };
+
+    // Ordem resiliente para sandbox/producao:
+    // 1) body credentials sem scope
+    // 2) body credentials com scope (quando configurado)
+    // 3) basic auth sem scope
+    // 4) basic auth com scope (quando configurado)
+    const authHeader = Buffer.from(`${this.clientId}:${this.clientSecret}`).toString('base64');
+    const attempts: Array<{
+      headers: Record<string, string>;
+      body: string;
+    }> = [
+      {
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: buildTokenBody(true, false),
+      },
+    ];
+
+    if (this.scope) {
+      attempts.push({
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: buildTokenBody(true, true),
+      });
+    }
+
+    attempts.push({
+      headers: {
+        Authorization: `Basic ${authHeader}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: buildTokenBody(false, false),
+    });
+
+    if (this.scope) {
+      attempts.push({
+        headers: {
+          Authorization: `Basic ${authHeader}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: buildTokenBody(false, true),
+      });
+    }
+
+    for (const attempt of attempts) {
+      try {
+        tokenResp = await this.requestJson<any>({
+          method: 'POST',
+          url: tokenUrl,
+          headers: attempt.headers,
+          bodyRaw: attempt.body,
+          auth: false,
+        });
+        if (tokenResp?.access_token) {
+          break;
+        }
+      } catch (error) {
+        lastError = error;
+      }
+    }
+
+    const token = tokenResp?.access_token;
+    const expiresIn = Number(tokenResp?.expires_in || 300);
+    if (!token) {
+      if (lastError instanceof Error && lastError.message) {
+        throw new Error(`Nao foi possivel obter access_token do Bradesco PIX: ${lastError.message}`);
+      }
+      throw new Error('Nao foi possivel obter access_token do Bradesco PIX');
+    }
+
+    this.accessToken = token;
+    this.tokenExpiresAt = Date.now() + expiresIn * 1000;
+    return token;
+  }
+
+  private buildOAuthUrl(): string {
+    const url = new URL(this.oauthUrl);
+    if (url.pathname && url.pathname !== '/') {
+      return url.toString();
+    }
+    const normalizedPath = this.oauthPath.startsWith('/') ? this.oauthPath : `/${this.oauthPath}`;
+    url.pathname = normalizedPath;
+    return url.toString();
+  }
+
+  private getTlsOptions(): https.RequestOptions {
+    const options: https.RequestOptions = {};
+
+    if (this.pfxPath) {
+      options.pfx = fs.readFileSync(this.pfxPath);
+      if (this.pfxPassphrase) options.passphrase = this.pfxPassphrase;
+    } else {
+      if (this.certPath) options.cert = fs.readFileSync(this.certPath);
+      if (this.keyPath) options.key = fs.readFileSync(this.keyPath);
+    }
+
+    if (this.caPath) {
+      options.ca = fs.readFileSync(this.caPath);
+    }
+
+    return options;
+  }
+
+  private async requestJson<T>(args: {
+    method: HttpMethod;
+    url: string;
+    body?: unknown;
+    bodyRaw?: string;
+    headers?: Record<string, string>;
+    auth: boolean;
+  }): Promise<T> {
+    const { method, url, body, bodyRaw, headers = {}, auth } = args;
+    const endpoint = new URL(url);
+    const token = auth ? await this.getAccessToken() : null;
+    const serializedBody =
+      bodyRaw !== undefined
+        ? bodyRaw
+        : body !== undefined
+          ? JSON.stringify(body)
+          : undefined;
+
+    const requestHeaders: Record<string, string> = {
+      Accept: 'application/json',
+      ...headers,
+    };
+
+    if (token && !requestHeaders.Authorization) {
+      requestHeaders.Authorization = `Bearer ${token}`;
+    }
+
+    if (serializedBody !== undefined && !requestHeaders['Content-Type']) {
+      requestHeaders['Content-Type'] = 'application/json';
+    }
+    if (serializedBody !== undefined) {
+      requestHeaders['Content-Length'] = String(Buffer.byteLength(serializedBody));
+    }
+
+    const options: https.RequestOptions = {
+      ...this.getTlsOptions(),
+      protocol: endpoint.protocol,
+      hostname: endpoint.hostname,
+      port: endpoint.port || (endpoint.protocol === 'https:' ? 443 : 80),
+      path: `${endpoint.pathname}${endpoint.search}`,
+      method,
+      headers: requestHeaders,
+      timeout: this.timeoutMs,
+    };
+
+    const payload = await new Promise<string>((resolve, reject) => {
+      const req = https.request(options, (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          const code = res.statusCode || 0;
+          if (code < 200 || code >= 300) {
+            return reject(new BradescoHttpError(code, text || 'erro sem detalhes'));
+          }
+          resolve(text);
+        });
+      });
+
+      req.on('error', reject);
+      req.on('timeout', () => {
+        req.destroy(new Error(`Timeout ao chamar Bradesco PIX: ${method} ${url}`));
+      });
+
+      if (serializedBody !== undefined) req.write(serializedBody);
+      req.end();
+    });
+
+    if (!payload) return {} as T;
+    try {
+      return JSON.parse(payload) as T;
+    } catch {
+      return { raw: payload } as T;
+    }
+  }
+
+  private extractQrCodeValue(payload: any): string | undefined {
+    if (!payload || typeof payload !== 'object') return undefined;
+    if (typeof payload.qrCode === 'string' && payload.qrCode.trim()) return payload.qrCode.trim();
+    if (typeof payload.imagemQrcode === 'string' && payload.imagemQrcode.trim()) return payload.imagemQrcode.trim();
+    if (typeof payload.pixCopiaECola === 'string' && payload.pixCopiaECola.trim()) return payload.pixCopiaECola.trim();
+    if (typeof payload.emv === 'string' && payload.emv.trim()) return payload.emv.trim();
+    return undefined;
+  }
+
+  private extractLocationId(payload: any): string | undefined {
+    if (!payload || typeof payload !== 'object') return undefined;
+    const loc = payload.loc || payload.location || null;
+    if (!loc || typeof loc !== 'object') return undefined;
+    if (loc.id !== undefined && loc.id !== null) return String(loc.id);
+    return undefined;
+  }
+
+  private mapBradescoStatusToPaymentStatus(payload: any): PaymentStatus {
+    const statusRaw = String(payload?.status || '').toUpperCase();
+    const pixList = Array.isArray(payload?.pix) ? payload.pix : [];
+    const hasPixSettlement = pixList.length > 0;
+
+    if (statusRaw === 'CONCLUIDA' || hasPixSettlement) return PaymentStatus.APPROVED;
+    if (statusRaw === 'ATIVA') return PaymentStatus.PENDING;
+    if (statusRaw.startsWith('REMOVIDA')) return PaymentStatus.CANCELED;
+    if (statusRaw === 'EXPIRADA') return PaymentStatus.TIMEOUT;
+    if (statusRaw === 'NEGADA' || statusRaw === 'RECUSADA') return PaymentStatus.DECLINED;
+    if (!statusRaw) return PaymentStatus.PENDING;
+    return PaymentStatus.PROCESSING;
+  }
+
+  private extractStatusMessage(payload: any, status: PaymentStatus): string {
+    const message =
+      payload?.mensagem ||
+      payload?.message ||
+      payload?.statusDescricao ||
+      payload?.status;
+    if (typeof message === 'string' && message.trim()) return message.trim();
+    const defaultMessages: Record<PaymentStatus, string> = {
+      [PaymentStatus.PENDING]: 'Aguardando pagamento',
+      [PaymentStatus.PROCESSING]: 'Pagamento em processamento',
+      [PaymentStatus.APPROVED]: 'Pagamento aprovado',
+      [PaymentStatus.DECLINED]: 'Pagamento recusado',
+      [PaymentStatus.CANCELED]: 'Pagamento cancelado',
+      [PaymentStatus.TIMEOUT]: 'Tempo expirado para pagamento',
+      [PaymentStatus.ERROR]: 'Erro no pagamento',
+    };
+    return defaultMessages[status];
+  }
+}

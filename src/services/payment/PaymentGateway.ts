@@ -1,6 +1,6 @@
 /**
  * Payment Gateway - Arquitetura abstrata para provedores de pagamento
- * Suporta PIX, TEF (Crédito/Débito) e outros métodos
+ * Suporta PIX, TEF (Credito/Debito) e outros metodos
  */
 
 export enum PaymentMethod {
@@ -16,9 +16,18 @@ export enum PaymentStatus {
   APPROVED = 'APPROVED',         // Aprovado
   DECLINED = 'DECLINED',         // Recusado
   CANCELED = 'CANCELED',         // Cancelado
-  TIMEOUT = 'TIMEOUT',           // Timeout (cliente não pagou)
-  ERROR = 'ERROR',               // Erro técnico
+  TIMEOUT = 'TIMEOUT',           // Timeout (cliente nao pagou)
+  ERROR = 'ERROR',               // Erro tecnico
 }
+
+export type PaymentLifecycleState =
+  | 'CREATED'
+  | 'AUTHORIZED'
+  | 'CAPTURED'
+  | 'FAILED'
+  | 'REVERSED'
+  | 'REFUNDED'
+  | 'CANCELED';
 
 export interface PaymentTransaction {
   id: string;
@@ -28,8 +37,8 @@ export interface PaymentTransaction {
   status: PaymentStatus;
   providerTransactionId?: string;
   qrCode?: string;              // Para PIX
-  qrCodeBase64?: string;        // QR Code em base64 para exibição
-  authorizationCode?: string;   // NSU/código de autorização (TEF)
+  qrCodeBase64?: string;        // QR Code em base64 para exibicao
+  authorizationCode?: string;   // NSU/codigo de autorizacao (TEF)
   receipt?: string;             // Comprovante (TEF)
   errorMessage?: string;
   metadata?: Record<string, any>;
@@ -44,12 +53,15 @@ export interface InitiatePaymentRequest {
   method: PaymentMethod;
   description?: string;
   customerDocument?: string;    // CPF/CNPJ para PIX
+  idempotencyKey?: string;
   metadata?: Record<string, any>;
 }
 
 export interface InitiatePaymentResponse {
   transactionId: string;
   status: PaymentStatus;
+  lifecycleState?: PaymentLifecycleState;
+  idempotencyKey?: string;
   qrCode?: string;
   qrCodeBase64?: string;
   expiresAt?: Date;
@@ -71,6 +83,7 @@ export interface CancelPaymentResponse {
 export interface QueryPaymentResponse {
   transactionId: string;
   status: PaymentStatus;
+  lifecycleState?: PaymentLifecycleState;
   authorizationCode?: string;
   receipt?: string;
   message?: string;
@@ -81,57 +94,57 @@ export interface QueryPaymentResponse {
  */
 export interface IPaymentProvider {
   /**
-   * Iniciar uma transação de pagamento
+   * Iniciar uma transacao de pagamento
    */
   initiatePayment(request: InitiatePaymentRequest): Promise<InitiatePaymentResponse>;
 
   /**
-   * Consultar status de uma transação
+   * Consultar status de uma transacao
    */
   queryPayment(transactionId: string): Promise<QueryPaymentResponse>;
 
   /**
-   * Cancelar uma transação (estorno/cancelamento administrativo)
+   * Cancelar uma transacao (estorno/cancelamento administrativo)
    */
   cancelPayment(request: CancelPaymentRequest): Promise<CancelPaymentResponse>;
 
   /**
-   * Reimpressão de comprovante (TEF)
+   * Reimpressao de comprovante (TEF)
    */
   reprintReceipt?(transactionId: string): Promise<string>;
 }
 
 /**
- * Interface específica para provedores PIX
+ * Interface especifica para provedores PIX
  */
 export interface IPixProvider extends IPaymentProvider {
   /**
-   * Verificar se o QR Code ainda é válido
+   * Verificar se o QR Code ainda e valido
    */
   isQrCodeValid(transactionId: string): Promise<boolean>;
 
   /**
-   * Webhook/callback quando PIX é confirmado
+   * Webhook/callback quando PIX e confirmado
    */
   handlePixConfirmation(providerTransactionId: string): Promise<void>;
 }
 
 /**
- * Interface específica para provedores TEF
+ * Interface especifica para provedores TEF
  */
 export interface ITefProvider extends IPaymentProvider {
   /**
-   * Aprovar transação manualmente (confirmação visual do operador)
+   * Aprovar transacao manualmente (confirmacao visual do operador)
    */
   approveTransaction?(transactionId: string): Promise<QueryPaymentResponse>;
 
   /**
-   * Recusar transação manualmente (confirmação visual do operador)
+   * Recusar transacao manualmente (confirmacao visual do operador)
    */
   declineTransaction?(transactionId: string): Promise<QueryPaymentResponse>;
 
   /**
-   * Operações administrativas do terminal
+   * Operacoes administrativas do terminal
    */
   adminOperations: {
     /**
@@ -140,12 +153,12 @@ export interface ITefProvider extends IPaymentProvider {
     administrativeCancel(transactionId: string, password?: string): Promise<CancelPaymentResponse>;
 
     /**
-     * Reimpressão de comprovante
+     * Reimpressao de comprovante
      */
     reprintReceipt(transactionId: string): Promise<string>;
 
     /**
-     * Consulta de transações pendentes no terminal
+     * Consulta de transacoes pendentes no terminal
      */
     queryPendingTransactions(): Promise<QueryPaymentResponse[]>;
 

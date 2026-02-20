@@ -1,5 +1,4 @@
-import { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 
 interface CortesiaItem {
@@ -17,7 +16,7 @@ interface Cortesia {
   status: string;
 }
 
-interface RelatorioCortesias {
+interface RelatorioCortesiasData {
   total: number;
   totalIngressos: number;
   totalUsados: number;
@@ -25,11 +24,24 @@ interface RelatorioCortesias {
   cortesias: Cortesia[];
 }
 
+type Filtro = 'todos' | 'usados' | 'pendentes';
+type CortesiaTab = 'resumo' | 'listagem' | 'exportacao';
+type Notice = { type: 'success' | 'error'; text: string } | null;
+
+const card = 'bg-white rounded-xl border border-gray-200 shadow-sm p-5 space-y-5';
+
 export function RelatorioCortesias() {
   const { token } = useAuth();
-  const [relatorio, setRelatorio] = useState<RelatorioCortesias | null>(null);
+  const [relatorio, setRelatorio] = useState<RelatorioCortesiasData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [filtro, setFiltro] = useState<'todos' | 'usados' | 'pendentes'>('todos');
+  const [filtro, setFiltro] = useState<Filtro>('todos');
+  const [activeTab, setActiveTab] = useState<CortesiaTab>('resumo');
+  const [notice, setNotice] = useState<Notice>(null);
+
+  const notify = (type: 'success' | 'error', text: string) => {
+    setNotice({ type, text });
+    setTimeout(() => setNotice(null), 4000);
+  };
 
   useEffect(() => {
     if (token) {
@@ -40,123 +52,236 @@ export function RelatorioCortesias() {
   const fetchRelatorio = async () => {
     if (!token) return;
     try {
+      setIsLoading(true);
       const response = await fetch('http://localhost:3000/relatorio/cortesias', {
-        headers: { 'Authorization': `Bearer ${token}` }
+        headers: { Authorization: `Bearer ${token}` },
       });
+      if (!response.ok) {
+        throw new Error('Falha ao buscar relatorio de cortesias');
+      }
       const data = await response.json();
       setRelatorio(data);
+      notify('success', 'Relatorio de cortesias atualizado.');
     } catch (error) {
-      console.error('Erro ao buscar relatório:', error);
+      console.error('Erro ao buscar relatorio:', error);
+      notify('error', 'Erro ao carregar relatorio de cortesias.');
     } finally {
       setIsLoading(false);
     }
   };
 
-  const cortesiasFiltradas = relatorio?.cortesias.filter(c => {
-    const totalUsados = c.items.reduce((sum, i) => sum + i.usado, 0);
-    const totalIngressos = c.items.reduce((sum, i) => sum + i.ticketsGerados, 0);
+  const cortesiasFiltradas = useMemo(
+    () =>
+      relatorio?.cortesias.filter((c) => {
+        const totalUsados = c.items.reduce((sum, i) => sum + i.usado, 0);
+        const totalIngressos = c.items.reduce((sum, i) => sum + i.ticketsGerados, 0);
 
-    if (filtro === 'usados') return totalUsados === totalIngressos;
-    if (filtro === 'pendentes') return totalUsados < totalIngressos;
-    return true;
-  }) || [];
+        if (filtro === 'usados') return totalUsados === totalIngressos;
+        if (filtro === 'pendentes') return totalUsados < totalIngressos;
+        return true;
+      }) || [],
+    [relatorio, filtro]
+  );
 
-  if (isLoading) {
-    return (
-      <div className="min-h-screen bg-gray-100 flex items-center justify-center">
-        <div className="text-2xl text-gray-600">Carregando relatório...</div>
-      </div>
-    );
-  }
+  const resumo = useMemo(() => {
+    const total = relatorio?.total || 0;
+    const ingressos = relatorio?.totalIngressos || 0;
+    const usados = relatorio?.totalUsados || 0;
+    const pendentes = relatorio?.totalPendentes || 0;
+    const taxaUso = ingressos > 0 ? (usados / ingressos) * 100 : 0;
+    return { total, ingressos, usados, pendentes, taxaUso };
+  }, [relatorio]);
+
+  const exportCsv = () => {
+    if (!cortesiasFiltradas.length) {
+      notify('error', 'Nao ha dados para exportar CSV.');
+      return;
+    }
+
+    const header = [
+      'data',
+      'pedido',
+      'tipos',
+      'quantidade_total',
+      'usados_total',
+      'pendentes_total',
+      'status',
+      'observacao',
+    ];
+
+    const rows = cortesiasFiltradas.map((cortesia) => {
+      const totalUsados = cortesia.items.reduce((sum, i) => sum + i.usado, 0);
+      const totalIngressos = cortesia.items.reduce((sum, i) => sum + i.ticketsGerados, 0);
+      const pendentes = totalIngressos - totalUsados;
+      const status = totalUsados === totalIngressos ? 'USADO' : totalUsados > 0 ? 'PARCIAL' : 'PENDENTE';
+      const tipos = cortesia.items.map((item) => item.tipo).join(' | ');
+
+      return [
+        new Date(cortesia.data).toLocaleString('pt-BR'),
+        cortesia.id,
+        tipos,
+        String(totalIngressos),
+        String(totalUsados),
+        String(pendentes),
+        status,
+        (cortesia.observacao || '').replace(/[\r\n]+/g, ' '),
+      ];
+    });
+
+    const csv = [header, ...rows]
+      .map((row) => row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `relatorio_cortesias_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+
+    notify('success', 'CSV de cortesias exportado.');
+  };
+
+  if (isLoading) return <div className="p-6 text-slate-600">Carregando relatorio de cortesias...</div>;
 
   return (
-    <div className="min-h-screen bg-gray-100">
-      <div className="bg-white shadow-md p-6 mb-6">
-        <div className="flex items-center gap-3">
-          <span className="text-3xl">📊</span>
-          <div>
-            <h1 className="text-2xl font-bold text-gray-800">Relatório de Cortesias</h1>
-            <p className="text-gray-600">Histórico de ingressos gratuitos</p>
-          </div>
-        </div>
+    <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
+      <div>
+        <h1 className="text-2xl font-bold text-slate-900">Relatorio de Cortesias</h1>
+        <p className="text-sm text-slate-600 mt-1">Painel modular de monitoramento de ingressos gratuitos.</p>
       </div>
 
-      <main className="p-6 max-w-7xl mx-auto space-y-6">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-          <div className="bg-white p-6 rounded-lg shadow">
-            <h3 className="text-sm text-gray-600 mb-1">Total de Lotes</h3>
-            <p className="text-3xl font-bold text-purple-600">{relatorio?.total || 0}</p>
-          </div>
-          <div className="bg-white p-6 rounded-lg shadow">
-            <h3 className="text-sm text-gray-600 mb-1">Total de Ingressos</h3>
-            <p className="text-3xl font-bold text-blue-600">{relatorio?.totalIngressos || 0}</p>
-          </div>
-          <div className="bg-white p-6 rounded-lg shadow">
-            <h3 className="text-sm text-gray-600 mb-1">Já Usados</h3>
-            <p className="text-3xl font-bold text-green-600">{relatorio?.totalUsados || 0}</p>
-          </div>
-          <div className="bg-white p-6 rounded-lg shadow">
-            <h3 className="text-sm text-gray-600 mb-1">Pendentes</h3>
-            <p className="text-3xl font-bold text-orange-600">{relatorio?.totalPendentes || 0}</p>
-          </div>
+      {notice && (
+        <div
+          className={`rounded-lg px-4 py-3 text-sm font-medium ${
+            notice.type === 'success'
+              ? 'bg-green-50 text-green-800 border border-green-200'
+              : 'bg-red-50 text-red-800 border border-red-200'
+          }`}
+        >
+          {notice.text}
         </div>
+      )}
 
-        <div className="bg-white p-6 rounded-lg shadow">
-          <div className="flex justify-between items-center mb-4">
-            <h2 className="text-xl font-semibold text-gray-700">Histórico de Cortesias</h2>
-            <div className="flex gap-2">
-              <button
-                onClick={() => setFiltro('todos')}
-                className={`px-4 py-2 rounded ${filtro === 'todos' ? 'bg-purple-600 text-white' : 'bg-gray-200 text-gray-700'}`}
-              >
-                Todos
-              </button>
-              <button
-                onClick={() => setFiltro('pendentes')}
-                className={`px-4 py-2 rounded ${filtro === 'pendentes' ? 'bg-orange-600 text-white' : 'bg-gray-200 text-gray-700'}`}
-              >
-                Pendentes
-              </button>
-              <button
-                onClick={() => setFiltro('usados')}
-                className={`px-4 py-2 rounded ${filtro === 'usados' ? 'bg-green-600 text-white' : 'bg-gray-200 text-gray-700'}`}
-              >
-                Usados
-              </button>
+      <section className={card}>
+        <div className="flex flex-wrap gap-2">
+          {[
+            { id: 'resumo', label: 'Resumo' },
+            { id: 'listagem', label: `Listagem (${cortesiasFiltradas.length})` },
+            { id: 'exportacao', label: 'Exportacao' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id as CortesiaTab)}
+              className={`px-4 py-2 rounded-lg text-sm font-semibold border ${
+                activeTab === tab.id
+                  ? 'bg-slate-800 text-white border-slate-800'
+                  : 'bg-white text-slate-700 border-gray-300 hover:bg-gray-50'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section className={card}>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={fetchRelatorio}
+            className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 text-sm font-semibold"
+          >
+            Atualizar dados
+          </button>
+          <button
+            onClick={() => setFiltro('todos')}
+            className={`px-4 py-2 rounded-lg text-sm font-semibold ${
+              filtro === 'todos' ? 'bg-slate-700 text-white' : 'bg-slate-200 text-slate-700'
+            }`}
+          >
+            Todos
+          </button>
+          <button
+            onClick={() => setFiltro('pendentes')}
+            className={`px-4 py-2 rounded-lg text-sm font-semibold ${
+              filtro === 'pendentes' ? 'bg-orange-600 text-white' : 'bg-slate-200 text-slate-700'
+            }`}
+          >
+            Pendentes
+          </button>
+          <button
+            onClick={() => setFiltro('usados')}
+            className={`px-4 py-2 rounded-lg text-sm font-semibold ${
+              filtro === 'usados' ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-700'
+            }`}
+          >
+            Usados
+          </button>
+        </div>
+      </section>
+
+      {activeTab === 'resumo' && (
+        <section className={card}>
+          <h2 className="text-lg font-semibold text-slate-900">Resumo Executivo</h2>
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
+            <div className="rounded-lg border border-purple-200 bg-purple-50 p-3">
+              <p className="text-purple-700 text-sm">Total de lotes</p>
+              <p className="font-bold text-purple-800 text-2xl">{resumo.total}</p>
+            </div>
+            <div className="rounded-lg border border-blue-200 bg-blue-50 p-3">
+              <p className="text-blue-700 text-sm">Total de ingressos</p>
+              <p className="font-bold text-blue-800 text-2xl">{resumo.ingressos}</p>
+            </div>
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+              <p className="text-emerald-700 text-sm">Ja usados</p>
+              <p className="font-bold text-emerald-800 text-2xl">{resumo.usados}</p>
+            </div>
+            <div className="rounded-lg border border-orange-200 bg-orange-50 p-3">
+              <p className="text-orange-700 text-sm">Pendentes</p>
+              <p className="font-bold text-orange-800 text-2xl">{resumo.pendentes}</p>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <p className="text-slate-700 text-sm">Taxa de uso</p>
+              <p className="font-bold text-slate-800 text-2xl">{resumo.taxaUso.toFixed(2)}%</p>
             </div>
           </div>
+        </section>
+      )}
+
+      {activeTab === 'listagem' && (
+        <section className={card}>
+          <h2 className="text-lg font-semibold text-slate-900">Historico de Cortesias</h2>
 
           {cortesiasFiltradas.length === 0 ? (
-            <div className="text-center py-12 text-gray-500">
-              Nenhuma cortesia encontrada para este filtro.
-            </div>
+            <div className="text-center py-10 text-slate-500">Nenhuma cortesia encontrada para este filtro.</div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className="bg-gray-50">
+              <table className="min-w-full text-sm border border-slate-200 rounded-lg overflow-hidden">
+                <thead className="bg-slate-100">
                   <tr>
                     <th className="px-4 py-3 text-left font-semibold">Data</th>
                     <th className="px-4 py-3 text-left font-semibold">Pedido</th>
                     <th className="px-4 py-3 text-left font-semibold">Tipo</th>
                     <th className="px-4 py-3 text-center font-semibold">Quantidade</th>
                     <th className="px-4 py-3 text-center font-semibold">Usados</th>
-                    <th className="px-4 py-3 text-left font-semibold">Observação</th>
+                    <th className="px-4 py-3 text-left font-semibold">Observacao</th>
                     <th className="px-4 py-3 text-center font-semibold">Status</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-gray-200">
+                <tbody className="divide-y divide-slate-200">
                   {cortesiasFiltradas.map((cortesia) => {
                     const totalUsados = cortesia.items.reduce((sum, i) => sum + i.usado, 0);
                     const totalIngressos = cortesia.items.reduce((sum, i) => sum + i.ticketsGerados, 0);
                     const statusCor = totalUsados === totalIngressos ? 'text-green-600' : 'text-orange-600';
 
                     return (
-                      <tr key={cortesia.id} className="hover:bg-gray-50">
+                      <tr key={cortesia.id} className="hover:bg-slate-50">
                         <td className="px-4 py-3">
                           {new Date(cortesia.data).toLocaleDateString('pt-BR')}
-                          <div className="text-xs text-gray-500">
-                            {new Date(cortesia.data).toLocaleTimeString('pt-BR')}
-                          </div>
+                          <div className="text-xs text-slate-500">{new Date(cortesia.data).toLocaleTimeString('pt-BR')}</div>
                         </td>
                         <td className="px-4 py-3 font-mono text-xs">{cortesia.id.slice(0, 8)}...</td>
                         <td className="px-4 py-3">
@@ -164,30 +289,18 @@ export function RelatorioCortesias() {
                             <div key={idx} className="text-sm">{item.tipo}</div>
                           ))}
                         </td>
-                        <td className="px-4 py-3 text-center font-semibold">
-                          {totalIngressos}
-                        </td>
+                        <td className="px-4 py-3 text-center font-semibold">{totalIngressos}</td>
                         <td className="px-4 py-3 text-center">
-                          <span className={`font-semibold ${statusCor}`}>
-                            {totalUsados}/{totalIngressos}
-                          </span>
+                          <span className={`font-semibold ${statusCor}`}>{totalUsados}/{totalIngressos}</span>
                         </td>
-                        <td className="px-4 py-3 text-gray-600 max-w-xs truncate">
-                          {cortesia.observacao}
-                        </td>
+                        <td className="px-4 py-3 text-slate-600 max-w-xs truncate">{cortesia.observacao}</td>
                         <td className="px-4 py-3 text-center">
                           {totalUsados === totalIngressos ? (
-                            <span className="bg-green-100 text-green-800 px-2 py-1 rounded text-xs font-semibold">
-                              Usado
-                            </span>
+                            <span className="bg-green-100 text-green-800 px-2 py-1 rounded text-xs font-semibold">Usado</span>
                           ) : totalUsados > 0 ? (
-                            <span className="bg-yellow-100 text-yellow-800 px-2 py-1 rounded text-xs font-semibold">
-                              Parcial
-                            </span>
+                            <span className="bg-yellow-100 text-yellow-800 px-2 py-1 rounded text-xs font-semibold">Parcial</span>
                           ) : (
-                            <span className="bg-orange-100 text-orange-800 px-2 py-1 rounded text-xs font-semibold">
-                              Pendente
-                            </span>
+                            <span className="bg-orange-100 text-orange-800 px-2 py-1 rounded text-xs font-semibold">Pendente</span>
                           )}
                         </td>
                       </tr>
@@ -197,8 +310,25 @@ export function RelatorioCortesias() {
               </table>
             </div>
           )}
-        </div>
-      </main>
+        </section>
+      )}
+
+      {activeTab === 'exportacao' && (
+        <section className={card}>
+          <h2 className="text-lg font-semibold text-slate-900">Exportacao</h2>
+          <p className="text-sm text-slate-600">
+            Exporte a listagem atual de cortesias com o filtro aplicado para auditoria operacional.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={exportCsv}
+              className="bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 text-sm font-semibold"
+            >
+              Exportar CSV
+            </button>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

@@ -1,0 +1,246 @@
+﻿import { useEffect, useState } from 'react';
+import { useAuth } from '../contexts/AuthContext';
+
+type Health = 'HEALTHY' | 'WARNING' | 'CRITICAL' | 'UNKNOWN';
+type ModuleView = 'executivo' | 'infra' | 'operacao' | 'financeiro';
+
+interface OverviewData {
+  generatedAt: string;
+  platform: {
+    api: { status: Health; detail: string };
+    database: { status: Health; detail: string };
+    redis: { status: Health; detail: string };
+    queues: { status: Health; detail: string };
+  };
+  operations: {
+    caixasAbertos: number;
+    vendasPausadas: boolean;
+    activeApiKeys: number;
+    usersActive: number;
+  };
+  financeiro: {
+    scheduler: {
+      enabled: boolean;
+      scheduleLocal: string;
+      nextRunAt: string | null;
+    };
+    snapshotsLast30Days: number;
+    reconciliationStatus: Health;
+  };
+}
+
+const card = 'bg-white rounded-xl shadow-md border border-gray-100 p-6 space-y-4';
+
+const healthClass = (status: Health) => {
+  if (status === 'HEALTHY') return 'bg-green-100 text-green-800';
+  if (status === 'WARNING') return 'bg-yellow-100 text-yellow-800';
+  if (status === 'CRITICAL') return 'bg-red-100 text-red-800';
+  return 'bg-gray-100 text-gray-700';
+};
+
+export function GestaoModulos() {
+  const { token } = useAuth();
+  const [loading, setLoading] = useState(false);
+  const [data, setData] = useState<OverviewData | null>(null);
+  const [error, setError] = useState<string>('');
+  const [overviewUnavailable, setOverviewUnavailable] = useState(false);
+  const [activeView, setActiveView] = useState<ModuleView>('executivo');
+
+  const fetchOverview = async () => {
+    if (!token) return;
+    setLoading(true);
+    setError('');
+    try {
+      const res = await fetch('http://localhost:3000/system/modules/overview', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 404) {
+        setOverviewUnavailable(true);
+        setData(null);
+        return;
+      }
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Falha ao carregar visao de modulos');
+      setOverviewUnavailable(false);
+      setData(json);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Erro inesperado');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchOverview().catch(() => undefined);
+  }, [token]);
+
+  return (
+    <div className="p-6 space-y-6">
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-800">Central de Módulos ERP/PDV</h1>
+          <p className="text-sm text-gray-500">Visão executiva da plataforma com status operacional.</p>
+        </div>
+        <button
+          onClick={fetchOverview}
+          disabled={loading}
+          className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-60 text-sm font-semibold"
+        >
+          {loading ? 'Atualizando...' : 'Atualizar'}
+        </button>
+      </div>
+
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 text-red-800 px-4 py-3 text-sm">
+          {error}
+        </div>
+      )}
+
+      {overviewUnavailable && (
+        <div className="rounded-lg border border-yellow-200 bg-yellow-50 text-yellow-800 px-4 py-3 text-sm">
+          Endpoint `GET /system/modules/overview` não encontrado no backend atual (404). Reinicie o backend para carregar as rotas novas.
+        </div>
+      )}
+
+      {data && (
+        <>
+          <section className={card}>
+            <div className="flex flex-wrap gap-2">
+              {[
+                { id: 'executivo', label: 'Visão Executiva' },
+                { id: 'infra', label: 'Infraestrutura' },
+                { id: 'operacao', label: 'Operação' },
+                { id: 'financeiro', label: 'Financeiro' },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveView(tab.id as ModuleView)}
+                  className={`px-4 py-2 rounded-lg text-sm font-semibold border transition-all ${
+                    activeView === tab.id
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-gray-50 text-gray-700 border-gray-300 hover:bg-gray-100'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-sm">
+              <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                <p className="text-gray-500">API</p>
+                <span className={`inline-block mt-1 px-2 py-1 rounded text-xs font-semibold ${healthClass(data.platform.api.status)}`}>
+                  {data.platform.api.status}
+                </span>
+              </div>
+              <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                <p className="text-gray-500">Database</p>
+                <span className={`inline-block mt-1 px-2 py-1 rounded text-xs font-semibold ${healthClass(data.platform.database.status)}`}>
+                  {data.platform.database.status}
+                </span>
+              </div>
+              <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                <p className="text-gray-500">Redis</p>
+                <span className={`inline-block mt-1 px-2 py-1 rounded text-xs font-semibold ${healthClass(data.platform.redis.status)}`}>
+                  {data.platform.redis.status}
+                </span>
+              </div>
+              <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                <p className="text-gray-500">Filas</p>
+                <span className={`inline-block mt-1 px-2 py-1 rounded text-xs font-semibold ${healthClass(data.platform.queues.status)}`}>
+                  {data.platform.queues.status}
+                </span>
+              </div>
+              <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                <p className="text-gray-500">Conciliação</p>
+                <span className={`inline-block mt-1 px-2 py-1 rounded text-xs font-semibold ${healthClass(data.financeiro.reconciliationStatus)}`}>
+                  {data.financeiro.reconciliationStatus}
+                </span>
+              </div>
+            </div>
+          </section>
+
+          {(activeView === 'executivo' || activeView === 'infra') && (
+          <section className={card}>
+            <h2 className="text-lg font-semibold text-gray-800">Infraestrutura</h2>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-sm">
+              {[
+                ['API', data.platform.api.status, data.platform.api.detail],
+                ['Database', data.platform.database.status, data.platform.database.detail],
+                ['Redis', data.platform.redis.status, data.platform.redis.detail],
+                ['Filas', data.platform.queues.status, data.platform.queues.detail],
+              ].map(([name, status, detail]) => (
+                <div key={String(name)} className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                  <p className="text-gray-500">{name}</p>
+                  <span className={`inline-block mt-1 px-2 py-1 rounded text-xs font-semibold ${healthClass(status as Health)}`}>
+                    {status}
+                  </span>
+                  <p className="text-xs text-gray-600 mt-2">{detail}</p>
+                </div>
+              ))}
+            </div>
+          </section>
+          )}
+
+          {(activeView === 'executivo' || activeView === 'operacao') && (
+          <section className={card}>
+            <h2 className="text-lg font-semibold text-gray-800">Operação</h2>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-sm">
+              <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                <p className="text-gray-500">Caixas abertos</p>
+                <p className="font-bold text-gray-800">{data.operations.caixasAbertos}</p>
+              </div>
+              <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                <p className="text-gray-500">Vendas pausadas</p>
+                <p className={`font-bold ${data.operations.vendasPausadas ? 'text-red-700' : 'text-green-700'}`}>
+                  {data.operations.vendasPausadas ? 'SIM' : 'NAO'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                <p className="text-gray-500">API keys ativas</p>
+                <p className="font-bold text-gray-800">{data.operations.activeApiKeys}</p>
+              </div>
+              <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                <p className="text-gray-500">Usuários ativos</p>
+                <p className="font-bold text-gray-800">{data.operations.usersActive}</p>
+              </div>
+            </div>
+          </section>
+          )}
+
+          {(activeView === 'executivo' || activeView === 'financeiro') && (
+          <section className={card}>
+            <h2 className="text-lg font-semibold text-gray-800">Financeiro</h2>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-sm">
+              <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                <p className="text-gray-500">Scheduler DRE</p>
+                <p className={`font-bold ${data.financeiro.scheduler.enabled ? 'text-green-700' : 'text-red-700'}`}>
+                  {data.financeiro.scheduler.enabled ? 'ATIVO' : 'DESATIVADO'}
+                </p>
+                <p className="text-xs text-gray-600 mt-1">Horario: {data.financeiro.scheduler.scheduleLocal}</p>
+                <p className="text-xs text-gray-600">Próxima: {data.financeiro.scheduler.nextRunAt ? new Date(data.financeiro.scheduler.nextRunAt).toLocaleString('pt-BR') : '-'}</p>
+              </div>
+              <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                <p className="text-gray-500">Snapshots DRE (30 dias)</p>
+                <p className="font-bold text-gray-800">{data.financeiro.snapshotsLast30Days}</p>
+              </div>
+              <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
+                <p className="text-gray-500">Conciliação financeira</p>
+                <span className={`inline-block mt-1 px-2 py-1 rounded text-xs font-semibold ${healthClass(data.financeiro.reconciliationStatus)}`}>
+                  {data.financeiro.reconciliationStatus}
+                </span>
+              </div>
+            </div>
+            <p className="text-xs text-gray-500">
+              Atualizado em: {new Date(data.generatedAt).toLocaleString('pt-BR')}
+            </p>
+          </section>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+
+

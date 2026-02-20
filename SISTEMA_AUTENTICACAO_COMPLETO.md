@@ -30,12 +30,12 @@
 
 - ✅ 6 rotas de API REST:
   ```
-  POST   /api/customers/register          - Criar conta
-  POST   /api/customers/login             - Fazer login
-  POST   /api/customers/forgot-password   - Solicitar recuperação
-  POST   /api/customers/reset-password    - Resetar senha
-  GET    /api/customers/profile           - Ver perfil (protegido)
-  PUT    /api/customers/profile           - Atualizar perfil (protegido)
+  POST   /api/public/auth/register        - Criar conta
+  POST   /api/public/auth/login           - Fazer login
+  POST   /api/public/auth/forgot-password - Solicitar recuperação
+  POST   /api/public/auth/reset-password  - Resetar senha
+  GET    /api/public/profile              - Ver perfil (protegido)
+  PUT    /api/public/profile              - Atualizar perfil (protegido)
   ```
 
 - ✅ Emails automáticos:

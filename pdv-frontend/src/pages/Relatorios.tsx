@@ -1,22 +1,112 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { useCallback, useRef } from 'react';
 import '../styles/Relatorios.css';
 
-type TipoRelatorio = 'vendas' | 'visitantes' | 'tributario' | 'operadores';
+type TipoRelatorio =
+  | 'vendas'
+  | 'visitantes'
+  | 'tributario'
+  | 'operadores'
+  | 'categorias'
+  | 'operadorTurno';
 type AgrupamentoVendas = 'dia' | 'semana' | 'mes';
+type ReportTab = 'executivo' | TipoRelatorio;
+type Notice = { type: 'success' | 'error'; text: string } | null;
+
+const card = 'bg-white rounded-xl border border-gray-200 shadow-sm p-5 space-y-5';
+const input =
+  'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none';
+const label = 'block text-sm font-medium text-gray-700 mb-1';
 
 export function Relatorios() {
   const { token } = useAuth();
-  const [tipoRelatorio, setTipoRelatorio] = useState<TipoRelatorio>('vendas');
+  const [activeTab, setActiveTab] = useState<ReportTab>('executivo');
+  const [lastGeneratedTab, setLastGeneratedTab] = useState<TipoRelatorio | null>(null);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [agrupamento, setAgrupamento] = useState<AgrupamentoVendas>('dia');
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<any>(null);
+  const [notice, setNotice] = useState<Notice>(null);
+  const [criticalNotice, setCriticalNotice] = useState<string | null>(null);
+  const [criticalHot, setCriticalHot] = useState(false);
+  const [reportAlerted, setReportAlerted] = useState<Record<string, boolean>>({});
+  const reportAlertedRef = useRef<Record<string, boolean>>({});
+  const reportAlertStorageKey = useMemo(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    return `relatorios_critical_alerted_${today}`;
+  }, []);
+
+  const notify = (type: 'success' | 'error', text: string) => {
+    setNotice({ type, text });
+    setTimeout(() => setNotice(null), 4000);
+  };
+
+  const playSoftCriticalAlert = useCallback(() => {
+    try {
+      const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const oscillator = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      oscillator.type = 'sine';
+      oscillator.frequency.value = 760;
+      gain.gain.value = 0.02;
+      oscillator.connect(gain);
+      gain.connect(audioCtx.destination);
+      oscillator.start();
+      oscillator.stop(audioCtx.currentTime + 0.12);
+    } catch {
+      // ignore autoplay restrictions
+    }
+  }, []);
+
+  const triggerCriticalNotice = useCallback(
+    (code: string, text: string) => {
+      if (reportAlertedRef.current[code]) return;
+      const next = { ...reportAlertedRef.current, [code]: true };
+      reportAlertedRef.current = next;
+      setReportAlerted(next);
+      setCriticalNotice(text);
+      setCriticalHot(true);
+      playSoftCriticalAlert();
+      window.setTimeout(() => setCriticalHot(false), 8000);
+    },
+    [playSoftCriticalAlert]
+  );
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(reportAlertStorageKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Record<string, boolean>;
+      reportAlertedRef.current = parsed;
+      setReportAlerted(parsed);
+    } catch {
+      // ignore
+    }
+  }, [reportAlertStorageKey]);
+
+  useEffect(() => {
+    reportAlertedRef.current = reportAlerted;
+  }, [reportAlerted]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(reportAlertStorageKey, JSON.stringify(reportAlerted));
+    } catch {
+      // ignore
+    }
+  }, [reportAlerted, reportAlertStorageKey]);
+
+  const activeReportType: TipoRelatorio = activeTab === 'executivo' ? 'vendas' : activeTab;
+
+  useEffect(() => {
+    if (activeTab !== 'executivo') setData(null);
+  }, [activeTab]);
 
   const handleGerarRelatorio = async () => {
     if (!startDate || !endDate) {
-      alert('Por favor, selecione as datas de início e fim');
+      notify('error', 'Selecione as datas de inicio e fim.');
       return;
     }
 
@@ -24,7 +114,7 @@ export function Relatorios() {
       setLoading(true);
       let url = '';
 
-      switch (tipoRelatorio) {
+      switch (activeReportType) {
         case 'vendas':
           url = `http://localhost:3000/relatorios/vendas?startDate=${startDate}&endDate=${endDate}&agruparPor=${agrupamento}`;
           break;
@@ -37,6 +127,12 @@ export function Relatorios() {
         case 'operadores':
           url = `http://localhost:3000/relatorios/vendas-operador?startDate=${startDate}&endDate=${endDate}`;
           break;
+        case 'categorias':
+          url = `http://localhost:3000/relatorios/vendas-categoria?startDate=${startDate}&endDate=${endDate}`;
+          break;
+        case 'operadorTurno':
+          url = `http://localhost:3000/relatorios/operador-turno?startDate=${startDate}&endDate=${endDate}`;
+          break;
       }
 
       const response = await fetch(url, {
@@ -46,15 +142,18 @@ export function Relatorios() {
       });
 
       if (!response.ok) {
-        throw new Error('Erro ao gerar relatório');
+        triggerCriticalNotice('relatorio_geracao_falhou', 'Falha critica ao gerar relatorio no servidor.');
+        throw new Error('Erro ao gerar relatorio');
       }
 
       const result = await response.json();
-      console.log('Dados recebidos:', result);
       setData(result);
+      setLastGeneratedTab(activeReportType);
+      notify('success', 'Relatorio gerado com sucesso.');
     } catch (error) {
       console.error('Erro:', error);
-      alert('Erro ao gerar relatório');
+      triggerCriticalNotice('relatorio_geracao_erro', 'Modulo de relatorios com erro de execucao.');
+      notify('error', 'Erro ao gerar relatorio.');
     } finally {
       setLoading(false);
     }
@@ -62,14 +161,14 @@ export function Relatorios() {
 
   const handleExportarCSV = async () => {
     if (!startDate || !endDate) {
-      alert('Por favor, selecione as datas e gere o relatório primeiro');
+      notify('error', 'Selecione as datas e gere o relatorio primeiro.');
       return;
     }
 
     try {
       let url = '';
 
-      switch (tipoRelatorio) {
+      switch (activeReportType) {
         case 'vendas':
           url = `http://localhost:3000/relatorios/vendas?startDate=${startDate}&endDate=${endDate}&agruparPor=${agrupamento}&format=csv`;
           break;
@@ -82,6 +181,12 @@ export function Relatorios() {
         case 'operadores':
           url = `http://localhost:3000/relatorios/vendas-operador?startDate=${startDate}&endDate=${endDate}&format=csv`;
           break;
+        case 'categorias':
+          url = `http://localhost:3000/relatorios/vendas-categoria?startDate=${startDate}&endDate=${endDate}&format=csv`;
+          break;
+        case 'operadorTurno':
+          url = `http://localhost:3000/relatorios/operador-turno?startDate=${startDate}&endDate=${endDate}&format=csv`;
+          break;
       }
 
       const response = await fetch(url, {
@@ -91,46 +196,56 @@ export function Relatorios() {
       });
 
       if (!response.ok) {
-        throw new Error('Erro ao exportar relatório');
+        triggerCriticalNotice('relatorio_export_csv_falhou', 'Falha critica ao exportar CSV de relatorios.');
+        throw new Error('Erro ao exportar relatorio');
       }
 
       const blob = await response.blob();
       const downloadUrl = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = downloadUrl;
-      a.download = `relatorio_${tipoRelatorio}_${startDate}_${endDate}.csv`;
+      a.download = `relatorio_${activeReportType}_${startDate}_${endDate}.csv`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       window.URL.revokeObjectURL(downloadUrl);
+      notify('success', 'CSV exportado com sucesso.');
     } catch (error) {
       console.error('Erro:', error);
-      alert('Erro ao exportar relatório');
+      triggerCriticalNotice('relatorio_export_csv_erro', 'Modulo de relatorios com erro de exportacao CSV.');
+      notify('error', 'Erro ao exportar relatorio.');
     }
   };
 
   const handleExportarPDF = async () => {
     if (!startDate || !endDate) {
-      alert('Por favor, selecione as datas e gere o relatório primeiro');
+      notify('error', 'Selecione as datas e gere o relatorio primeiro.');
       return;
     }
 
     try {
       let url = '';
 
-      switch (tipoRelatorio) {
+      switch (activeReportType) {
         case 'vendas':
           url = `http://localhost:3000/reports/advanced/sales?startDate=${startDate}&endDate=${endDate}&format=pdf`;
           break;
         case 'visitantes':
           url = `http://localhost:3000/reports/advanced/visitors-curve?date=${startDate}&format=pdf`;
           break;
-        case 'tributario':
+        case 'tributario': {
           const [year, month] = startDate.split('-');
           url = `http://localhost:3000/reports/advanced/tax-summary?year=${year}&month=${month}&format=pdf`;
           break;
+        }
         case 'operadores':
-          alert('Exportação PDF para relatório de operadores ainda não disponível');
+          notify('error', 'Exportacao PDF para operadores ainda nao disponivel.');
+          return;
+        case 'categorias':
+          notify('error', 'Exportacao PDF para categorias ainda nao disponivel.');
+          return;
+        case 'operadorTurno':
+          notify('error', 'Exportacao PDF para operador/turno ainda nao disponivel.');
           return;
       }
 
@@ -141,21 +256,24 @@ export function Relatorios() {
       });
 
       if (!response.ok) {
-        throw new Error('Erro ao exportar relatório em PDF');
+        triggerCriticalNotice('relatorio_export_pdf_falhou', 'Falha critica ao exportar PDF de relatorios.');
+        throw new Error('Erro ao exportar relatorio em PDF');
       }
 
       const blob = await response.blob();
       const downloadUrl = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = downloadUrl;
-      a.download = `relatorio_${tipoRelatorio}_${startDate}_${endDate}.pdf`;
+      a.download = `relatorio_${activeReportType}_${startDate}_${endDate}.pdf`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       window.URL.revokeObjectURL(downloadUrl);
+      notify('success', 'PDF exportado com sucesso.');
     } catch (error) {
       console.error('Erro:', error);
-      alert('Erro ao exportar relatório em PDF');
+      triggerCriticalNotice('relatorio_export_pdf_erro', 'Modulo de relatorios com erro de exportacao PDF.');
+      notify('error', 'Erro ao exportar relatorio em PDF.');
     }
   };
 
@@ -167,15 +285,15 @@ export function Relatorios() {
         <table className="relatorio-table">
           <thead>
             <tr>
-              <th>Período</th>
+              <th>Periodo</th>
               <th>Total Vendido</th>
               <th>Qtd Vendas</th>
               <th>Qtd Ingressos</th>
-              <th>Ticket Médio</th>
+              <th>Ticket Medio</th>
               <th>Dinheiro</th>
               <th>PIX</th>
-              <th>Débito</th>
-              <th>Crédito</th>
+              <th>DEBITO</th>
+              <th>CREDITO</th>
               <th>Cancelado</th>
             </tr>
           </thead>
@@ -225,7 +343,7 @@ export function Relatorios() {
               <th>Hora</th>
               <th>Quantidade de Visitantes</th>
               <th>Percentual</th>
-              <th>Gráfico</th>
+              <th>Grafico</th>
             </tr>
           </thead>
           <tbody>
@@ -256,7 +374,7 @@ export function Relatorios() {
           <div className="tributario-card">
             <h3>Valores Gerais</h3>
             <div className="tributario-item">
-              <span>Período:</span>
+              <span>Periodo:</span>
               <strong>{data.periodo}</strong>
             </div>
             <div className="tributario-item">
@@ -268,7 +386,7 @@ export function Relatorios() {
               <strong className="valor-negativo">R$ {data.totalCancelamentos.toFixed(2)}</strong>
             </div>
             <div className="tributario-item">
-              <span>Total Líquido:</span>
+              <span>Total Liquido:</span>
               <strong className="valor-destaque">R$ {data.totalLiquido.toFixed(2)}</strong>
             </div>
           </div>
@@ -284,7 +402,7 @@ export function Relatorios() {
               <strong>{data.quantidadeNFCanceladas}</strong>
             </div>
             <div className="tributario-item">
-              <span>Base Cálculo ICMS:</span>
+              <span>Base Calculo ICMS:</span>
               <strong>R$ {data.baseCalculoICMS.toFixed(2)}</strong>
             </div>
           </div>
@@ -296,7 +414,7 @@ export function Relatorios() {
               <strong>{data.quantidadeCortesias}</strong>
             </div>
             <div className="tributario-item">
-              <span>Valor (referência):</span>
+              <span>Valor (referencia):</span>
               <strong>R$ {data.valorCortesias.toFixed(2)}</strong>
             </div>
           </div>
@@ -341,7 +459,7 @@ export function Relatorios() {
               <th>Qtd Vendas</th>
               <th>Total Vendido</th>
               <th>Qtd Ingressos</th>
-              <th>Ticket Médio</th>
+              <th>Ticket Medio</th>
             </tr>
           </thead>
           <tbody>
@@ -368,123 +486,298 @@ export function Relatorios() {
     );
   };
 
+  const renderCategoriasTable = () => {
+    if (!data || !Array.isArray(data)) return null;
+
+    return (
+      <div className="table-container">
+        <table className="relatorio-table">
+          <thead>
+            <tr>
+              <th>Categoria</th>
+              <th>Qtd Vendas</th>
+              <th>Qtd Ingressos</th>
+              <th>Total Vendido</th>
+              <th>Ticket Medio</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.map((item: any, index: number) => (
+              <tr key={index}>
+                <td>{item.categoria}</td>
+                <td>{item.quantidadeVendas}</td>
+                <td>{item.quantidadeIngressos}</td>
+                <td className="valor">R$ {item.totalVendido.toFixed(2)}</td>
+                <td className="valor">R$ {item.ticketMedio.toFixed(2)}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr className="total-row">
+              <td>TOTAL</td>
+              <td>{data.reduce((sum: number, item: any) => sum + item.quantidadeVendas, 0)}</td>
+              <td>{data.reduce((sum: number, item: any) => sum + item.quantidadeIngressos, 0)}</td>
+              <td className="valor">R$ {data.reduce((sum: number, item: any) => sum + item.totalVendido, 0).toFixed(2)}</td>
+              <td className="valor">-</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    );
+  };
+
+  const renderOperadorTurnoTable = () => {
+    if (!data || !Array.isArray(data)) return null;
+
+    return (
+      <div className="table-container">
+        <table className="relatorio-table">
+          <thead>
+            <tr>
+              <th>Data</th>
+              <th>Turno</th>
+              <th>Operador</th>
+              <th>Email</th>
+              <th>Perfil</th>
+              <th>Qtd Vendas</th>
+              <th>Qtd Cancel.</th>
+              <th>Ingressos</th>
+              <th>Total Vendido</th>
+              <th>Total Cancelado</th>
+              <th>Total Liquido</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.map((item: any, index: number) => (
+              <tr key={`${item.operadorId}_${item.data}_${item.turno}_${index}`}>
+                <td>{new Date(`${item.data}T00:00:00`).toLocaleDateString('pt-BR')}</td>
+                <td>{item.turno}</td>
+                <td>{item.operadorNome}</td>
+                <td>{item.operadorEmail}</td>
+                <td>{item.role}</td>
+                <td>{item.quantidadeVendas}</td>
+                <td>{item.quantidadeCancelamentos}</td>
+                <td>{item.quantidadeIngressos}</td>
+                <td className="valor">R$ {item.totalVendido.toFixed(2)}</td>
+                <td className="valor cancelado">R$ {item.totalCancelado.toFixed(2)}</td>
+                <td className="valor">R$ {item.totalLiquido.toFixed(2)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
+
+  const noResults =
+    (Array.isArray(data) && data.length === 0) ||
+    (data && typeof data === 'object' && !Array.isArray(data) && Object.keys(data).length === 0);
+
+  const executivoResumo = useMemo(() => {
+    if (!data || !lastGeneratedTab) return null;
+
+    if (lastGeneratedTab === 'vendas' && Array.isArray(data)) {
+      const totalVendido = data.reduce((sum: number, item: any) => sum + item.totalVendido, 0);
+      const totalIngressos = data.reduce((sum: number, item: any) => sum + item.quantidadeIngressos, 0);
+      const totalVendas = data.reduce((sum: number, item: any) => sum + item.quantidadeVendas, 0);
+      return [
+        { label: 'Total vendido', value: `R$ ${totalVendido.toFixed(2)}` },
+        { label: 'Quantidade vendas', value: `${totalVendas}` },
+        { label: 'Ingressos vendidos', value: `${totalIngressos}` },
+      ];
+    }
+
+    if (lastGeneratedTab === 'visitantes' && Array.isArray(data)) {
+      const total = data.reduce((sum: number, item: any) => sum + (item.quantidade || 0), 0);
+      const pico = data.reduce((max: any, item: any) => (item.quantidade > (max?.quantidade || 0) ? item : max), null);
+      return [
+        { label: 'Total visitantes', value: `${total}` },
+        { label: 'Hora de pico', value: pico ? `${String(pico.hora).padStart(2, '0')}:00` : '-' },
+        { label: 'Pico de visitantes', value: pico ? `${pico.quantidade}` : '0' },
+      ];
+    }
+
+    if (lastGeneratedTab === 'tributario' && !Array.isArray(data)) {
+      return [
+        { label: 'Total bruto', value: `R$ ${(data.totalBruto || 0).toFixed(2)}` },
+        { label: 'Total liquido', value: `R$ ${(data.totalLiquido || 0).toFixed(2)}` },
+        { label: 'NF emitidas', value: `${data.quantidadeNFEmitidas || 0}` },
+      ];
+    }
+
+    if (lastGeneratedTab === 'operadores' && Array.isArray(data)) {
+      const total = data.reduce((sum: number, item: any) => sum + (item.totalVendido || 0), 0);
+      return [
+        { label: 'Operadores com vendas', value: `${data.length}` },
+        { label: 'Total vendido', value: `R$ ${total.toFixed(2)}` },
+        { label: 'Media por operador', value: `R$ ${(data.length ? total / data.length : 0).toFixed(2)}` },
+      ];
+    }
+
+    if (lastGeneratedTab === 'categorias' && Array.isArray(data)) {
+      const total = data.reduce((sum: number, item: any) => sum + (item.totalVendido || 0), 0);
+      const ingressos = data.reduce((sum: number, item: any) => sum + (item.quantidadeIngressos || 0), 0);
+      return [
+        { label: 'Categorias com vendas', value: `${data.length}` },
+        { label: 'Total vendido', value: `R$ ${total.toFixed(2)}` },
+        { label: 'Ingressos vendidos', value: `${ingressos}` },
+      ];
+    }
+
+    if (lastGeneratedTab === 'operadorTurno' && Array.isArray(data)) {
+      const liquido = data.reduce((sum: number, item: any) => sum + (item.totalLiquido || 0), 0);
+      const vendas = data.reduce((sum: number, item: any) => sum + (item.quantidadeVendas || 0), 0);
+      const cancelamentos = data.reduce((sum: number, item: any) => sum + (item.quantidadeCancelamentos || 0), 0);
+      return [
+        { label: 'Total liquido', value: `R$ ${liquido.toFixed(2)}` },
+        { label: 'Vendas no periodo', value: `${vendas}` },
+        { label: 'Cancelamentos no periodo', value: `${cancelamentos}` },
+      ];
+    }
+
+    return null;
+  }, [data, lastGeneratedTab]);
+
   return (
-    <div className="min-h-screen bg-gray-100">
-      {/* Header */}
-      <div className="bg-white shadow-md p-6 mb-6">
-        <div className="flex items-center gap-3">
-          <span className="text-3xl">📊</span>
-          <div>
-            <h1 className="text-2xl font-bold text-gray-800">Relatórios Avançados</h1>
-            <p className="text-gray-600">Análises e exportação de dados</p>
-          </div>
-        </div>
+    <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
+      <div>
+        <h1 className="text-2xl font-bold text-slate-900">Relatorios ERP</h1>
+        <p className="text-sm text-slate-600 mt-1">Painel modular de analises e exportacoes.</p>
       </div>
 
-      <main className="p-6">
-        {/* Filtros */}
-        <div className="bg-white rounded-lg shadow-lg p-6 mb-6">
-          <h2 className="text-xl font-bold text-gray-800 mb-4">Filtros</h2>
-          
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+      {notice && (
+        <div
+          className={`rounded-lg px-4 py-3 text-sm font-medium ${
+            notice.type === 'success'
+              ? 'bg-green-50 text-green-800 border border-green-200'
+              : 'bg-red-50 text-red-800 border border-red-200'
+          }`}
+        >
+          {notice.text}
+        </div>
+      )}
+
+      {criticalNotice && (
+        <div
+          className={`rounded-lg px-4 py-3 text-sm font-semibold border transition-all ${
+            criticalHot
+              ? 'border-red-400 bg-red-50 text-red-900 animate-pulse'
+              : 'border-red-300 bg-red-50 text-red-800'
+          }`}
+        >
+          {`Alerta critico Relatorios: ${criticalNotice}`}
+        </div>
+      )}
+
+      <section className={card}>
+        <div className="flex flex-wrap gap-2">
+          {[
+            { id: 'executivo', label: 'Executivo' },
+            { id: 'vendas', label: 'Vendas' },
+            { id: 'categorias', label: 'Categorias' },
+            { id: 'visitantes', label: 'Visitantes' },
+            { id: 'tributario', label: 'Tributario' },
+            { id: 'operadores', label: 'Operadores' },
+            { id: 'operadorTurno', label: 'Operador/Turno' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => setActiveTab(tab.id as ReportTab)}
+              className={`px-4 py-2 rounded-lg text-sm font-semibold border ${
+                activeTab === tab.id
+                  ? 'bg-slate-800 text-white border-slate-800'
+                  : 'bg-white text-slate-700 border-gray-300 hover:bg-gray-50'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section className={card}>
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          {(activeReportType === 'vendas' || activeTab === 'executivo') && (
             <div>
-              <label className="block text-sm font-semibold text-gray-700 mb-2">
-                Tipo de Relatório
-              </label>
+              <label className={label}>Agrupar por</label>
               <select
-                value={tipoRelatorio}
-                onChange={(e) => setTipoRelatorio(e.target.value as TipoRelatorio)}
-                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+                value={agrupamento}
+                onChange={(e) => setAgrupamento(e.target.value as AgrupamentoVendas)}
+                className={input}
               >
-                <option value="vendas">Vendas por Período</option>
-                <option value="visitantes">Visitantes por Hora</option>
-                <option value="tributario">Relatório Tributário</option>
-                <option value="operadores">Vendas por Operador</option>
+                <option value="dia">Dia</option>
+                <option value="semana">Semana</option>
+                <option value="mes">Mes</option>
               </select>
             </div>
-
-            {tipoRelatorio === 'vendas' && (
-              <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">
-                  Agrupar Por
-                </label>
-                <select
-                  value={agrupamento}
-                  onChange={(e) => setAgrupamento(e.target.value as AgrupamentoVendas)}
-                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
-                >
-                  <option value="dia">Dia</option>
-                  <option value="semana">Semana</option>
-                  <option value="mes">Mês</option>
-                </select>
-              </div>
-            )}
-
-            <div>
-              <label className="block text-sm font-semibold text-gray-700 mb-2">
-                Data Início
-              </label>
-              <input
-                type="date"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-gray-700 mb-2">
-                Data Fim
-              </label>
-              <input
-                type="date"
-                value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
-              />
-            </div>
+          )}
+          <div>
+            <label htmlFor="start-date" className={label}>Data inicio</label>
+            <input id="start-date" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className={input} />
           </div>
-
-          <div className="flex gap-4 mt-6">
+          <div>
+            <label htmlFor="end-date" className={label}>Data fim</label>
+            <input id="end-date" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className={input} />
+          </div>
+          <div className="flex items-end">
             <button
               onClick={handleGerarRelatorio}
               disabled={loading}
-              className="bg-blue-600 text-white px-6 py-3 rounded-lg hover:bg-blue-700 font-semibold shadow-md hover:shadow-lg transition-all disabled:opacity-50"
+              className="w-full bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-60 text-sm font-semibold"
             >
-              {loading ? 'Gerando...' : '📈 Gerar Relatório'}
+              {loading ? 'Gerando...' : 'Gerar relatorio'}
             </button>
-
-            {data && (
-              <>
-                <button
-                  onClick={handleExportarCSV}
-                  className="bg-green-600 text-white px-6 py-3 rounded-lg hover:bg-green-700 font-semibold shadow-md hover:shadow-lg transition-all"
-                >
-                  📥 Exportar CSV
-                </button>
-                <button
-                  onClick={handleExportarPDF}
-                  className="bg-red-600 text-white px-6 py-3 rounded-lg hover:bg-red-700 font-semibold shadow-md hover:shadow-lg transition-all"
-                >
-                  📑 Exportar PDF
-                </button>
-              </>
-            )}
           </div>
         </div>
 
-        {/* Resultados */}
         {data && (
-          <div className="bg-white rounded-lg shadow-lg p-6">
-            <h2 className="text-xl font-bold text-gray-800 mb-4">Resultados</h2>
-            
-            {tipoRelatorio === 'vendas' && renderVendasTable()}
-            {tipoRelatorio === 'visitantes' && renderVisitantesTable()}
-            {tipoRelatorio === 'tributario' && renderTributarioData()}
-            {tipoRelatorio === 'operadores' && renderOperadoresTable()}
+          <div className="flex flex-wrap gap-2 pt-1">
+            <button onClick={handleExportarCSV} className="bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 text-sm font-semibold">
+              Exportar CSV
+            </button>
+            <button onClick={handleExportarPDF} className="bg-rose-600 text-white px-4 py-2 rounded-lg hover:bg-rose-700 text-sm font-semibold">
+              Exportar PDF
+            </button>
           </div>
         )}
-      </main>
+      </section>
+
+      {activeTab === 'executivo' && (
+        <section className={card}>
+          <h2 className="text-lg font-semibold text-slate-900">Resumo Executivo</h2>
+          {executivoResumo ? (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {executivoResumo.map((cardItem) => (
+                <div key={cardItem.label} className="rounded-lg border border-gray-200 bg-slate-50 p-3">
+                  <p className="text-slate-500 text-sm">{cardItem.label}</p>
+                  <p className="font-bold text-slate-900">{cardItem.value}</p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-sm text-slate-500">Gere um relatorio para visualizar o resumo executivo.</p>
+          )}
+        </section>
+      )}
+
+      {data && activeTab !== 'executivo' && (
+        <section className={card}>
+          <h2 className="text-lg font-semibold text-slate-900">Resultado</h2>
+
+          {noResults && (
+            <div className="rounded-md border border-yellow-300 bg-yellow-50 p-4 text-yellow-800">
+              Nenhum dado encontrado para o periodo selecionado.
+            </div>
+          )}
+
+          {activeTab === 'vendas' && renderVendasTable()}
+          {activeTab === 'categorias' && renderCategoriasTable()}
+          {activeTab === 'visitantes' && renderVisitantesTable()}
+          {activeTab === 'tributario' && renderTributarioData()}
+          {activeTab === 'operadores' && renderOperadoresTable()}
+          {activeTab === 'operadorTurno' && renderOperadorTurnoTable()}
+        </section>
+      )}
     </div>
   );
 }

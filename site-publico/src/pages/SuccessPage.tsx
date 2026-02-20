@@ -1,177 +1,377 @@
 import { useEffect, useState } from 'react';
-import { useParams, useLocation, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate } from 'react-router-dom';
+import { useAuth } from '../contexts/AuthContext';
+import axios from 'axios';
+import QRCode from 'qrcode';
+import { PublicHeader } from '../components/PublicHeader';
 
-interface Ticket {
+interface TicketInstance {
   id: string;
   qrCode: string;
-  ticketType: string;
   status: string;
 }
 
-interface OrderData {
-  orderId: string;
+interface OrderItem {
+  quantity: number;
+  Ticket: {
+    name: string;
+    category?: string | null;
+  };
+  TicketInstance: TicketInstance[];
+}
+
+interface Order {
+  id: string;
   total: number;
-  tickets: Ticket[];
-  message: string;
+  status: string;
+  createdAt: string;
+  OrderItem: OrderItem[];
 }
 
 export function SuccessPage() {
   const { orderId } = useParams<{ orderId: string }>();
-  const location = useLocation();
   const navigate = useNavigate();
-  const [orderData, setOrderData] = useState<OrderData | null>(null);
+  const { customer } = useAuth();
+  const [order, setOrder] = useState<Order | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [qrImages, setQrImages] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    if (location.state?.orderData) {
-      setOrderData(location.state.orderData);
+    if (orderId) {
+      loadOrder();
     }
-  }, [location]);
+  }, [orderId]);
 
-  if (!orderData) {
+  const loadOrder = async () => {
+    try {
+      const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
+      const API_KEY = import.meta.env.VITE_API_KEY;
+      const token = localStorage.getItem('@AquaTicket:token');
+
+      const response = await axios.get(`${API_URL}/api/public/orders/${orderId}/tickets`, {
+        headers: {
+          'x-api-key': API_KEY,
+          'Authorization': `Bearer ${token}`
+        }
+      });
+
+      const orderData = response.data.Order || response.data;
+      setOrder(orderData);
+
+      // Gerar QR Codes
+      const allTickets = (orderData.OrderItem || []).flatMap((item: OrderItem) => item.TicketInstance || []);
+      const images: Record<string, string> = {};
+
+      for (const ticket of allTickets) {
+        try {
+          const qrDataUrl = await QRCode.toDataURL(ticket.qrCode, {
+            width: 300,
+            margin: 2,
+            color: {
+              dark: '#000000',
+              light: '#FFFFFF'
+            }
+          });
+          images[ticket.id] = qrDataUrl;
+        } catch (error) {
+          console.error('Erro ao gerar QR Code:', error);
+        }
+      }
+
+      setQrImages(images);
+    } catch (error) {
+      console.error('Erro ao carregar pedido:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePrint = () => {
+    window.print();
+  };
+
+  if (loading) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
         <div className="text-center">
           <div className="inline-block animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mb-4"></div>
-          <p className="text-gray-600">Carregando...</p>
+          <p className="text-gray-600">Carregando seus ingressos...</p>
         </div>
       </div>
     );
   }
 
+  if (!order) {
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
+        <div className="bg-white rounded-xl shadow-lg p-12 text-center">
+          <span className="text-6xl block mb-4">❌</span>
+          <h2 className="text-2xl font-bold text-gray-800 mb-4">Pedido não encontrado</h2>
+          <button
+            onClick={() => navigate('/')}
+            className="bg-blue-600 text-white px-6 py-3 rounded-lg hover:bg-blue-700 font-semibold"
+          >
+            Voltar ao Início
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const allTickets = (order.OrderItem || []).flatMap(item => 
+    (item.TicketInstance || []).map(instance => ({
+      ...instance,
+      ticketType: item.Ticket?.name || 'Ingresso',
+      ticketCategory: item.Ticket?.category || 'Sem categoria',
+    }))
+  );
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-green-50 to-blue-50">
-      {/* Header */}
-      <header className="bg-white shadow-md">
-        <div className="container mx-auto px-4 py-4">
-          <div className="flex items-center gap-3">
-            <span className="text-3xl">🐠</span>
-            <h1 className="text-2xl font-bold text-gray-800">Aquário de Ubatuba</h1>
-          </div>
+      <PublicHeader
+        title="Compra Realizada"
+        subtitle="Seus ingressos estao prontos"
+        printHidden
+        rightContent={(
+          <button
+            onClick={handlePrint}
+            className="bg-green-600 text-white px-5 py-2.5 rounded-lg hover:bg-green-700 font-semibold"
+          >
+            Imprimir Ingressos
+          </button>
+        )}
+      />
+
+      <div className="container mx-auto px-4 py-8 print:p-0">
+        {/* Success Banner - Ocultar na impressão */}
+        <div className="max-w-4xl mx-auto bg-gradient-to-r from-green-500 to-green-600 text-white rounded-2xl p-8 text-center mb-8 print:hidden">
+          <div className="text-6xl mb-4">✅</div>
+          <h2 className="text-3xl font-bold mb-2">Pagamento Confirmado!</h2>
+          <p className="text-lg opacity-90">
+            Pedido #{order.id.slice(0, 8)} • R$ {order.total.toFixed(2)}
+          </p>
+          <p className="text-md opacity-90 mt-2">
+            {allTickets.length} ingresso(s) • {customer?.name}
+          </p>
         </div>
-      </header>
 
-      <div className="container mx-auto px-4 py-12">
-        {/* Success Message */}
-        <div className="max-w-4xl mx-auto bg-white rounded-2xl shadow-2xl overflow-hidden">
-          
-          {/* Success Banner */}
-          <div className="bg-gradient-to-r from-green-500 to-green-600 text-white p-8 text-center">
-            <div className="text-6xl mb-4">✅</div>
-            <h2 className="text-3xl font-bold mb-2">Compra Realizada com Sucesso!</h2>
-            <p className="text-lg opacity-90">
-              Seus ingressos foram enviados para o seu email
-            </p>
-          </div>
+        {/* Ingressos */}
+        <div className="space-y-6 print:space-y-0">
+          {allTickets.map((ticket, index) => (
+            <div
+              key={ticket.id}
+              className="max-w-4xl mx-auto bg-white rounded-xl shadow-2xl overflow-hidden print:break-inside-avoid print:mb-8 print:max-w-full print:shadow-none print:rounded-none"
+            >
+              {/* Cabeçalho */}
+              <div className="bg-gradient-to-r from-blue-600 to-cyan-600 text-white p-6 text-center">
+                <div className="text-5xl mb-2">🐠</div>
+                <h3 className="text-3xl font-bold">Aquário de Ubatuba</h3>
+                <p className="text-sm opacity-90 mt-1">Rua Guarani, 859 - Itaguá • (12) 3832-1382</p>
+              </div>
 
-          {/* Order Info */}
-          <div className="p-8">
-            <div className="bg-blue-50 border-2 border-blue-300 rounded-lg p-6 mb-8">
-              <h3 className="text-xl font-bold text-blue-900 mb-4">📧 Verifique seu Email</h3>
-              <p className="text-blue-800 mb-2">
-                Enviamos uma mensagem com todos os seus ingressos e QR Codes.
-              </p>
-              <p className="text-sm text-blue-700">
-                <strong>Pedido:</strong> #{orderId?.substring(0, 8).toUpperCase()}
-              </p>
-              <p className="text-sm text-blue-700">
-                <strong>Total:</strong> R$ {orderData.total.toFixed(2)}
-              </p>
-              <p className="text-sm text-blue-700">
-                <strong>Ingressos:</strong> {orderData.tickets.length} ingresso(s)
-              </p>
-            </div>
+              {/* Corpo do Ingresso */}
+              <div className="p-8">
+                {/* Tipo de Ingresso */}
+                <div className="text-center mb-6">
+                  <div className="inline-block bg-blue-100 text-blue-800 px-8 py-3 rounded-full font-bold text-2xl">
+                    {ticket.ticketType}
+                  </div>
+                  <div className="mt-2">
+                    <span className="inline-block bg-slate-100 text-slate-700 px-3 py-1 rounded-full font-semibold text-xs">
+                      {ticket.ticketCategory}
+                    </span>
+                  </div>
+                  <div className="text-gray-600 mt-2">
+                    Ingresso #{index + 1} de {allTickets.length}
+                  </div>
+                </div>
 
-            {/* Tickets Display */}
-            <h3 className="text-2xl font-bold text-gray-800 mb-4">🎫 Seus Ingressos</h3>
-            <div className="space-y-4 mb-8">
-              {orderData.tickets.map((ticket, index) => (
-                <div
-                  key={ticket.id}
-                  className="bg-gradient-to-r from-blue-50 to-cyan-50 border-2 border-blue-300 rounded-xl p-6"
-                >
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <h4 className="text-lg font-bold text-gray-800">
-                        Ingresso {index + 1} - {ticket.ticketType}
-                      </h4>
-                      <p className="text-sm text-gray-600 mt-1">ID: {ticket.id}</p>
-                      <p className="text-xs text-gray-500 mt-2 font-mono bg-white px-3 py-2 rounded inline-block">
-                        {ticket.qrCode}
-                      </p>
+                {/* QR Code */}
+                <div className="flex flex-col items-center mb-6">
+                  {qrImages[ticket.id] ? (
+                    <div className="bg-white p-4 rounded-xl shadow-lg border-4 border-gray-200">
+                      <img
+                        src={qrImages[ticket.id]}
+                        alt="QR Code"
+                        className="w-72 h-72"
+                      />
                     </div>
-                    <div className="text-center">
-                      <div className="w-32 h-32 bg-white border-2 border-gray-300 rounded-lg flex items-center justify-center">
-                        <span className="text-4xl">📱</span>
-                      </div>
-                      <p className="text-xs text-gray-600 mt-2">QR Code no email</p>
+                  ) : (
+                    <div className="w-72 h-72 bg-gray-200 flex items-center justify-center rounded-xl">
+                      <span className="text-gray-500">Gerando QR Code...</span>
+                    </div>
+                  )}
+                  <div className="mt-4 text-center bg-gray-100 px-4 py-2 rounded-lg">
+                    <div className="text-xs text-gray-500 font-mono break-all max-w-sm">
+                      {ticket.qrCode}
                     </div>
                   </div>
                 </div>
-              ))}
-            </div>
 
-            {/* Instructions */}
-            <div className="bg-yellow-50 border-2 border-yellow-300 rounded-xl p-6 mb-8">
-              <h3 className="text-xl font-bold text-yellow-900 mb-4">📱 Como Usar</h3>
-              <ol className="space-y-2 text-yellow-900">
-                <li className="flex items-start gap-2">
-                  <span className="font-bold">1.</span>
-                  <span>Salve o email ou tire um print dos QR Codes</span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="font-bold">2.</span>
-                  <span>Na entrada do aquário, apresente o QR Code</span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="font-bold">3.</span>
-                  <span>Traga um documento com foto</span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <span className="font-bold">4.</span>
-                  <span>Aproveite sua visita! 🐠</span>
-                </li>
-              </ol>
-            </div>
+                {/* Informações do Cliente */}
+                <div className="bg-gray-50 rounded-lg p-4 mb-6">
+                  <div className="grid grid-cols-2 gap-4 text-sm">
+                    <div>
+                      <div className="text-gray-600">Cliente</div>
+                      <div className="font-semibold">{customer?.name}</div>
+                    </div>
+                    <div>
+                      <div className="text-gray-600">Email</div>
+                      <div className="font-semibold">{customer?.email}</div>
+                    </div>
+                    <div>
+                      <div className="text-gray-600">Pedido</div>
+                      <div className="font-semibold">#{order.id.slice(0, 8)}</div>
+                    </div>
+                    <div>
+                      <div className="text-gray-600">Data</div>
+                      <div className="font-semibold">
+                        {new Date(order.createdAt).toLocaleDateString('pt-BR')}
+                      </div>
+                    </div>
+                  </div>
+                </div>
 
-            {/* Info */}
-            <div className="bg-gray-50 rounded-xl p-6 mb-6">
-              <h4 className="font-bold text-gray-800 mb-3">ℹ️ Informações Importantes</h4>
-              <ul className="text-sm text-gray-700 space-y-2">
-                <li>✓ <strong>Horário:</strong> Terça a domingo, 10h às 18h</li>
-                <li>✓ <strong>Endereço:</strong> Rua Guarani, 859 - Itaguá, Ubatuba/SP</li>
-                <li>✓ <strong>Validade:</strong> Ingressos válidos por 30 dias</li>
-                <li>✓ <strong>Cancelamento:</strong> Até 48h antes da visita</li>
-              </ul>
-            </div>
+                {/* Instruções */}
+                <div className="bg-yellow-50 border-2 border-yellow-300 rounded-lg p-4">
+                  <h4 className="font-bold text-yellow-900 mb-2">📱 Como Usar</h4>
+                  <ul className="text-sm text-yellow-900 space-y-1">
+                    <li>✓ Apresente este QR Code na entrada</li>
+                    <li>✓ Pode ser no celular ou impresso</li>
+                    <li>✓ Válido para um único uso</li>
+                    <li>✓ Traga documento com foto</li>
+                  </ul>
+                </div>
 
-            {/* Actions */}
-            <div className="flex gap-4">
-              <button
-                onClick={() => navigate('/')}
-                className="flex-1 bg-blue-600 text-white py-3 rounded-lg hover:bg-blue-700 font-semibold transition-all"
-              >
-                🏠 Voltar ao Início
-              </button>
-              <button
-                onClick={() => window.print()}
-                className="flex-1 bg-gray-600 text-white py-3 rounded-lg hover:bg-gray-700 font-semibold transition-all"
-              >
-                🖨️ Imprimir Ingressos
-              </button>
+                {/* Horários */}
+                <div className="mt-4 text-center text-sm text-gray-600">
+                  <p><strong>Horário:</strong> Terça a Domingo, 10h às 18h</p>
+                  <p className="mt-1">Dúvidas: contato@aquariodeubatuba.com.br</p>
+                </div>
+              </div>
+
+              {/* Rodapé com código de barras visual */}
+              <div className="bg-gray-800 text-white p-4 text-center text-xs">
+                <div className="font-mono opacity-75">
+                  {ticket.id.toUpperCase()} • AQUÁRIO DE UBATUBA • BILHETERIA ONLINE
+                </div>
+              </div>
             </div>
-          </div>
+          ))}
         </div>
 
-        {/* Email Reminder */}
-        <div className="max-w-4xl mx-auto mt-8 text-center">
-          <p className="text-gray-600">
-            Não recebeu o email? Verifique sua caixa de spam ou{' '}
-            <a href="mailto:contato@aquariodeubatuba.com.br" className="text-blue-600 hover:underline font-semibold">
-              entre em contato
-            </a>
+        {/* Botões de Ação - Ocultar na impressão */}
+        <div className="max-w-4xl mx-auto mt-8 flex gap-4 print:hidden">
+          <button
+            onClick={() => navigate('/')}
+            className="flex-1 bg-gray-600 text-white py-4 rounded-lg hover:bg-gray-700 font-semibold text-lg"
+          >
+            🏠 Voltar ao Início
+          </button>
+          <button
+            onClick={() => navigate('/minha-conta')}
+            className="flex-1 bg-blue-600 text-white py-4 rounded-lg hover:bg-blue-700 font-semibold text-lg"
+          >
+            👤 Minha Conta
+          </button>
+        </div>
+
+        {/* Aviso de Email - Ocultar na impressão */}
+        <div className="max-w-4xl mx-auto mt-6 bg-blue-50 border-2 border-blue-300 rounded-lg p-6 text-center print:hidden">
+          <p className="text-blue-900">
+            📧 <strong>Uma cópia foi enviada para seu email!</strong>
+          </p>
+          <p className="text-sm text-blue-800 mt-2">
+            Não recebeu? Verifique sua caixa de spam ou entre em contato conosco.
           </p>
         </div>
       </div>
+
+      {/* Estilos de impressão */}
+      <style>{`
+        @media print {
+          * {
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+            color-adjust: exact !important;
+          }
+          
+          body {
+            background: white !important;
+            margin: 0;
+            padding: 0;
+          }
+          
+          /* Ocultar elementos não relacionados ao ingresso */
+          .print\\:hidden {
+            display: none !important;
+          }
+          
+          /* Ocultar fundo da página */
+          body > div,
+          .min-h-screen {
+            background: white !important;
+            min-height: auto !important;
+          }
+          
+          /* Remover padding/margin do container */
+          .container {
+            padding: 0 !important;
+            margin: 0 !important;
+            max-width: 100% !important;
+          }
+          
+          /* Remover espaçamentos desnecessários */
+          .space-y-6 {
+            margin: 0 !important;
+            padding: 0 !important;
+          }
+          
+          .print\\:space-y-0 {
+            gap: 0 !important;
+          }
+          
+          .print\\:p-0 {
+            padding: 0 !important;
+          }
+          
+          .print\\:max-w-full {
+            max-width: 100% !important;
+          }
+          
+          .print\\:shadow-none {
+            box-shadow: none !important;
+          }
+          
+          .print\\:rounded-none {
+            border-radius: 0 !important;
+          }
+          
+          /* Cada ingresso em uma página */
+          .print\\:break-inside-avoid {
+            break-inside: avoid;
+            page-break-inside: avoid;
+            page-break-after: always;
+            margin: 0 !important;
+            max-width: 100% !important;
+          }
+          
+          /* Remover page-break do último ingresso */
+          .print\\:break-inside-avoid:last-child {
+            page-break-after: auto;
+          }
+          
+          .print\\:mb-8 {
+            margin-bottom: 0 !important;
+          }
+          
+          @page {
+            margin: 1cm;
+            size: A4 portrait;
+          }
+        }
+      `}</style>
     </div>
   );
 }
+

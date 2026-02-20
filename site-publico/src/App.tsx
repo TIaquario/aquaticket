@@ -6,11 +6,14 @@ import { CheckoutPage } from './pages/CheckoutPage';
 import { SuccessPage } from './pages/SuccessPage';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
+import { MyAccountPage } from './pages/MyAccountPage';
+import { OrderTicketsPage } from './pages/OrderTicketsPage';
 import './App.css';
 
 export interface Ticket {
   id: string;
   name: string;
+  category?: string | null;
   description: string | null;
   price: number;
   stock: number;
@@ -64,6 +67,8 @@ function App() {
           />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/registrar" element={<RegisterPage />} />
+          <Route path="/minha-conta" element={<MyAccountPage />} />
+          <Route path="/pedido/:id" element={<OrderTicketsPage />} />
           <Route
             path="/checkout"
             element={<CheckoutPage cart={cart} total={total} clearCart={clearCart} />}

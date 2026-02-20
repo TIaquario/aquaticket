@@ -3,6 +3,7 @@ import type {
   RelatorioVendasPeriodo,
   RelatorioVisitantesPorHora,
   RelatorioTributario,
+  RelatorioOperadorTurno,
 } from './ReportsService';
 
 export class ExportService {
@@ -136,6 +137,33 @@ export class ExportService {
         item.quantidadeVendas > 0
           ? (item.totalVendido / item.quantidadeVendas).toFixed(2)
           : '0.00',
+    }));
+
+    return csvStringifier.getHeaderString() + csvStringifier.stringifyRecords(records);
+  }
+
+  static async exportOperadorTurnoCSV(data: RelatorioOperadorTurno[]): Promise<string> {
+    const csvStringifier = createObjectCsvStringifier({
+      header: [
+        { id: 'data', title: 'Data' },
+        { id: 'turno', title: 'Turno' },
+        { id: 'operadorNome', title: 'Operador' },
+        { id: 'operadorEmail', title: 'Email' },
+        { id: 'role', title: 'Perfil' },
+        { id: 'quantidadeVendas', title: 'Qtd Vendas' },
+        { id: 'quantidadeCancelamentos', title: 'Qtd Cancelamentos' },
+        { id: 'quantidadeIngressos', title: 'Qtd Ingressos' },
+        { id: 'totalVendido', title: 'Total Vendido (R$)' },
+        { id: 'totalCancelado', title: 'Total Cancelado (R$)' },
+        { id: 'totalLiquido', title: 'Total Liquido (R$)' },
+      ],
+    });
+
+    const records = data.map((row) => ({
+      ...row,
+      totalVendido: row.totalVendido.toFixed(2),
+      totalCancelado: row.totalCancelado.toFixed(2),
+      totalLiquido: row.totalLiquido.toFixed(2),
     }));
 
     return csvStringifier.getHeaderString() + csvStringifier.stringifyRecords(records);

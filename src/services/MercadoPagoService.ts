@@ -1,4 +1,4 @@
-import mercadopago from 'mercadopago';
+import MercadoPagoConfig, { Payment, PaymentRefund } from 'mercadopago';
 
 interface PaymentRequest {
   amount: number;
@@ -28,64 +28,66 @@ interface CardPaymentRequest extends PaymentRequest {
 }
 
 export class MercadoPagoService {
-  private initialized: boolean = false;
+  private initialized = false;
+  private paymentClient: Payment | null = null;
+  private refundClient: PaymentRefund | null = null;
 
   constructor() {
     const accessToken = process.env.MERCADO_PAGO_ACCESS_TOKEN;
-    
+
     if (!accessToken) {
-      console.warn('[MercadoPago] Token não configurado. Usando modo MOCK.');
+      console.warn('[MercadoPago] Token nao configurado. Usando modo MOCK.');
       return;
     }
 
     try {
-      mercadopago.configure({
-        access_token: accessToken,
-      });
+      const client = new MercadoPagoConfig({ accessToken });
+      this.paymentClient = new Payment(client);
+      this.refundClient = new PaymentRefund(client);
       this.initialized = true;
-      console.log('[MercadoPago] ✅ Inicializado com sucesso');
+      console.log('[MercadoPago] Inicializado com sucesso');
     } catch (error) {
       console.error('[MercadoPago] Erro ao inicializar:', error);
     }
   }
 
-  /**
-   * Cria pagamento PIX
-   */
   async createPixPayment(request: PaymentRequest): Promise<PixPaymentResponse> {
-    if (!this.initialized) {
-      // MOCK para desenvolvimento
+    if (!this.initialized || !this.paymentClient) {
       return this.mockPixPayment(request);
     }
 
     try {
-      const payment = await mercadopago.payment.create({
-        transaction_amount: request.amount,
-        description: request.description,
-        payment_method_id: 'pix',
-        payer: {
-          email: request.customerEmail,
-          first_name: request.customerName.split(' ')[0],
-          last_name: request.customerName.split(' ').slice(1).join(' ') || request.customerName,
-          identification: request.customerDocument
-            ? {
-                type: 'CPF',
-                number: request.customerDocument,
-              }
-            : undefined,
+      const payment = await this.paymentClient.create({
+        body: {
+          transaction_amount: request.amount,
+          description: request.description,
+          payment_method_id: 'pix',
+          payer: {
+            email: request.customerEmail,
+            first_name: request.customerName.split(' ')[0],
+            last_name: request.customerName.split(' ').slice(1).join(' ') || request.customerName,
+            identification: request.customerDocument
+              ? {
+                  type: 'CPF',
+                  number: request.customerDocument,
+                }
+              : undefined,
+          },
+          external_reference: request.orderId,
+          notification_url: `${process.env.BASE_URL}/api/webhooks/mercadopago`,
         },
-        external_reference: request.orderId,
-        notification_url: `${process.env.BASE_URL}/api/webhooks/mercadopago`,
       });
 
       const qrCodeData = payment.point_of_interaction?.transaction_data;
 
       return {
-        id: payment.id!.toString(),
-        status: payment.status!,
+        id: String(payment.id ?? ''),
+        status: payment.status ?? 'pending',
         qrCode: qrCodeData?.qr_code || '',
         qrCodeBase64: qrCodeData?.qr_code_base64 || '',
-        expirationDate: payment.date_of_expiration || new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+        expirationDate: payment.date_of_expiration
+          ? new Date(payment.date_of_expiration as any).toISOString()
+          : new Date(Date.now() + 30 * 60 * 1000).toISOString(),
       };
     } catch (error) {
       console.error('[MercadoPago] Erro ao criar pagamento PIX:', error);
@@ -93,12 +95,8 @@ export class MercadoPagoService {
     }
   }
 
-  /**
-   * Cria pagamento com cartão
-   */
   async createCardPayment(request: CardPaymentRequest): Promise<{ id: string; status: string }> {
-    if (!this.initialized) {
-      // MOCK para desenvolvimento
+    if (!this.initialized || !this.paymentClient) {
       return {
         id: `mock_${Date.now()}`,
         status: 'approved',
@@ -106,47 +104,46 @@ export class MercadoPagoService {
     }
 
     try {
-      const payment = await mercadopago.payment.create({
-        transaction_amount: request.amount,
-        token: request.token,
-        description: request.description,
-        installments: request.installments,
-        payment_method_id: 'visa', // Será detectado automaticamente pelo token
-        payer: {
-          email: request.customerEmail,
-          identification: request.customerDocument
-            ? {
-                type: 'CPF',
-                number: request.customerDocument,
-              }
-            : undefined,
+      const payment = await this.paymentClient.create({
+        body: {
+          transaction_amount: request.amount,
+          token: request.token,
+          description: request.description,
+          installments: request.installments,
+          payment_method_id: 'visa',
+          payer: {
+            email: request.customerEmail,
+            identification: request.customerDocument
+              ? {
+                  type: 'CPF',
+                  number: request.customerDocument,
+                }
+              : undefined,
+          },
+          external_reference: request.orderId,
+          notification_url: `${process.env.BASE_URL}/api/webhooks/mercadopago`,
         },
-        external_reference: request.orderId,
-        notification_url: `${process.env.BASE_URL}/api/webhooks/mercadopago`,
       });
 
       return {
-        id: payment.id!.toString(),
-        status: payment.status!,
+        id: String(payment.id ?? ''),
+        status: payment.status ?? 'pending',
       };
     } catch (error) {
-      console.error('[MercadoPago] Erro ao criar pagamento com cartão:', error);
-      throw new Error('Erro ao processar pagamento com cartão');
+      console.error('[MercadoPago] Erro ao criar pagamento com cartao:', error);
+      throw new Error('Erro ao processar pagamento com cartao');
     }
   }
 
-  /**
-   * Consulta status de pagamento
-   */
   async getPaymentStatus(paymentId: string): Promise<{ status: string; details: any }> {
-    if (!this.initialized) {
+    if (!this.initialized || !this.paymentClient) {
       return { status: 'approved', details: { mock: true } };
     }
 
     try {
-      const payment = await mercadopago.payment.get(Number(paymentId));
+      const payment = await this.paymentClient.get({ id: Number(paymentId) });
       return {
-        status: payment.status!,
+        status: payment.status ?? 'unknown',
         details: {
           id: payment.id,
           status: payment.status,
@@ -162,17 +159,15 @@ export class MercadoPagoService {
     }
   }
 
-  /**
-   * Estorna pagamento (cancelamento)
-   */
   async refundPayment(paymentId: string): Promise<{ success: boolean; refundId?: string }> {
-    if (!this.initialized) {
+    if (!this.initialized || !this.refundClient) {
       return { success: true, refundId: `mock_refund_${Date.now()}` };
     }
 
     try {
-      const refund = await mercadopago.refund.create({
+      const refund = await this.refundClient.create({
         payment_id: Number(paymentId),
+        body: {},
       });
 
       return {
@@ -185,9 +180,6 @@ export class MercadoPagoService {
     }
   }
 
-  /**
-   * Mock de pagamento PIX para desenvolvimento
-   */
   private mockPixPayment(request: PaymentRequest): PixPaymentResponse {
     const mockQrCode = `00020126580014br.gov.bcb.pix0136${request.orderId}520400005303986540${request.amount.toFixed(2)}5802BR5925AQUARIO DE UBATUBA6009SAO PAULO62070503***6304`;
 

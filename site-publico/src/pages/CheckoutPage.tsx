@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../contexts/AuthContext';
 import type { CartItem } from '../App';
 import axios from 'axios';
+import { PublicHeader } from '../components/PublicHeader';
 
 interface CheckoutPageProps {
   cart: CartItem[];
@@ -11,22 +13,18 @@ interface CheckoutPageProps {
 
 export function CheckoutPage({ cart, total, clearCart }: CheckoutPageProps) {
   const navigate = useNavigate();
+  const { isAuthenticated, customer } = useAuth();
   const [loading, setLoading] = useState(false);
-  const [formData, setFormData] = useState({
-    name: '',
-    email: '',
-    phone: '',
-    document: '',
-  });
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-
-    if (!formData.name || !formData.email) {
-      alert('Preencha todos os campos obrigatórios');
-      return;
+  // Redirecionar para login se não estiver autenticado
+  useEffect(() => {
+    if (!isAuthenticated) {
+      alert('Você precisa fazer login para finalizar a compra');
+      navigate('/login');
     }
+  }, [isAuthenticated, navigate]);
 
+  const handleSubmit = async () => {
     if (cart.length === 0) {
       alert('Carrinho vazio!');
       return;
@@ -35,33 +33,28 @@ export function CheckoutPage({ cart, total, clearCart }: CheckoutPageProps) {
     setLoading(true);
 
     try {
+      const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
+      const API_KEY = import.meta.env.VITE_API_KEY;
+      const token = localStorage.getItem('@AquaTicket:token');
+      
       // Chamar API pública para criar pedido
-      const response = await axios.post('http://localhost:3000/api/public/tickets/purchase', {
-        apiKey: 'aqua_ac26a29607d9f068fc34a7bb592caefd72747ad42b6d8574da028161fdc5aa7f', // Gerar no dashboard admin -> API Keys
-        customerName: formData.name,
-        customerEmail: formData.email,
-        customerPhone: formData.phone,
-        customerDocument: formData.document,
-        items: cart.map((item) => ({
+      const response = await axios.post(`${API_URL}/api/public/purchase`, {
+        tickets: cart.map((item) => ({
           ticketId: item.id,
           quantity: item.quantity,
         })),
         paymentMethod: 'PIX',
-        transactionId: `WEB_${Date.now()}`,
-        metadata: {
-          source: 'website',
-          userAgent: navigator.userAgent,
-        },
+      }, {
+        headers: {
+          'x-api-key': API_KEY,
+          'Authorization': `Bearer ${token}`
+        }
       });
 
-      if (response.data.success) {
-        clearCart();
-        navigate(`/sucesso/${response.data.orderId}`, {
-          state: { orderData: response.data },
-        });
-      } else {
-        alert('Erro ao processar pedido: ' + response.data.error);
-      }
+      clearCart();
+      navigate(`/sucesso/${response.data.orderId}`, {
+        state: { orderData: response.data },
+      });
     } catch (error: any) {
       console.error('Erro:', error);
       alert('Erro ao processar pedido: ' + (error.response?.data?.error || error.message));
@@ -70,25 +63,25 @@ export function CheckoutPage({ cart, total, clearCart }: CheckoutPageProps) {
     }
   };
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setFormData({
-      ...formData,
-      [e.target.name]: e.target.value,
-    });
-  };
-
-  if (cart.length === 0) {
+  if (cart.length === 0 || !customer) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
         <div className="bg-white rounded-xl shadow-lg p-12 text-center">
           <span className="text-6xl block mb-4">🛒</span>
-          <h2 className="text-2xl font-bold text-gray-800 mb-4">Carrinho Vazio</h2>
-          <p className="text-gray-600 mb-6">Adicione ingressos antes de finalizar a compra</p>
+          <h2 className="text-2xl font-bold text-gray-800 mb-4">
+            {!customer ? 'Faça Login' : 'Carrinho Vazio'}
+          </h2>
+          <p className="text-gray-600 mb-6">
+            {!customer 
+              ? 'Você precisa estar logado para finalizar a compra'
+              : 'Adicione ingressos antes de finalizar a compra'
+            }
+          </p>
           <button
-            onClick={() => navigate('/')}
+            onClick={() => navigate(customer ? '/' : '/login')}
             className="bg-blue-600 text-white px-8 py-3 rounded-lg hover:bg-blue-700 font-semibold"
           >
-            Voltar para Ingressos
+            {customer ? 'Voltar para Ingressos' : 'Fazer Login'}
           </button>
         </div>
       </div>
@@ -97,95 +90,36 @@ export function CheckoutPage({ cart, total, clearCart }: CheckoutPageProps) {
 
   return (
     <div className="min-h-screen bg-gray-50">
-      {/* Header */}
-      <header className="bg-white shadow-md">
-        <div className="container mx-auto px-4 py-4">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => navigate('/')}
-              className="text-blue-600 hover:text-blue-800 font-semibold"
-            >
-              ← Voltar
-            </button>
-            <span className="text-3xl">🐠</span>
-            <h1 className="text-2xl font-bold text-gray-800">Finalizar Compra</h1>
-          </div>
-        </div>
-      </header>
+      <PublicHeader
+        title="Finalizar Compra"
+        subtitle="Revise os dados e confirme o pagamento"
+        backTo="/"
+        backLabel="Voltar"
+      />
 
       <div className="container mx-auto px-4 py-8">
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
           
-          {/* Formulário */}
+          {/* Confirmação */}
           <div className="lg:col-span-2">
-            <form onSubmit={handleSubmit} className="bg-white rounded-xl shadow-lg p-8">
+            <div className="bg-white rounded-xl shadow-lg p-8">
               <h2 className="text-2xl font-bold text-gray-800 mb-6">📝 Seus Dados</h2>
 
-              <div className="space-y-4">
-                <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">
-                    Nome Completo *
-                  </label>
-                  <input
-                    type="text"
-                    name="name"
-                    value={formData.name}
-                    onChange={handleChange}
-                    className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 outline-none transition-colors"
-                    placeholder="João Silva"
-                    required
-                  />
+              <div className="space-y-3 mb-6">
+                <div className="flex justify-between border-b pb-2">
+                  <span className="text-gray-600">Nome:</span>
+                  <span className="font-semibold text-gray-800">{customer.name}</span>
                 </div>
-
-                <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">
-                    Email *
-                  </label>
-                  <input
-                    type="email"
-                    name="email"
-                    value={formData.email}
-                    onChange={handleChange}
-                    className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 outline-none transition-colors"
-                    placeholder="joao@email.com"
-                    required
-                  />
-                  <p className="text-xs text-gray-500 mt-1">
-                    Os ingressos serão enviados para este email
-                  </p>
+                <div className="flex justify-between border-b pb-2">
+                  <span className="text-gray-600">Email:</span>
+                  <span className="font-semibold text-gray-800">{customer.email}</span>
                 </div>
-
-                <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">
-                    Telefone
-                  </label>
-                  <input
-                    type="tel"
-                    name="phone"
-                    value={formData.phone}
-                    onChange={handleChange}
-                    className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 outline-none transition-colors"
-                    placeholder="(11) 99999-9999"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">
-                    CPF (opcional)
-                  </label>
-                  <input
-                    type="text"
-                    name="document"
-                    value={formData.document}
-                    onChange={handleChange}
-                    className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 outline-none transition-colors"
-                    placeholder="000.000.000-00"
-                    maxLength={14}
-                  />
-                  <p className="text-xs text-gray-500 mt-1">
-                    Obrigatório para meia-entrada
-                  </p>
-                </div>
+                {customer.phone && (
+                  <div className="flex justify-between border-b pb-2">
+                    <span className="text-gray-600">Telefone:</span>
+                    <span className="font-semibold text-gray-800">{customer.phone}</span>
+                  </div>
+                )}
               </div>
 
               {/* Método de Pagamento */}
@@ -221,13 +155,13 @@ export function CheckoutPage({ cart, total, clearCart }: CheckoutPageProps) {
 
               {/* Submit */}
               <button
-                type="submit"
+                onClick={handleSubmit}
                 disabled={loading}
                 className="w-full bg-green-600 text-white py-4 rounded-lg hover:bg-green-700 font-bold text-lg mt-6 shadow-lg hover:shadow-xl transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {loading ? 'Processando...' : `Pagar R$ ${total.toFixed(2)}`}
               </button>
-            </form>
+            </div>
           </div>
 
           {/* Resumo do Pedido */}
@@ -240,6 +174,9 @@ export function CheckoutPage({ cart, total, clearCart }: CheckoutPageProps) {
                   <div key={item.id} className="flex justify-between text-sm">
                     <div>
                       <div className="font-semibold text-gray-800">{item.name}</div>
+                      <div className="text-xs text-slate-500">
+                        {(item.category || 'Sem categoria').trim() || 'Sem categoria'}
+                      </div>
                       <div className="text-gray-600">
                         {item.quantity}x R$ {item.price.toFixed(2)}
                       </div>
@@ -273,3 +210,4 @@ export function CheckoutPage({ cart, total, clearCart }: CheckoutPageProps) {
     </div>
   );
 }
+

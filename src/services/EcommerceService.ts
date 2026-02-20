@@ -1,9 +1,9 @@
 import { prisma } from '../lib/prisma';
 import { AccessControlEngine } from './access/AccessControlEngine';
 import { emailService } from './EmailService';
-import { mercadoPagoService } from './MercadoPagoService';
 import Redis from 'ioredis';
 import crypto from 'crypto';
+import { TicketPricingService } from './TicketPricingService';
 
 interface PurchaseRequest {
   apiKey: string;
@@ -51,14 +51,13 @@ export class EcommerceService {
       });
 
       if (!key) {
-        return { valid: false, error: 'API Key inválida' };
+        return { valid: false, error: 'API Key invalida' };
       }
 
       if (!key.isActive) {
         return { valid: false, error: 'API Key desativada' };
       }
 
-      // Atualizar último uso
       await prisma.apiKey.update({
         where: { id: key.id },
         data: {
@@ -76,7 +75,7 @@ export class EcommerceService {
 
   async checkRateLimit(apiKey: string, limit: number): Promise<{ allowed: boolean; remaining: number }> {
     const now = Date.now();
-    const windowMs = 60 * 1000; // 1 minuto
+    const windowMs = 60 * 1000;
     const cached = this.rateLimitCache.get(apiKey);
 
     if (cached && cached.resetAt > now) {
@@ -88,7 +87,6 @@ export class EcommerceService {
       return { allowed: true, remaining: limit - cached.count };
     }
 
-    // Nova janela de tempo
     this.rateLimitCache.set(apiKey, {
       count: 1,
       resetAt: now + windowMs,
@@ -100,45 +98,60 @@ export class EcommerceService {
   async createPublicOrder(request: PurchaseRequest): Promise<PurchaseResponse> {
     console.log('[Ecommerce] Recebendo pedido externo:', request);
 
-    // 1. Validar API Key
     const keyValidation = await this.validateApiKey(request.apiKey);
     if (!keyValidation.valid) {
-      throw new Error(keyValidation.error || 'API Key inválida');
+      throw new Error(keyValidation.error || 'API Key invalida');
     }
 
-    // 2. Verificar rate limit
     const rateLimit = await this.checkRateLimit(request.apiKey, keyValidation.keyData.rateLimit);
     if (!rateLimit.allowed) {
       throw new Error('Rate limit excedido. Tente novamente em 1 minuto.');
     }
 
-    // 3. Validar items
     if (!request.items || request.items.length === 0) {
       throw new Error('Nenhum item no pedido');
     }
 
-    // 4. Validar estoque e calcular total
     let total = 0;
-    const ticketsData = [];
+    const ticketsData: Array<{
+      ticket: Awaited<ReturnType<typeof prisma.ticket.findUnique>>;
+      quantity: number;
+      unitPrice: number;
+      batchId: string | null;
+      batchName: string | null;
+    }> = [];
 
     for (const item of request.items) {
       const ticket = await prisma.ticket.findUnique({
         where: { id: item.ticketId },
+        include: { TicketBatch: true },
       });
 
       if (!ticket) {
-        throw new Error(`Ingresso ${item.ticketId} não encontrado`);
+        throw new Error(`Ingresso ${item.ticketId} nao encontrado`);
+      }
+
+      if (item.quantity < ticket.minPerOrder || item.quantity > ticket.maxPerOrder) {
+        throw new Error(
+          `${ticket.name}: quantidade deve estar entre ${ticket.minPerOrder} e ${ticket.maxPerOrder}`
+        );
       }
 
       if (ticket.stock < item.quantity) {
         throw new Error(`Estoque insuficiente para ${ticket.name}`);
       }
 
-      total += ticket.price * item.quantity;
-      ticketsData.push({ ticket, quantity: item.quantity });
+      const pricing = TicketPricingService.resolvePrice(ticket, 'SITE');
+      total += pricing.unitPrice * item.quantity;
+      ticketsData.push({
+        ticket,
+        quantity: item.quantity,
+        unitPrice: pricing.unitPrice,
+        batchId: pricing.batchId,
+        batchName: pricing.batchName,
+      });
     }
 
-    // 5. Criar usuário temporário para venda externa (se não existir)
     let externalUser = await prisma.user.findUnique({
       where: { email: 'ecommerce@aquaticket.com' },
     });
@@ -155,17 +168,16 @@ export class EcommerceService {
       });
     }
 
-    // 6. Criar pedido
     const order = await prisma.order.create({
       data: {
         userId: externalUser.id,
         total,
         status: 'PAID',
         OrderItem: {
-          create: ticketsData.map(({ ticket, quantity }) => ({
-            ticketId: ticket.id,
+          create: ticketsData.map(({ ticket, quantity, unitPrice }) => ({
+            ticketId: ticket!.id,
             quantity,
-            price: ticket.price,
+            price: unitPrice,
           })),
         },
       },
@@ -178,7 +190,6 @@ export class EcommerceService {
       },
     });
 
-    // 7. Criar transação de pagamento
     await prisma.transaction.create({
       data: {
         orderId: order.id,
@@ -193,16 +204,54 @@ export class EcommerceService {
           transactionId: request.transactionId,
           source: 'external_api',
           metadata: request.metadata,
+          pricingBatches: ticketsData.map((t) => ({
+            ticketId: t.ticket!.id,
+            ticketName: t.ticket!.name,
+            batchId: t.batchId,
+            batchName: t.batchName,
+            unitPrice: t.unitPrice,
+            quantity: t.quantity,
+          })),
         },
       },
     });
 
-    // 8. Gerar TicketInstances e QR Codes
-    const generatedTickets = [];
+    if (request.metadata?.customerId) {
+      try {
+        const customerOrder = await prisma.customerOrder.create({
+          data: {
+            customerId: request.metadata.customerId,
+            orderId: order.id,
+            subtotal: total,
+            total,
+          },
+        });
+
+        console.log(`[Ecommerce] CustomerOrder criado: ${customerOrder.id}`);
+
+        const pointsEarned = Math.floor(total / 10);
+        await prisma.customer.update({
+          where: { id: request.metadata.customerId },
+          data: {
+            totalSpent: { increment: total },
+            loyaltyPoints: { increment: pointsEarned },
+          },
+        });
+      } catch (error) {
+        console.error('[Ecommerce] Erro ao criar CustomerOrder:', error);
+      }
+    }
+
+    const generatedTickets: Array<{
+      id: string;
+      qrCode: string;
+      ticketType: string;
+      status: string;
+    }> = [];
 
     for (const item of order.OrderItem) {
       if (!item.Ticket) {
-        throw new Error(`Ticket não encontrado para o item ${item.id}`);
+        throw new Error(`Ticket nao encontrado para o item ${item.id}`);
       }
 
       const totalTickets = item.quantity * item.Ticket.ticketsPerUnit;
@@ -227,7 +276,6 @@ export class EcommerceService {
           status: ticketInstance.status,
         });
 
-        // 9. Injetar no Redis para acesso na portaria
         await this.redis.set(
           `ticket:${qrCode}`,
           JSON.stringify({
@@ -243,11 +291,10 @@ export class EcommerceService {
             source: 'external_api',
           }),
           'EX',
-          60 * 60 * 24 * 30 // 30 dias
+          60 * 60 * 24 * 30
         );
       }
 
-      // 10. Atualizar estoque
       await prisma.ticket.update({
         where: { id: item.Ticket.id },
         data: { stock: { decrement: item.quantity } },
@@ -256,13 +303,12 @@ export class EcommerceService {
 
     console.log(`[Ecommerce] Pedido externo criado: ${order.id} - ${generatedTickets.length} ingressos`);
 
-    // 11. Enviar email com ingressos
     try {
       await emailService.sendTicketEmail({
         to: request.customerEmail,
         customerName: request.customerName,
         orderId: order.id,
-        tickets: generatedTickets.map(t => ({
+        tickets: generatedTickets.map((t) => ({
           qrCode: t.qrCode,
           ticketType: t.ticketType,
           ticketId: t.id,
@@ -272,7 +318,6 @@ export class EcommerceService {
       });
     } catch (error) {
       console.error('[Ecommerce] Erro ao enviar email:', error);
-      // Não falha a compra se email não enviar
     }
 
     return {
@@ -294,7 +339,7 @@ export class EcommerceService {
         description,
         createdBy,
         isActive: true,
-        rateLimit: 100, // 100 requisições por minuto
+        rateLimit: 100,
       },
     });
 
@@ -325,6 +370,72 @@ export class EcommerceService {
     await prisma.apiKey.update({
       where: { id: keyId },
       data: { rateLimit },
+    });
+  }
+
+  static async listAvailableTickets() {
+    const now = new Date();
+    const tickets = await prisma.ticket.findMany({
+      where: {
+        stock: { gt: 0 },
+        isActive: true,
+        allowSite: true,
+        OR: [{ saleStartAt: null }, { saleStartAt: { lte: now } }],
+        AND: [{ OR: [{ saleEndAt: null }, { saleEndAt: { gte: now } }] }],
+      },
+      include: { TicketBatch: true },
+      orderBy: { name: 'asc' },
+    });
+
+    return tickets.map((ticket) => {
+      const pricing = TicketPricingService.resolvePrice(ticket, 'SITE', now);
+      return {
+        ...ticket,
+        price: pricing.unitPrice,
+        basePrice: ticket.price,
+        activeBatchId: pricing.batchId,
+        activeBatchName: pricing.batchName,
+      };
+    });
+  }
+
+  static async getTicketDetails(id: string) {
+    const now = new Date();
+    const ticket = await prisma.ticket.findUnique({
+      where: { id },
+      include: { TicketBatch: true },
+    });
+    if (!ticket) return null;
+
+    const pricing = TicketPricingService.resolvePrice(ticket, 'SITE', now);
+    return {
+      ...ticket,
+      price: pricing.unitPrice,
+      basePrice: ticket.price,
+      activeBatchId: pricing.batchId,
+      activeBatchName: pricing.batchName,
+    };
+  }
+
+  static async createPurchase(data: {
+    apiKey: string;
+    customerName: string;
+    customerEmail: string;
+    customerPhone?: string;
+    customerDocument?: string;
+    tickets: Array<{ ticketId: string; quantity: number }>;
+    paymentMethod: string;
+    metadata?: any;
+  }) {
+    return ecommerceService.createPublicOrder({
+      apiKey: data.apiKey,
+      customerName: data.customerName,
+      customerEmail: data.customerEmail,
+      customerPhone: data.customerPhone,
+      customerDocument: data.customerDocument,
+      items: data.tickets,
+      paymentMethod: data.paymentMethod as 'PIX' | 'CREDIT' | 'DEBIT',
+      metadata: data.metadata,
     });
   }
 }

@@ -28,11 +28,12 @@ interface FailedJob {
   attemptsMade: number;
 }
 
+const card = 'bg-white rounded-xl border border-gray-200 shadow-sm p-5';
+
 export function QueuesMonitor() {
   const { token } = useAuth();
   const [queuesHealth, setQueuesHealth] = useState<QueueHealth[]>([]);
   const [redisInfo, setRedisInfo] = useState<{ connected: boolean; memory: string; clients: number } | null>(null);
-  const [loading, setLoading] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [selectedQueue, setSelectedQueue] = useState<string | null>(null);
   const [failedJobs, setFailedJobs] = useState<FailedJob[]>([]);
@@ -45,7 +46,6 @@ export function QueuesMonitor() {
       });
 
       if (!response.ok) throw new Error('Erro ao carregar status das filas');
-
       const data = await response.json();
       setQueuesHealth(data);
     } catch (error) {
@@ -60,7 +60,6 @@ export function QueuesMonitor() {
       });
 
       if (!response.ok) throw new Error('Erro ao carregar info do Redis');
-
       const data = await response.json();
       setRedisInfo(data);
     } catch (error) {
@@ -70,7 +69,6 @@ export function QueuesMonitor() {
 
   const loadFailedJobs = async (queueName: string) => {
     try {
-      setLoading(true);
       const response = await fetch(`http://localhost:3000/queues/${queueName}/failed?limit=20`, {
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -84,8 +82,6 @@ export function QueuesMonitor() {
     } catch (error) {
       console.error('Erro:', error);
       alert('Erro ao carregar jobs falhados');
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -100,7 +96,7 @@ export function QueuesMonitor() {
 
       if (!response.ok) throw new Error('Erro ao reprocessar job');
 
-      alert('Job reenviado para processamento!');
+      alert('Job reenviado para processamento.');
       loadFailedJobs(queueName);
       loadQueuesHealth();
     } catch (error) {
@@ -110,7 +106,7 @@ export function QueuesMonitor() {
   };
 
   const handleClearFailed = async (queueName: string) => {
-    if (!confirm(`Deseja limpar TODOS os jobs falhados da fila "${queueName}"?`)) return;
+    if (!confirm(`Deseja limpar todos os jobs falhados da fila "${queueName}"?`)) return;
 
     try {
       const response = await fetch(`http://localhost:3000/queues/${queueName}/failed`, {
@@ -120,7 +116,7 @@ export function QueuesMonitor() {
 
       if (!response.ok) throw new Error('Erro ao limpar jobs falhados');
 
-      alert('Jobs falhados removidos!');
+      alert('Jobs falhados removidos.');
       setShowFailedModal(false);
       loadQueuesHealth();
     } catch (error) {
@@ -130,7 +126,7 @@ export function QueuesMonitor() {
   };
 
   const handlePauseQueue = async (queueName: string) => {
-    if (!confirm(`Deseja PAUSAR a fila "${queueName}"?`)) return;
+    if (!confirm(`Deseja pausar a fila "${queueName}"?`)) return;
 
     try {
       const response = await fetch(`http://localhost:3000/queues/${queueName}/pause`, {
@@ -139,8 +135,7 @@ export function QueuesMonitor() {
       });
 
       if (!response.ok) throw new Error('Erro ao pausar fila');
-
-      alert('Fila pausada!');
+      alert('Fila pausada.');
       loadQueuesHealth();
     } catch (error) {
       console.error('Erro:', error);
@@ -149,7 +144,7 @@ export function QueuesMonitor() {
   };
 
   const handleResumeQueue = async (queueName: string) => {
-    if (!confirm(`Deseja RETOMAR a fila "${queueName}"?`)) return;
+    if (!confirm(`Deseja retomar a fila "${queueName}"?`)) return;
 
     try {
       const response = await fetch(`http://localhost:3000/queues/${queueName}/resume`, {
@@ -158,8 +153,7 @@ export function QueuesMonitor() {
       });
 
       if (!response.ok) throw new Error('Erro ao retomar fila');
-
-      alert('Fila retomada!');
+      alert('Fila retomada.');
       loadQueuesHealth();
     } catch (error) {
       console.error('Erro:', error);
@@ -174,189 +168,144 @@ export function QueuesMonitor() {
 
   useEffect(() => {
     if (!autoRefresh) return;
-
     const interval = setInterval(() => {
       loadQueuesHealth();
       loadRedisInfo();
-    }, 5000); // Atualiza a cada 5 segundos
-
+    }, 5000);
     return () => clearInterval(interval);
   }, [autoRefresh]);
 
-  const getStatusColor = (status: string) => {
-    switch (status) {
-      case 'healthy':
-        return 'bg-green-100 border-green-500 text-green-800';
-      case 'warning':
-        return 'bg-yellow-100 border-yellow-500 text-yellow-800';
-      case 'critical':
-        return 'bg-red-100 border-red-500 text-red-800';
-      default:
-        return 'bg-gray-100 border-gray-500 text-gray-800';
-    }
-  };
-
-  const getStatusIcon = (status: string) => {
-    switch (status) {
-      case 'healthy':
-        return '✅';
-      case 'warning':
-        return '⚠️';
-      case 'critical':
-        return '🔴';
-      default:
-        return '❓';
-    }
-  };
-
-  const getQueueIcon = (queueName: string) => {
-    if (queueName === 'fiscalQueue') return '📄';
-    if (queueName === 'dbUpdateQueue') return '💾';
-    return '⚙️';
+  const getStatusTone = (status: string) => {
+    if (status === 'healthy') return 'bg-emerald-50 border-emerald-200 text-emerald-800';
+    if (status === 'warning') return 'bg-amber-50 border-amber-200 text-amber-800';
+    if (status === 'critical') return 'bg-rose-50 border-rose-200 text-rose-800';
+    return 'bg-slate-50 border-slate-200 text-slate-800';
   };
 
   const getQueueLabel = (queueName: string) => {
     if (queueName === 'fiscalQueue') return 'Fila Fiscal (NFC-e)';
-    if (queueName === 'dbUpdateQueue') return 'Fila de Atualização DB';
+    if (queueName === 'dbUpdateQueue') return 'Fila Atualizacao DB';
     return queueName;
   };
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="bg-white rounded-lg shadow-lg p-6">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <span className="text-3xl">🔧</span>
-            <div>
-              <h2 className="text-2xl font-bold text-gray-800">Monitoramento de Filas</h2>
-              <p className="text-gray-600">Status em tempo real do BullMQ</p>
-            </div>
+    <div className="space-y-4">
+      <div className={card}>
+        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div>
+            <h2 className="text-xl font-bold text-slate-900">Monitoramento de Filas</h2>
+            <p className="text-sm text-slate-600">Status em tempo real do BullMQ e Redis.</p>
           </div>
-          <div className="flex items-center gap-4">
-            <label className="flex items-center gap-2 cursor-pointer">
+          <div className="flex items-center gap-3">
+            <label className="flex items-center gap-2 cursor-pointer text-sm text-slate-700">
               <input
                 type="checkbox"
                 checked={autoRefresh}
                 onChange={(e) => setAutoRefresh(e.target.checked)}
-                className="w-5 h-5"
+                className="w-4 h-4"
               />
-              <span className="text-sm font-semibold text-gray-700">Auto-refresh (5s)</span>
+              Auto-refresh (5s)
             </label>
             <button
               onClick={() => {
                 loadQueuesHealth();
                 loadRedisInfo();
               }}
-              className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 font-semibold transition-all"
+              className="rounded-lg bg-blue-600 text-white px-4 py-2 text-sm font-semibold hover:bg-blue-700"
             >
-              🔄 Atualizar
+              Atualizar
             </button>
           </div>
         </div>
       </div>
 
-      {/* Redis Info */}
       {redisInfo && (
-        <div className="bg-white rounded-lg shadow-lg p-6">
-          <h3 className="text-lg font-bold text-gray-800 mb-4 flex items-center gap-2">
-            <span>🗄️</span> Status do Redis
-          </h3>
-          <div className="grid grid-cols-3 gap-4">
-            <div className="bg-gray-50 p-4 rounded-lg">
-              <p className="text-sm text-gray-600">Conexão</p>
-              <p className="text-2xl font-bold">
-                {redisInfo.connected ? (
-                  <span className="text-green-600">✅ Conectado</span>
-                ) : (
-                  <span className="text-red-600">❌ Desconectado</span>
-                )}
+        <div className={card}>
+          <h3 className="text-base font-bold text-slate-900 mb-3">Redis</h3>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <p className="text-xs text-slate-500">Conexao</p>
+              <p className={`text-lg font-bold ${redisInfo.connected ? 'text-emerald-700' : 'text-rose-700'}`}>
+                {redisInfo.connected ? 'Conectado' : 'Desconectado'}
               </p>
             </div>
-            <div className="bg-gray-50 p-4 rounded-lg">
-              <p className="text-sm text-gray-600">Memória Usada</p>
-              <p className="text-2xl font-bold text-blue-600">{redisInfo.memory}</p>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <p className="text-xs text-slate-500">Memoria usada</p>
+              <p className="text-lg font-bold text-blue-700">{redisInfo.memory}</p>
             </div>
-            <div className="bg-gray-50 p-4 rounded-lg">
-              <p className="text-sm text-gray-600">Clientes Conectados</p>
-              <p className="text-2xl font-bold text-purple-600">{redisInfo.clients}</p>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <p className="text-xs text-slate-500">Clientes conectados</p>
+              <p className="text-lg font-bold text-violet-700">{redisInfo.clients}</p>
             </div>
           </div>
         </div>
       )}
 
-      {/* Queues Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {queuesHealth.map((queue) => (
-          <div
-            key={queue.name}
-            className={`rounded-lg shadow-lg p-6 border-l-8 ${getStatusColor(queue.status)}`}
-          >
-            <div className="flex items-start justify-between mb-4">
-              <div className="flex items-center gap-3">
-                <span className="text-4xl">{getQueueIcon(queue.name)}</span>
-                <div>
-                  <h3 className="text-xl font-bold">{getQueueLabel(queue.name)}</h3>
-                  <p className="text-sm font-semibold mt-1">{queue.message}</p>
-                </div>
+          <div key={queue.name} className={`rounded-xl border p-4 shadow-sm ${getStatusTone(queue.status)}`}>
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="text-lg font-bold">{getQueueLabel(queue.name)}</h3>
+                <p className="text-sm mt-1">{queue.message}</p>
               </div>
-              <span className="text-3xl">{getStatusIcon(queue.status)}</span>
+              <span className="text-xs font-bold px-2 py-1 rounded bg-white/80 border border-slate-300">{queue.status.toUpperCase()}</span>
             </div>
 
-            <div className="grid grid-cols-3 gap-3 mb-4">
-              <div className="bg-white bg-opacity-50 p-3 rounded">
-                <p className="text-xs text-gray-700 font-semibold">Ativos</p>
-                <p className="text-2xl font-bold text-blue-600">{queue.metrics.active}</p>
+            <div className="mt-3 grid grid-cols-3 gap-2 text-sm">
+              <div className="rounded bg-white/80 border border-slate-200 p-2">
+                <p className="text-xs text-slate-500">Ativos</p>
+                <p className="font-bold text-blue-700">{queue.metrics.active}</p>
               </div>
-              <div className="bg-white bg-opacity-50 p-3 rounded">
-                <p className="text-xs text-gray-700 font-semibold">Aguardando</p>
-                <p className="text-2xl font-bold text-yellow-600">{queue.metrics.waiting}</p>
+              <div className="rounded bg-white/80 border border-slate-200 p-2">
+                <p className="text-xs text-slate-500">Aguardando</p>
+                <p className="font-bold text-amber-700">{queue.metrics.waiting}</p>
               </div>
-              <div className="bg-white bg-opacity-50 p-3 rounded">
-                <p className="text-xs text-gray-700 font-semibold">Falhados</p>
-                <p className="text-2xl font-bold text-red-600">{queue.metrics.failed}</p>
+              <div className="rounded bg-white/80 border border-slate-200 p-2">
+                <p className="text-xs text-slate-500">Falhados</p>
+                <p className="font-bold text-rose-700">{queue.metrics.failed}</p>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 mb-4 text-sm">
-              <div className="bg-white bg-opacity-50 p-2 rounded">
-                <p className="text-xs text-gray-700 font-semibold">Atrasados</p>
-                <p className="text-lg font-bold text-orange-600">{queue.metrics.delayed}</p>
+            <div className="mt-2 grid grid-cols-2 gap-2 text-sm">
+              <div className="rounded bg-white/80 border border-slate-200 p-2">
+                <p className="text-xs text-slate-500">Atrasados</p>
+                <p className="font-bold text-orange-700">{queue.metrics.delayed}</p>
               </div>
-              <div className="bg-white bg-opacity-50 p-2 rounded">
-                <p className="text-xs text-gray-700 font-semibold">Completados</p>
-                <p className="text-lg font-bold text-green-600">{queue.metrics.completed}</p>
+              <div className="rounded bg-white/80 border border-slate-200 p-2">
+                <p className="text-xs text-slate-500">Completados</p>
+                <p className="font-bold text-emerald-700">{queue.metrics.completed}</p>
               </div>
             </div>
 
             {queue.metrics.paused && (
-              <div className="bg-red-500 text-white p-3 rounded-lg mb-4 font-bold text-center animate-pulse">
-                ⚠️ FILA PAUSADA
+              <div className="mt-3 rounded-lg bg-rose-600 text-white px-3 py-2 text-center text-sm font-semibold">
+                FILA PAUSADA
               </div>
             )}
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="mt-3 flex flex-wrap gap-2">
               {queue.metrics.failed > 0 && (
                 <button
                   onClick={() => loadFailedJobs(queue.name)}
-                  className="bg-red-500 text-white px-3 py-2 rounded hover:bg-red-600 text-xs font-semibold transition-all"
+                  className="rounded-md bg-rose-600 text-white px-3 py-1.5 text-xs font-semibold hover:bg-rose-700"
                 >
-                  📋 Ver Falhas
+                  Ver falhas
                 </button>
               )}
               {queue.metrics.paused ? (
                 <button
                   onClick={() => handleResumeQueue(queue.name)}
-                  className="bg-green-500 text-white px-3 py-2 rounded hover:bg-green-600 text-xs font-semibold transition-all"
+                  className="rounded-md bg-emerald-600 text-white px-3 py-1.5 text-xs font-semibold hover:bg-emerald-700"
                 >
-                  ▶️ Retomar
+                  Retomar
                 </button>
               ) : (
                 <button
                   onClick={() => handlePauseQueue(queue.name)}
-                  className="bg-orange-500 text-white px-3 py-2 rounded hover:bg-orange-600 text-xs font-semibold transition-all"
+                  className="rounded-md bg-amber-600 text-white px-3 py-1.5 text-xs font-semibold hover:bg-amber-700"
                 >
-                  ⏸️ Pausar
+                  Pausar
                 </button>
               )}
             </div>
@@ -364,65 +313,62 @@ export function QueuesMonitor() {
         ))}
       </div>
 
-      {/* Modal de Jobs Falhados */}
       {showFailedModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-lg shadow-2xl max-w-5xl w-full max-h-[90vh] overflow-y-auto">
-            <div className="p-6 border-b flex items-center justify-between">
-              <h2 className="text-2xl font-bold text-gray-800">
-                Jobs Falhados - {selectedQueue}
-              </h2>
+        <div className="fixed inset-0 bg-slate-900/55 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl max-w-5xl w-full max-h-[90vh] overflow-y-auto">
+            <div className="p-5 border-b border-slate-200 flex items-center justify-between">
+              <h2 className="text-xl font-bold text-slate-900">Jobs Falhados - {selectedQueue}</h2>
               <button
                 onClick={() => setShowFailedModal(false)}
-                className="text-gray-500 hover:text-gray-700 text-2xl font-bold"
+                className="text-slate-500 hover:text-slate-700 text-2xl font-bold"
               >
-                ✕
+                ×
               </button>
             </div>
 
-            <div className="p-6">
+            <div className="p-5">
               {failedJobs.length === 0 ? (
-                <p className="text-center text-gray-500 py-8">Nenhum job falhado</p>
+                <p className="text-center text-slate-500 py-8">Nenhum job falhado</p>
               ) : (
                 <>
                   <div className="mb-4 flex justify-between items-center">
-                    <p className="text-sm text-gray-600">
+                    <p className="text-sm text-slate-600">
                       Total: <strong>{failedJobs.length}</strong> jobs falhados
                     </p>
                     <button
                       onClick={() => selectedQueue && handleClearFailed(selectedQueue)}
-                      className="bg-red-600 text-white px-4 py-2 rounded hover:bg-red-700 text-sm font-semibold"
+                      className="bg-rose-600 text-white px-4 py-2 rounded hover:bg-rose-700 text-sm font-semibold"
                     >
-                      🗑️ Limpar Todos
+                      Limpar todos
                     </button>
                   </div>
 
                   <div className="space-y-4">
                     {failedJobs.map((job) => (
-                      <div key={job.id} className="bg-red-50 border-2 border-red-200 rounded-lg p-4">
+                      <div key={job.id} className="bg-rose-50 border border-rose-200 rounded-lg p-4">
                         <div className="flex items-start justify-between mb-2">
                           <div>
-                            <p className="font-bold text-gray-800">Job ID: {job.id}</p>
-                            <p className="text-sm text-gray-600">
+                            <p className="font-bold text-slate-800">Job ID: {job.id}</p>
+                            <p className="text-sm text-slate-600">
                               Tentativas: {job.attemptsMade} | {new Date(job.timestamp).toLocaleString()}
                             </p>
                           </div>
                           <button
                             onClick={() => selectedQueue && handleRetryJob(selectedQueue, job.id)}
-                            className="bg-blue-500 text-white px-4 py-2 rounded hover:bg-blue-600 text-sm font-semibold"
+                            className="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 text-sm font-semibold"
                           >
-                            🔄 Reprocessar
+                            Reprocessar
                           </button>
                         </div>
-                        <div className="bg-white p-3 rounded mt-2">
-                          <p className="text-sm font-semibold text-red-600 mb-1">Erro:</p>
-                          <p className="text-sm text-gray-800 font-mono">{job.failedReason}</p>
+                        <div className="bg-white p-3 rounded mt-2 border border-slate-200">
+                          <p className="text-sm font-semibold text-rose-700 mb-1">Erro:</p>
+                          <p className="text-sm text-slate-800 font-mono">{job.failedReason}</p>
                         </div>
                         <details className="mt-2">
-                          <summary className="text-sm font-semibold text-gray-700 cursor-pointer hover:text-gray-900">
-                            Ver Dados do Job
+                          <summary className="text-sm font-semibold text-slate-700 cursor-pointer hover:text-slate-900">
+                            Ver dados do job
                           </summary>
-                          <pre className="bg-gray-100 p-3 rounded mt-2 text-xs overflow-x-auto">
+                          <pre className="bg-slate-100 p-3 rounded mt-2 text-xs overflow-x-auto">
                             {JSON.stringify(job.data, null, 2)}
                           </pre>
                         </details>

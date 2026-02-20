@@ -39,7 +39,7 @@ async function main() {
       userId: user.id,
       total: firstTicket.price * 2,
       status: 'PAID',
-      items: {
+      OrderItem: {
         create: {
           ticketId: firstTicket.id,
           quantity: 2,

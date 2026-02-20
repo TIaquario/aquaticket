@@ -1,6 +1,7 @@
 import React, { useRef, useImperativeHandle, useState, useEffect, useCallback } from 'react';
 import { useReactToPrint } from 'react-to-print';
 import { PrintableTicket } from './PrintableTicket';
+import type { TicketPrintTemplate } from './PrintableTicket';
 
 interface GeneratedTicket {
   name: string;
@@ -11,6 +12,7 @@ interface PrintModalProps {
   tickets: GeneratedTicket[];
   orderId: string;
   onAfterPrint: () => void;
+  template?: TicketPrintTemplate;
 }
 
 export interface PrintModalRef {
@@ -18,10 +20,16 @@ export interface PrintModalRef {
 }
 
 export const PrintModal = React.forwardRef<PrintModalRef, PrintModalProps>(
-  ({ tickets, orderId, onAfterPrint }, ref) => {
+  ({ tickets, orderId, onAfterPrint, template }, ref) => {
     const componentRef = useRef<HTMLDivElement>(null);
     const [readyToPrintCount, setReadyToPrintCount] = useState(0);
     const [hasPrinted, setHasPrinted] = useState(false);
+    const selectedTemplate: TicketPrintTemplate = (() => {
+      if (template) return template;
+      if (typeof window === 'undefined') return 'premium';
+      const fromStorage = window.localStorage.getItem('ticket_print_template');
+      return fromStorage === 'compacto' ? 'compacto' : 'premium';
+    })();
 
     const handlePrint = useReactToPrint({
       contentRef: componentRef,
@@ -48,7 +56,7 @@ export const PrintModal = React.forwardRef<PrintModalRef, PrintModalProps>(
     }));
 
     return (
-      <div className="hidden">
+      <div className="print-ticket-root" aria-hidden="true">
         <div ref={componentRef}>
           {tickets.map((ticket, index) => (
             <div key={index} className="page-break">
@@ -56,6 +64,7 @@ export const PrintModal = React.forwardRef<PrintModalRef, PrintModalProps>(
                 ticket={ticket} 
                 orderId={orderId} 
                 onReady={onReady}
+                template={selectedTemplate}
               />
             </div>
           ))}

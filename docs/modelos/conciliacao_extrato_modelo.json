@@ -1,0 +1,18 @@
+﻿{
+  "transactions": [
+    {
+      "date": "2026-02-19",
+      "description": "Recebimento pedido 1001",
+      "amount": 120.50,
+      "direction": "IN",
+      "documentRef": "PIX-1001"
+    },
+    {
+      "date": "2026-02-19",
+      "description": "Pagamento fornecedor NF 4455",
+      "amount": 89.90,
+      "direction": "OUT",
+      "documentRef": "NF-4455"
+    }
+  ]
+}

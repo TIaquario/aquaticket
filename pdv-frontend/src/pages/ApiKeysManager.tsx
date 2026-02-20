@@ -14,6 +14,12 @@ interface ApiKey {
   createdAt: string;
 }
 
+type Notice = { type: 'success' | 'error'; text: string } | null;
+
+const card = 'bg-white rounded-xl border border-gray-200 shadow-sm p-5';
+const input = 'w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500';
+const label = 'block text-sm font-semibold text-slate-700 mb-1';
+
 export function ApiKeysManager() {
   const { token } = useAuth();
   const [apiKeys, setApiKeys] = useState<ApiKey[]>([]);
@@ -21,10 +27,16 @@ export function ApiKeysManager() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showKeyModal, setShowKeyModal] = useState(false);
   const [newKeyValue, setNewKeyValue] = useState('');
+  const [notice, setNotice] = useState<Notice>(null);
   const [formData, setFormData] = useState({
     name: '',
     description: '',
   });
+
+  const notify = (type: 'success' | 'error', text: string) => {
+    setNotice({ type, text });
+    setTimeout(() => setNotice(null), 3500);
+  };
 
   useEffect(() => {
     loadApiKeys();
@@ -43,7 +55,7 @@ export function ApiKeysManager() {
       setApiKeys(data);
     } catch (error) {
       console.error('Erro:', error);
-      alert('Erro ao carregar API Keys');
+      notify('error', 'Erro ao carregar API Keys.');
     } finally {
       setLoading(false);
     }
@@ -52,8 +64,8 @@ export function ApiKeysManager() {
   const handleCreateKey = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!formData.name) {
-      alert('Preencha o nome da chave');
+    if (!formData.name.trim()) {
+      notify('error', 'Preencha o nome da chave.');
       return;
     }
 
@@ -75,9 +87,10 @@ export function ApiKeysManager() {
       setShowKeyModal(true);
       setFormData({ name: '', description: '' });
       loadApiKeys();
+      notify('success', 'API Key criada com sucesso.');
     } catch (error) {
       console.error('Erro:', error);
-      alert('Erro ao criar API Key');
+      notify('error', 'Erro ao criar API Key.');
     }
   };
 
@@ -91,12 +104,11 @@ export function ApiKeysManager() {
       });
 
       if (!response.ok) throw new Error('Erro ao revogar chave');
-
-      alert('Chave revogada com sucesso!');
+      notify('success', 'Chave revogada com sucesso.');
       loadApiKeys();
     } catch (error) {
       console.error('Erro:', error);
-      alert('Erro ao revogar chave');
+      notify('error', 'Erro ao revogar chave.');
     }
   };
 
@@ -110,12 +122,11 @@ export function ApiKeysManager() {
       });
 
       if (!response.ok) throw new Error('Erro ao ativar chave');
-
-      alert('Chave ativada com sucesso!');
+      notify('success', 'Chave ativada com sucesso.');
       loadApiKeys();
     } catch (error) {
       console.error('Erro:', error);
-      alert('Erro ao ativar chave');
+      notify('error', 'Erro ao ativar chave.');
     }
   };
 
@@ -123,9 +134,9 @@ export function ApiKeysManager() {
     const newLimit = prompt(`Rate limit atual: ${currentLimit} req/min\n\nNovo rate limit:`, currentLimit.toString());
     if (!newLimit) return;
 
-    const rateLimit = parseInt(newLimit);
-    if (isNaN(rateLimit) || rateLimit < 1) {
-      alert('Valor inválido');
+    const rateLimit = parseInt(newLimit, 10);
+    if (Number.isNaN(rateLimit) || rateLimit < 1) {
+      notify('error', 'Valor invalido para rate limit.');
       return;
     }
 
@@ -141,252 +152,228 @@ export function ApiKeysManager() {
 
       if (!response.ok) throw new Error('Erro ao atualizar rate limit');
 
-      alert('Rate limit atualizado!');
+      notify('success', 'Rate limit atualizado.');
       loadApiKeys();
     } catch (error) {
       console.error('Erro:', error);
-      alert('Erro ao atualizar rate limit');
+      notify('error', 'Erro ao atualizar rate limit.');
     }
   };
 
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-    alert('Copiado para a área de transferência!');
+  const copyToClipboard = async (text: string) => {
+    await navigator.clipboard.writeText(text);
+    notify('success', 'Copiado para a area de transferencia.');
   };
 
-  const maskKey = (key: string) => {
-    return `${key.substring(0, 15)}...${key.substring(key.length - 8)}`;
-  };
+  const maskKey = (key: string) => `${key.substring(0, 15)}...${key.substring(key.length - 8)}`;
 
   return (
-    <div className="min-h-screen bg-gray-100">
-      <div className="bg-white shadow-md p-6 mb-6">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <span className="text-3xl">🔑</span>
-            <div>
-              <h1 className="text-2xl font-bold text-gray-800">API Keys - E-commerce</h1>
-              <p className="text-gray-600">Gerencie chaves de acesso para integrações externas</p>
-            </div>
+    <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
+      <header className={card}>
+        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div>
+            <h1 className="text-2xl font-bold text-slate-900">API Keys</h1>
+            <p className="text-sm text-slate-600">Gestao de chaves para integracoes externas e e-commerce.</p>
           </div>
           <button
             onClick={() => setShowCreateModal(true)}
-            className="bg-blue-600 text-white px-6 py-3 rounded-lg hover:bg-blue-700 font-semibold shadow-md hover:shadow-lg transition-all"
+            className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
           >
-            ➕ Nova API Key
+            Nova API Key
           </button>
         </div>
-      </div>
+      </header>
 
-      <main className="p-6">
+      {notice && (
+        <div
+          className={`rounded-lg border px-4 py-3 text-sm font-semibold ${
+            notice.type === 'success'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-rose-200 bg-rose-50 text-rose-800'
+          }`}
+        >
+          {notice.text}
+        </div>
+      )}
+
+      <main className="space-y-4">
         {loading ? (
-          <div className="text-center py-12">
-            <div className="inline-block animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
-            <p className="mt-4 text-gray-600">Carregando...</p>
-          </div>
+          <div className={`${card} text-center py-10 text-slate-600`}>Carregando...</div>
         ) : apiKeys.length === 0 ? (
-          <div className="bg-white rounded-lg shadow-lg p-12 text-center">
-            <span className="text-6xl">🔑</span>
-            <h2 className="text-2xl font-bold text-gray-800 mt-4">Nenhuma API Key cadastrada</h2>
-            <p className="text-gray-600 mt-2">Crie uma chave para permitir integrações externas</p>
+          <div className={`${card} text-center py-10`}>
+            <h2 className="text-xl font-bold text-slate-900">Nenhuma API Key cadastrada</h2>
+            <p className="text-sm text-slate-600 mt-1">Crie uma chave para permitir integracoes externas.</p>
           </div>
         ) : (
-          <div className="bg-white rounded-lg shadow-lg overflow-hidden">
-            <table className="min-w-full divide-y divide-gray-200">
-              <thead className="bg-gray-50">
-                <tr>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Nome</th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Chave</th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Rate Limit</th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Uso</th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Último Uso</th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Ações</th>
-                </tr>
-              </thead>
-              <tbody className="bg-white divide-y divide-gray-200">
-                {apiKeys.map((key) => (
-                  <tr key={key.id}>
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      <div className="text-sm font-medium text-gray-900">{key.name}</div>
-                      {key.description && (
-                        <div className="text-xs text-gray-500">{key.description}</div>
-                      )}
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      <code className="text-xs bg-gray-100 px-2 py-1 rounded">{maskKey(key.key)}</code>
-                      <button
-                        onClick={() => copyToClipboard(key.key)}
-                        className="ml-2 text-blue-600 hover:text-blue-800 text-xs"
-                      >
-                        📋 Copiar
-                      </button>
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      <span
-                        className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${
-                          key.isActive
-                            ? 'bg-green-100 text-green-800'
-                            : 'bg-red-100 text-red-800'
-                        }`}
-                      >
-                        {key.isActive ? 'Ativa' : 'Revogada'}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      <div className="text-sm text-gray-900">{key.rateLimit}/min</div>
-                      <button
-                        onClick={() => handleUpdateRateLimit(key.id, key.rateLimit)}
-                        className="text-xs text-blue-600 hover:text-blue-800"
-                      >
-                        Editar
-                      </button>
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                      {key.usageCount} chamadas
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                      {key.lastUsedAt
-                        ? new Date(key.lastUsedAt).toLocaleString('pt-BR')
-                        : 'Nunca usado'}
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
-                      {key.isActive ? (
-                        <button
-                          onClick={() => handleRevoke(key.id, key.name)}
-                          className="text-red-600 hover:text-red-900"
-                        >
-                          🚫 Revogar
-                        </button>
-                      ) : (
-                        <button
-                          onClick={() => handleActivate(key.id, key.name)}
-                          className="text-green-600 hover:text-green-900"
-                        >
-                          ✅ Ativar
-                        </button>
-                      )}
-                    </td>
+          <section className={card}>
+            <div className="overflow-x-auto rounded-lg border border-slate-200">
+              <table className="min-w-full text-sm">
+                <thead className="bg-slate-100">
+                  <tr>
+                    <th className="px-3 py-2 text-left text-xs font-semibold text-slate-600 uppercase">Nome</th>
+                    <th className="px-3 py-2 text-left text-xs font-semibold text-slate-600 uppercase">Chave</th>
+                    <th className="px-3 py-2 text-left text-xs font-semibold text-slate-600 uppercase">Status</th>
+                    <th className="px-3 py-2 text-left text-xs font-semibold text-slate-600 uppercase">Rate limit</th>
+                    <th className="px-3 py-2 text-left text-xs font-semibold text-slate-600 uppercase">Uso</th>
+                    <th className="px-3 py-2 text-left text-xs font-semibold text-slate-600 uppercase">Ultimo uso</th>
+                    <th className="px-3 py-2 text-left text-xs font-semibold text-slate-600 uppercase">Acoes</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {apiKeys.map((key) => (
+                    <tr key={key.id} className="border-t border-slate-200 hover:bg-slate-50">
+                      <td className="px-3 py-2">
+                        <div className="text-sm font-semibold text-slate-900">{key.name}</div>
+                        {key.description && <div className="text-xs text-slate-500">{key.description}</div>}
+                      </td>
+                      <td className="px-3 py-2">
+                        <code className="text-xs bg-slate-100 px-2 py-1 rounded">{maskKey(key.key)}</code>
+                        <button
+                          onClick={() => copyToClipboard(key.key)}
+                          className="ml-2 text-xs text-blue-700 hover:text-blue-900 font-semibold"
+                        >
+                          Copiar
+                        </button>
+                      </td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`px-2 py-1 rounded-md text-xs font-semibold ${
+                            key.isActive
+                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                              : 'bg-rose-100 text-rose-800 border border-rose-200'
+                          }`}
+                        >
+                          {key.isActive ? 'Ativa' : 'Revogada'}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="text-sm text-slate-900">{key.rateLimit}/min</div>
+                        <button
+                          onClick={() => handleUpdateRateLimit(key.id, key.rateLimit)}
+                          className="text-xs text-blue-700 hover:text-blue-900 font-semibold"
+                        >
+                          Editar
+                        </button>
+                      </td>
+                      <td className="px-3 py-2 text-slate-600">{key.usageCount} chamadas</td>
+                      <td className="px-3 py-2 text-slate-600">
+                        {key.lastUsedAt ? new Date(key.lastUsedAt).toLocaleString('pt-BR') : 'Nunca usado'}
+                      </td>
+                      <td className="px-3 py-2">
+                        {key.isActive ? (
+                          <button
+                            onClick={() => handleRevoke(key.id, key.name)}
+                            className="rounded-md border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                          >
+                            Revogar
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => handleActivate(key.id, key.name)}
+                            className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                          >
+                            Ativar
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
         )}
 
-        {/* Documentação */}
-        <div className="mt-8 bg-white rounded-lg shadow-lg p-6">
-          <h2 className="text-xl font-bold text-gray-800 mb-4">📘 Documentação da API</h2>
-          
-          <div className="space-y-6">
+        <section className={card}>
+          <h2 className="text-lg font-bold text-slate-900 mb-2">Documentacao da API</h2>
+
+          <div className="space-y-4">
             <div>
-              <h3 className="text-lg font-semibold text-gray-700 mb-2">Endpoint de Compra</h3>
-              <div className="bg-gray-900 text-green-400 p-4 rounded-lg font-mono text-sm overflow-x-auto">
-                <p className="text-yellow-400">POST</p>
-                <p>http://localhost:3000/api/public/tickets/purchase</p>
+              <h3 className="text-sm font-semibold text-slate-700 mb-1">Endpoint de compra</h3>
+              <div className="rounded-lg bg-slate-900 text-slate-100 p-3 text-xs font-mono overflow-x-auto">
+                POST http://localhost:3000/api/public/tickets/purchase
               </div>
             </div>
 
             <div>
-              <h3 className="text-lg font-semibold text-gray-700 mb-2">Exemplo de Request</h3>
-              <pre className="bg-gray-900 text-white p-4 rounded-lg text-xs overflow-x-auto">
+              <h3 className="text-sm font-semibold text-slate-700 mb-1">Exemplo de request</h3>
+              <pre className="rounded-lg bg-slate-900 text-slate-100 p-3 text-xs overflow-x-auto">
 {`{
   "apiKey": "aqua_xxxxxxxxxxxxx",
-  "customerName": "João Silva",
+  "customerName": "Joao Silva",
   "customerEmail": "joao@email.com",
   "customerPhone": "11999999999",
   "customerDocument": "12345678900",
-  "items": [
-    {
-      "ticketId": "cuid_do_ingresso",
-      "quantity": 2
-    }
-  ],
+  "items": [{ "ticketId": "id", "quantity": 2 }],
   "paymentMethod": "PIX",
-  "transactionId": "TXN_123456",
-  "metadata": {
-    "source": "website",
-    "hotel": "Hotel Paradise"
-  }
+  "transactionId": "TXN_123456"
 }`}
               </pre>
             </div>
 
             <div>
-              <h3 className="text-lg font-semibold text-gray-700 mb-2">Exemplo de Response</h3>
-              <pre className="bg-gray-900 text-white p-4 rounded-lg text-xs overflow-x-auto">
+              <h3 className="text-sm font-semibold text-slate-700 mb-1">Exemplo de response</h3>
+              <pre className="rounded-lg bg-slate-900 text-slate-100 p-3 text-xs overflow-x-auto">
 {`{
   "success": true,
-  "orderId": "cmlxxx...",
-  "total": 150.00,
-  "tickets": [
-    {
-      "id": "ticket_id_1",
-      "qrCode": "AQUA-ORDER-ITEM-0-1234567890",
-      "ticketType": "Ingresso Inteira",
-      "status": "VALID"
-    }
-  ],
-  "message": "Pedido criado com sucesso! 2 ingresso(s) gerado(s)."
+  "orderId": "cmlxxx",
+  "total": 150.0,
+  "tickets": [{ "id": "ticket_id_1", "status": "VALID" }]
 }`}
               </pre>
             </div>
 
-            <div className="bg-yellow-50 border-l-4 border-yellow-400 p-4">
-              <p className="text-sm text-yellow-800">
-                <strong>⚠️ Importante:</strong> Os QR Codes gerados são automaticamente inseridos no Redis
-                e ficam disponíveis para validação na portaria por 30 dias.
-              </p>
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+              Importante: os QR Codes ficam disponiveis para validacao na portaria por 30 dias.
             </div>
           </div>
-        </div>
+        </section>
       </main>
 
-      {/* Modal de Criação */}
       {showCreateModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-lg shadow-2xl max-w-md w-full">
-            <div className="p-6 border-b">
-              <h2 className="text-2xl font-bold text-gray-800">Nova API Key</h2>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-2xl">
+            <div className="p-5 border-b border-slate-200">
+              <h2 className="text-xl font-bold text-slate-900">Nova API Key</h2>
             </div>
 
-            <form onSubmit={handleCreateKey} className="p-6 space-y-4">
+            <form onSubmit={handleCreateKey} className="p-5 space-y-4">
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">Nome *</label>
+                <label className={label}>Nome *</label>
                 <input
                   type="text"
                   value={formData.name}
                   onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
-                  placeholder="Ex: Site Oficial, Hotel Paradise"
+                  className={input}
+                  placeholder="Ex: Site oficial"
                   required
                 />
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">Descrição</label>
+                <label className={label}>Descricao</label>
                 <textarea
                   value={formData.description}
                   onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                  className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
-                  placeholder="Descrição opcional"
+                  className={input}
+                  placeholder="Descricao opcional"
                   rows={3}
                 />
               </div>
 
-              <div className="flex gap-4 pt-4">
+              <div className="flex gap-3 pt-1">
                 <button
                   type="button"
                   onClick={() => setShowCreateModal(false)}
-                  className="flex-1 bg-gray-300 text-gray-800 px-6 py-3 rounded-lg hover:bg-gray-400 font-semibold transition-all"
+                  className="flex-1 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 bg-blue-600 text-white px-6 py-3 rounded-lg hover:bg-blue-700 font-semibold transition-all"
+                  className="flex-1 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
                 >
-                  Criar Chave
+                  Criar chave
                 </button>
               </div>
             </form>
@@ -394,42 +381,34 @@ export function ApiKeysManager() {
         </div>
       )}
 
-      {/* Modal de Exibição da Nova Chave */}
       {showKeyModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-lg shadow-2xl max-w-2xl w-full">
-            <div className="p-6 border-b bg-green-50">
-              <h2 className="text-2xl font-bold text-green-800">✅ API Key Criada!</h2>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
+          <div className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white shadow-2xl">
+            <div className="p-5 border-b border-emerald-200 bg-emerald-50">
+              <h2 className="text-xl font-bold text-emerald-800">API Key criada</h2>
             </div>
 
-            <div className="p-6 space-y-4">
-              <div className="bg-yellow-50 border-2 border-yellow-400 p-4 rounded-lg">
-                <p className="text-sm font-bold text-yellow-800 mb-2">
-                  ⚠️ ATENÇÃO: Copie esta chave agora!
-                </p>
-                <p className="text-xs text-yellow-700">
-                  Por segurança, esta chave será exibida apenas uma vez. Salve-a em local seguro.
-                </p>
+            <div className="p-5 space-y-4">
+              <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+                Copie esta chave agora. Por seguranca, ela sera exibida apenas uma vez.
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">Sua API Key:</label>
-                <div className="bg-gray-900 text-green-400 p-4 rounded-lg font-mono text-sm break-all">
-                  {newKeyValue}
-                </div>
+                <label className={label}>Sua API Key</label>
+                <div className="rounded-lg bg-slate-900 text-emerald-300 p-3 font-mono text-xs break-all">{newKeyValue}</div>
                 <button
                   onClick={() => copyToClipboard(newKeyValue)}
-                  className="mt-2 bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 font-semibold w-full"
+                  className="mt-2 w-full rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
                 >
-                  📋 Copiar Chave
+                  Copiar chave
                 </button>
               </div>
 
               <button
                 onClick={() => setShowKeyModal(false)}
-                className="w-full bg-green-600 text-white px-6 py-3 rounded-lg hover:bg-green-700 font-semibold transition-all"
+                className="w-full rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700"
               >
-                Entendi, Fechar
+                Entendi, fechar
               </button>
             </div>
           </div>

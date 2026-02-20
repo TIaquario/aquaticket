@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import '../styles/AdminTef.css';
 
 interface PendingTransaction {
   transactionId: string;
@@ -8,16 +7,38 @@ interface PendingTransaction {
   message?: string;
 }
 
+const card = 'bg-white rounded-xl border border-gray-200 shadow-sm p-5';
+
+type MessageType = 'success' | 'error' | null;
+
 export function AdminTef() {
   const { token } = useAuth();
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string>('');
+  const [messageType, setMessageType] = useState<MessageType>(null);
   const [pendingTransactions, setPendingTransactions] = useState<PendingTransaction[]>([]);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [selectedTransactionId, setSelectedTransactionId] = useState<string>('');
   const [adminPassword, setAdminPassword] = useState<string>('');
 
-  // Fechar lote TEF
+  const showSuccess = (text: string, timeoutMs = 5000) => {
+    setMessage(text);
+    setMessageType('success');
+    setTimeout(() => {
+      setMessage('');
+      setMessageType(null);
+    }, timeoutMs);
+  };
+
+  const showError = (text: string, timeoutMs = 5000) => {
+    setMessage(text);
+    setMessageType('error');
+    setTimeout(() => {
+      setMessage('');
+      setMessageType(null);
+    }, timeoutMs);
+  };
+
   const handleCloseBatch = async () => {
     if (!confirm('Deseja realmente fechar o lote TEF?')) return;
 
@@ -27,63 +48,59 @@ export function AdminTef() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
+          Authorization: `Bearer ${token}`,
         },
+        body: JSON.stringify({}),
       });
 
       const data = await response.json();
-      
       if (response.ok && data.success) {
-        setMessage(`✅ ${data.message}`);
+        showSuccess(data.message || 'Lote fechado com sucesso.');
       } else {
-        setMessage(`❌ Erro ao fechar lote: ${data.message || 'Erro desconhecido'}`);
+        showError(`Erro ao fechar lote: ${data.message || 'Erro desconhecido'}`);
       }
     } catch (error) {
-      setMessage('❌ Erro ao comunicar com o servidor');
+      showError('Erro ao comunicar com o servidor.');
       console.error(error);
     } finally {
       setLoading(false);
-      setTimeout(() => setMessage(''), 5000);
     }
   };
 
-  // Consultar transações pendentes
   const handleQueryPending = async () => {
     try {
       setLoading(true);
       const response = await fetch('http://localhost:3000/payment/tef/pending', {
         headers: {
-          'Authorization': `Bearer ${token}`,
+          Authorization: `Bearer ${token}`,
         },
       });
 
       const data = await response.json();
 
       if (response.ok) {
-        setPendingTransactions(data.transactions || []);
-        if (data.transactions.length === 0) {
-          setMessage('✅ Nenhuma transação pendente');
-          setTimeout(() => setMessage(''), 3000);
+        const txs = data.transactions || [];
+        setPendingTransactions(txs);
+        if (txs.length === 0) {
+          showSuccess('Nenhuma transacao pendente.', 3000);
         }
       } else {
-        setMessage('❌ Erro ao consultar transações pendentes');
+        showError('Erro ao consultar transacoes pendentes.');
       }
     } catch (error) {
-      setMessage('❌ Erro ao comunicar com o servidor');
+      showError('Erro ao comunicar com o servidor.');
       console.error(error);
     } finally {
       setLoading(false);
     }
   };
 
-  // Abrir modal de cancelamento administrativo
   const handleOpenCancelModal = (transactionId: string) => {
     setSelectedTransactionId(transactionId);
     setShowPasswordModal(true);
     setAdminPassword('');
   };
 
-  // Cancelamento administrativo
   const handleAdminCancel = async () => {
     if (!adminPassword) {
       alert('Digite a senha gerencial');
@@ -96,7 +113,7 @@ export function AdminTef() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           transactionId: selectedTransactionId,
@@ -107,22 +124,20 @@ export function AdminTef() {
       const data = await response.json();
 
       if (response.ok && data.success) {
-        setMessage(`✅ ${data.message}`);
+        showSuccess(data.message || 'Transacao cancelada com sucesso.');
         setShowPasswordModal(false);
-        handleQueryPending(); // Atualizar lista
+        await handleQueryPending();
       } else {
-        setMessage(`❌ ${data.message || 'Erro ao cancelar transação'}`);
+        showError(data.message || 'Erro ao cancelar transacao.');
       }
     } catch (error) {
-      setMessage('❌ Erro ao comunicar com o servidor');
+      showError('Erro ao comunicar com o servidor.');
       console.error(error);
     } finally {
       setLoading(false);
-      setTimeout(() => setMessage(''), 5000);
     }
   };
 
-  // Reimpressão de comprovante
   const handleReprint = async (transactionId: string) => {
     try {
       setLoading(true);
@@ -130,7 +145,7 @@ export function AdminTef() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ transactionId }),
       });
@@ -138,120 +153,117 @@ export function AdminTef() {
       const data = await response.json();
 
       if (response.ok && data.receipt) {
-        // Abrir janela de impressão
         const printWindow = window.open('', '', 'width=300,height=600');
         if (printWindow) {
-          printWindow.document.write('<pre>' + data.receipt + '</pre>');
+          printWindow.document.write(`<pre>${data.receipt}</pre>`);
           printWindow.document.close();
           printWindow.print();
         }
-        setMessage('✅ Comprovante enviado para impressão');
+        showSuccess('Comprovante enviado para impressao.', 3000);
       } else {
-        setMessage('❌ Erro ao obter comprovante');
+        showError('Erro ao obter comprovante.');
       }
     } catch (error) {
-      setMessage('❌ Erro ao comunicar com o servidor');
+      showError('Erro ao comunicar com o servidor.');
       console.error(error);
     } finally {
       setLoading(false);
-      setTimeout(() => setMessage(''), 3000);
     }
   };
 
-  return (
-    <div className="min-h-screen bg-gray-100">
-      {/* Header */}
-      <div className="bg-white shadow-md p-6 mb-6">
-        <div className="flex items-center gap-3">
-          <span className="text-3xl">🏦</span>
-          <div>
-            <h1 className="text-2xl font-bold text-gray-800">Administração TEF</h1>
-            <p className="text-gray-600">Gerenciar terminal de pagamento</p>
-          </div>
-        </div>
-      </div>
+  const badgeClass = (status: string) => {
+    const normalized = status.toLowerCase();
+    if (normalized.includes('aprov')) return 'bg-emerald-100 text-emerald-800 border border-emerald-200';
+    if (normalized.includes('pend') || normalized.includes('proc')) return 'bg-amber-100 text-amber-800 border border-amber-200';
+    if (normalized.includes('err') || normalized.includes('recus')) return 'bg-rose-100 text-rose-800 border border-rose-200';
+    return 'bg-slate-100 text-slate-800 border border-slate-200';
+  };
 
-      <main className="p-6 max-w-5xl mx-auto">
-        {/* Message Alert */}
+  return (
+    <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
+      <header className={card}>
+        <h1 className="text-2xl font-bold text-slate-900">Administracao TEF</h1>
+        <p className="text-sm text-slate-600">Operacoes administrativas e suporte de transacoes do terminal.</p>
+      </header>
+
+      <main className="max-w-6xl mx-auto space-y-4">
         {message && (
-          <div className={`alert ${message.startsWith('✅') ? 'alert-success' : 'alert-error'}`}>
+          <div
+            className={`rounded-lg border px-4 py-3 text-sm font-semibold ${
+              messageType === 'success'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-rose-200 bg-rose-50 text-rose-800'
+            }`}
+          >
             {message}
           </div>
         )}
 
-        {/* Ações Principais */}
-        <div className="bg-white rounded-lg shadow-lg p-6 mb-6">
-          <h2 className="text-xl font-bold text-gray-800 mb-4">Operações Administrativas</h2>
-          
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <section className={card}>
+          <h2 className="text-lg font-semibold text-slate-900 mb-3">Operacoes administrativas</h2>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <button
               onClick={handleCloseBatch}
               disabled={loading}
-              className="admin-button admin-button-primary"
+              className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-4 text-left hover:bg-blue-100 disabled:opacity-60"
             >
-              <span className="text-2xl">📊</span>
-              <div>
-                <div className="font-bold">Fechar Lote TEF</div>
-                <div className="text-sm opacity-80">Finalizar transações do dia</div>
-              </div>
+              <p className="font-semibold text-blue-900">Fechar lote TEF</p>
+              <p className="text-sm text-blue-700 mt-1">Finaliza as transacoes e envia para conciliacao.</p>
             </button>
 
             <button
               onClick={handleQueryPending}
               disabled={loading}
-              className="admin-button admin-button-secondary"
+              className="rounded-lg border border-violet-200 bg-violet-50 px-4 py-4 text-left hover:bg-violet-100 disabled:opacity-60"
             >
-              <span className="text-2xl">🔍</span>
-              <div>
-                <div className="font-bold">Consultar Pendentes</div>
-                <div className="text-sm opacity-80">Verificar transações em aberto</div>
-              </div>
+              <p className="font-semibold text-violet-900">Consultar pendentes</p>
+              <p className="text-sm text-violet-700 mt-1">Lista transacoes em aberto no terminal.</p>
             </button>
           </div>
-        </div>
+        </section>
 
-        {/* Transações Pendentes */}
         {pendingTransactions.length > 0 && (
-          <div className="bg-white rounded-lg shadow-lg p-6">
-            <h2 className="text-xl font-bold text-gray-800 mb-4">
-              Transações Pendentes ({pendingTransactions.length})
+          <section className={card}>
+            <h2 className="text-lg font-semibold text-slate-900 mb-3">
+              Transacoes pendentes ({pendingTransactions.length})
             </h2>
 
-            <div className="overflow-x-auto">
-              <table className="transaction-table">
-                <thead>
+            <div className="overflow-x-auto rounded-lg border border-slate-200">
+              <table className="min-w-full text-sm">
+                <thead className="bg-slate-100">
                   <tr>
-                    <th>ID da Transação</th>
-                    <th>Status</th>
-                    <th>Mensagem</th>
-                    <th>Ações</th>
+                    <th className="px-3 py-2 text-left font-semibold text-slate-700">ID transacao</th>
+                    <th className="px-3 py-2 text-left font-semibold text-slate-700">Status</th>
+                    <th className="px-3 py-2 text-left font-semibold text-slate-700">Mensagem</th>
+                    <th className="px-3 py-2 text-left font-semibold text-slate-700">Acoes</th>
                   </tr>
                 </thead>
                 <tbody>
                   {pendingTransactions.map((tx) => (
-                    <tr key={tx.transactionId}>
-                      <td className="font-mono text-sm">{tx.transactionId}</td>
-                      <td>
-                        <span className={`badge badge-${tx.status.toLowerCase()}`}>
+                    <tr key={tx.transactionId} className="border-t border-slate-200 hover:bg-slate-50">
+                      <td className="px-3 py-2 font-mono text-xs text-slate-800">{tx.transactionId}</td>
+                      <td className="px-3 py-2">
+                        <span className={`px-2 py-1 rounded-md text-xs font-semibold ${badgeClass(tx.status)}`}>
                           {tx.status}
                         </span>
                       </td>
-                      <td className="text-sm text-gray-600">{tx.message || '-'}</td>
-                      <td>
-                        <div className="action-buttons">
+                      <td className="px-3 py-2 text-slate-600">{tx.message || '-'}</td>
+                      <td className="px-3 py-2">
+                        <div className="flex gap-2">
                           <button
                             onClick={() => handleOpenCancelModal(tx.transactionId)}
-                            className="action-btn action-btn-cancel"
+                            className="rounded-md border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
                             title="Cancelar"
                           >
-                            ❌
+                            Cancelar
                           </button>
                           <button
                             onClick={() => handleReprint(tx.transactionId)}
-                            className="action-btn action-btn-print"
+                            className="rounded-md border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
                             title="Reimprimir"
                           >
-                            🖨️
+                            Reimprimir
                           </button>
                         </div>
                       </td>
@@ -260,28 +272,26 @@ export function AdminTef() {
                 </tbody>
               </table>
             </div>
-          </div>
+          </section>
         )}
 
-        {/* Informações */}
-        <div className="bg-blue-50 border-2 border-blue-200 rounded-lg p-6 mt-6">
-          <h3 className="font-bold text-blue-900 mb-2">ℹ️ Informações Importantes</h3>
-          <ul className="text-blue-800 text-sm space-y-1">
-            <li>• <strong>Fechar Lote:</strong> Execute ao final do expediente para enviar transações ao banco</li>
-            <li>• <strong>Cancelamento Administrativo:</strong> Requer senha gerencial</li>
-            <li>• <strong>Reimpressão:</strong> Disponível apenas para transações aprovadas</li>
-            <li>• <strong>Pendentes:</strong> Transações que não foram concluídas no terminal</li>
+        <section className="rounded-xl border border-blue-200 bg-blue-50 p-5">
+          <h3 className="font-semibold text-blue-900 mb-2">Informacoes importantes</h3>
+          <ul className="list-disc pl-5 text-sm text-blue-800 space-y-1">
+            <li><strong>Fechar lote:</strong> execute no fim do expediente para consolidacao.</li>
+            <li><strong>Cancelamento administrativo:</strong> requer senha gerencial.</li>
+            <li><strong>Reimpressao:</strong> use para transacoes aprovadas com perda de comprovante.</li>
+            <li><strong>Pendentes:</strong> indicam transacoes nao concluídas no terminal.</li>
           </ul>
-        </div>
+        </section>
       </main>
 
-      {/* Modal de Senha Gerencial */}
       {showPasswordModal && (
-        <div className="modal-overlay">
-          <div className="modal-content">
-            <h3 className="modal-title">🔐 Cancelamento Administrativo</h3>
-            <p className="modal-description">
-              Digite a senha gerencial para confirmar o cancelamento
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-2xl p-5">
+            <h3 className="text-xl font-bold text-slate-900">Cancelamento administrativo</h3>
+            <p className="text-sm text-slate-600 mt-1">
+              Informe a senha gerencial para cancelar a transacao selecionada.
             </p>
 
             <input
@@ -289,27 +299,27 @@ export function AdminTef() {
               value={adminPassword}
               onChange={(e) => setAdminPassword(e.target.value)}
               placeholder="Senha gerencial"
-              className="modal-input"
+              className="mt-4 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500"
               autoFocus
             />
 
-            <div className="modal-buttons">
+            <div className="mt-4 flex gap-3">
               <button
                 onClick={() => setShowPasswordModal(false)}
-                className="modal-btn modal-btn-cancel"
+                className="flex-1 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Cancelar
               </button>
               <button
                 onClick={handleAdminCancel}
                 disabled={loading || !adminPassword}
-                className="modal-btn modal-btn-confirm"
+                className="flex-1 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
               >
                 {loading ? 'Processando...' : 'Confirmar'}
               </button>
             </div>
 
-            <p className="modal-hint">Senha padrão: 123456</p>
+            <p className="mt-3 text-xs text-slate-500">Senha padrao: 123456</p>
           </div>
         </div>
       )}

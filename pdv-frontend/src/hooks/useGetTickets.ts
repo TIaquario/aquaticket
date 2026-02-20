@@ -4,9 +4,15 @@ import axios from 'axios';
 export interface Ticket {
   id: string;
   name: string;
+  category?: string | null;
   description: string | null;
   price: number;
+  basePrice?: number;
+  activeBatchId?: string | null;
+  activeBatchName?: string | null;
   stock: number;
+  minPerOrder?: number;
+  maxPerOrder?: number;
   ticketsPerUnit: number;
   createdAt: string;
   updatedAt: string;

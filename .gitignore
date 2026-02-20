@@ -7,6 +7,9 @@ package-lock.json
 .env.local
 .env.*.local
 prisma/.env
+site-publico/.env
+pdv-frontend/.env
+**/API_KEY_SITE_PUBLICO.md
 
 # Build outputs
 dist/
@@ -34,6 +37,8 @@ Thumbs.db
 # Prisma
 node_modules/.prisma/
 migrations/
+!prisma/migrations/
+!prisma/migrations/**
 
 # Certificates (NUNCA commitar!)
 *.pfx
@@ -46,6 +51,7 @@ cert/
 create-admin.js
 create-database.js
 test-db.js
+setup-public-apikey.js
 
 # Cache
 .cache/

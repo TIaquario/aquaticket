@@ -12,30 +12,131 @@ export interface ResumoTurno {
   totalCancelado: number;
   quantidadeVendas: number;
   quantidadeCancela: number;
+  totalSuprimentos: number;
+  totalSangrias: number;
+  totalAjustesPositivos: number;
+  totalAjustesNegativos: number;
+  saldoDinheiroEsperado: number;
   vendas: any[];
   cancelamentos: any[];
+  movimentacoes: CaixaMovimentacao[];
+}
+
+export type CaixaMovimentacaoTipo =
+  | 'SUPRIMENTO'
+  | 'SANGRIA'
+  | 'AJUSTE_POSITIVO'
+  | 'AJUSTE_NEGATIVO';
+
+export interface CaixaMovimentacao {
+  id: string;
+  fechamentoId: string;
+  userId: string;
+  tipo: CaixaMovimentacaoTipo;
+  valor: number;
+  descricao: string | null;
+  createdAt: Date;
+}
+
+export interface CaixaConferenciaValores {
+  dinheiroContado: number;
+  pixContado: number;
+  debitoContado: number;
+  creditoContado: number;
 }
 
 export class FechamentoCaixaService {
+  private static generateMovementId() {
+    return `cxm_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  private static generateConferenciaId() {
+    return `cxc_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  private static async getMovimentacoesByFechamento(fechamentoId: string): Promise<CaixaMovimentacao[]> {
+    const rows = await prisma.$queryRawUnsafe<
+      Array<{
+        id: string;
+        fechamento_id: string;
+        user_id: string;
+        tipo: CaixaMovimentacaoTipo;
+        valor: unknown;
+        descricao: string | null;
+        created_at: Date;
+      }>
+    >(
+      `
+      SELECT id, fechamento_id, user_id, tipo, valor, descricao, created_at
+      FROM caixa_movimentacoes
+      WHERE fechamento_id = $1
+      ORDER BY created_at DESC
+      `,
+      fechamentoId
+    );
+
+    return rows.map((row) => ({
+      id: row.id,
+      fechamentoId: row.fechamento_id,
+      userId: row.user_id,
+      tipo: row.tipo,
+      valor: Number(row.valor),
+      descricao: row.descricao,
+      createdAt: new Date(row.created_at),
+    }));
+  }
   /**
    * Busca ou cria o fechamento de caixa aberto do usuário
    */
   static async getCaixaAberto(userId: string) {
-    let caixa = await prisma.fechamentoCaixa.findFirst({
+    return prisma.fechamentoCaixa.findFirst({
       where: {
         userId,
         status: 'ABERTO',
       },
       orderBy: { dataAbertura: 'desc' },
     });
+  }
 
+  static async ensureCaixaAberto(userId: string) {
+    const caixa = await this.getCaixaAberto(userId);
     if (!caixa) {
-      caixa = await prisma.fechamentoCaixa.create({
-        data: {
-          userId,
-          status: 'ABERTO',
-        },
-      });
+      throw new Error('CAIXA_NAO_ABERTO');
+    }
+    return caixa;
+  }
+
+  static async abrirCaixa(userId: string, observacoes?: string, suprimentoAbertura: number = 0) {
+    const caixaAberto = await this.getCaixaAberto(userId);
+    if (caixaAberto) {
+      throw new Error('CAIXA_JA_ABERTO');
+    }
+
+    if (!Number.isFinite(suprimentoAbertura) || suprimentoAbertura < 0) {
+      throw new Error('SUPRIMENTO_ABERTURA_INVALIDO');
+    }
+
+    const caixa = await prisma.fechamentoCaixa.create({
+      data: {
+        userId,
+        status: 'ABERTO',
+        observacoes,
+      },
+    });
+
+    if (suprimentoAbertura > 0) {
+      await prisma.$executeRawUnsafe(
+        `
+        INSERT INTO caixa_movimentacoes (id, fechamento_id, user_id, tipo, valor, descricao, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6, NOW())
+        `,
+        this.generateMovementId(),
+        caixa.id,
+        userId,
+        'SUPRIMENTO',
+        Number(suprimentoAbertura.toFixed(2)),
+        'Suprimento de abertura de caixa'
+      );
     }
 
     return caixa;
@@ -45,7 +146,8 @@ export class FechamentoCaixaService {
    * Gera resumo do turno atual
    */
   static async getResumoTurno(userId: string): Promise<ResumoTurno> {
-    const caixa = await this.getCaixaAberto(userId);
+    const caixa = await this.ensureCaixaAberto(userId);
+    const movimentacoes = await this.getMovimentacoesByFechamento(caixa.id);
 
     // Buscar todas as vendas desde a abertura do caixa
     const vendas = await prisma.order.findMany({
@@ -114,6 +216,20 @@ export class FechamentoCaixaService {
 
     const totalVendido = vendas.reduce((sum, v) => sum + v.total, 0);
     const totalCancelado = cancelamentos.reduce((sum, c) => sum + c.total, 0);
+    const totalSuprimentos = movimentacoes
+      .filter((m) => m.tipo === 'SUPRIMENTO')
+      .reduce((acc, m) => acc + m.valor, 0);
+    const totalSangrias = movimentacoes
+      .filter((m) => m.tipo === 'SANGRIA')
+      .reduce((acc, m) => acc + m.valor, 0);
+    const totalAjustesPositivos = movimentacoes
+      .filter((m) => m.tipo === 'AJUSTE_POSITIVO')
+      .reduce((acc, m) => acc + m.valor, 0);
+    const totalAjustesNegativos = movimentacoes
+      .filter((m) => m.tipo === 'AJUSTE_NEGATIVO')
+      .reduce((acc, m) => acc + m.valor, 0);
+    const saldoDinheiroEsperado =
+      totalDinheiro + totalSuprimentos + totalAjustesPositivos - totalSangrias - totalAjustesNegativos;
 
     return {
       totalDinheiro,
@@ -125,17 +241,110 @@ export class FechamentoCaixaService {
       totalCancelado,
       quantidadeVendas: vendas.length,
       quantidadeCancela: cancelamentos.length,
+      totalSuprimentos,
+      totalSangrias,
+      totalAjustesPositivos,
+      totalAjustesNegativos,
+      saldoDinheiroEsperado,
       vendas,
       cancelamentos,
+      movimentacoes,
+    };
+  }
+
+  static async registrarMovimentacao(
+    userId: string,
+    tipo: CaixaMovimentacaoTipo,
+    valor: number,
+    descricao?: string
+  ) {
+    if (!Number.isFinite(valor) || valor <= 0) {
+      throw new Error('VALOR_INVALIDO');
+    }
+
+    const caixa = await this.ensureCaixaAberto(userId);
+    const resumoAtual = await this.getResumoTurno(userId);
+    const lowerCashTypes: CaixaMovimentacaoTipo[] = ['SANGRIA', 'AJUSTE_NEGATIVO'];
+
+    if (lowerCashTypes.includes(tipo) && valor > resumoAtual.saldoDinheiroEsperado) {
+      throw new Error('SALDO_DINHEIRO_INSUFICIENTE');
+    }
+
+    const id = this.generateMovementId();
+    await prisma.$executeRawUnsafe(
+      `
+      INSERT INTO caixa_movimentacoes (id, fechamento_id, user_id, tipo, valor, descricao, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, NOW())
+      `,
+      id,
+      caixa.id,
+      userId,
+      tipo,
+      Number(valor.toFixed(2)),
+      descricao?.trim() || null
+    );
+
+    const updatedResumo = await this.getResumoTurno(userId);
+    const movimentacoes = updatedResumo.movimentacoes;
+    const movimentacao = movimentacoes.find((m) => m.id === id) || null;
+
+    return {
+      movimentacao,
+      resumo: updatedResumo,
+    };
+  }
+
+  static async listarMovimentacoes(userId: string, limit = 100) {
+    const caixa = await this.ensureCaixaAberto(userId);
+    const all = await this.getMovimentacoesByFechamento(caixa.id);
+    return {
+      caixaId: caixa.id,
+      total: all.length,
+      rows: all.slice(0, Math.max(1, Math.min(limit, 500))),
+    };
+  }
+
+  static async getConferencia(userId: string) {
+    const resumo = await this.getResumoTurno(userId);
+    return {
+      timestamp: new Date().toISOString(),
+      expected: {
+        dinheiro: resumo.saldoDinheiroEsperado,
+        pix: resumo.totalPix,
+        debito: resumo.totalDebito,
+        credito: resumo.totalCredito,
+      },
+      components: {
+        dinheiroVendas: resumo.totalDinheiro,
+        suprimentos: resumo.totalSuprimentos,
+        sangrias: resumo.totalSangrias,
+        ajustesPositivos: resumo.totalAjustesPositivos,
+        ajustesNegativos: resumo.totalAjustesNegativos,
+      },
+      resumo,
     };
   }
 
   /**
    * Fecha o caixa do turno atual
    */
-  static async fecharCaixa(userId: string, observacoes?: string) {
-    const caixa = await this.getCaixaAberto(userId);
+  static async fecharCaixa(userId: string, observacoes?: string, conferencia?: CaixaConferenciaValores) {
+    const caixa = await this.ensureCaixaAberto(userId);
     const resumo = await this.getResumoTurno(userId);
+
+    if (!conferencia) {
+      throw new Error('CONFERENCIA_OBRIGATORIA');
+    }
+
+    const requiredValues = [
+      conferencia.dinheiroContado,
+      conferencia.pixContado,
+      conferencia.debitoContado,
+      conferencia.creditoContado,
+    ];
+    if (requiredValues.some((value) => !Number.isFinite(value) || value < 0)) {
+      throw new Error('VALORES_FECHAMENTO_INVALIDOS');
+    }
 
     const fechado = await prisma.fechamentoCaixa.update({
       where: { id: caixa.id },
@@ -155,7 +364,67 @@ export class FechamentoCaixaService {
       },
     });
 
-    return { fechamento: fechado, resumo };
+    const conferenciaId = this.generateConferenciaId();
+    const dinheiroEsperado = Number(resumo.saldoDinheiroEsperado.toFixed(2));
+    const pixEsperado = Number(resumo.totalPix.toFixed(2));
+    const debitoEsperado = Number(resumo.totalDebito.toFixed(2));
+    const creditoEsperado = Number(resumo.totalCredito.toFixed(2));
+    const dinheiroContado = Number(conferencia.dinheiroContado.toFixed(2));
+    const pixContado = Number(conferencia.pixContado.toFixed(2));
+    const debitoContado = Number(conferencia.debitoContado.toFixed(2));
+    const creditoContado = Number(conferencia.creditoContado.toFixed(2));
+
+    await prisma.$executeRawUnsafe(
+      `
+      INSERT INTO caixa_fechamento_conferencia (
+        id, fechamento_id, user_id,
+        dinheiro_contado, pix_contado, debito_contado, credito_contado,
+        dinheiro_esperado, pix_esperado, debito_esperado, credito_esperado,
+        dinheiro_divergencia, pix_divergencia, debito_divergencia, credito_divergencia,
+        created_at
+      ) VALUES (
+        $1, $2, $3,
+        $4, $5, $6, $7,
+        $8, $9, $10, $11,
+        $12, $13, $14, $15,
+        NOW()
+      )
+      `,
+      conferenciaId,
+      fechado.id,
+      userId,
+      dinheiroContado,
+      pixContado,
+      debitoContado,
+      creditoContado,
+      dinheiroEsperado,
+      pixEsperado,
+      debitoEsperado,
+      creditoEsperado,
+      Number((dinheiroContado - dinheiroEsperado).toFixed(2)),
+      Number((pixContado - pixEsperado).toFixed(2)),
+      Number((debitoContado - debitoEsperado).toFixed(2)),
+      Number((creditoContado - creditoEsperado).toFixed(2))
+    );
+
+    return {
+      fechamento: fechado,
+      resumo,
+      conferencia: {
+        dinheiroContado,
+        pixContado,
+        debitoContado,
+        creditoContado,
+        dinheiroEsperado,
+        pixEsperado,
+        debitoEsperado,
+        creditoEsperado,
+        dinheiroDivergencia: Number((dinheiroContado - dinheiroEsperado).toFixed(2)),
+        pixDivergencia: Number((pixContado - pixEsperado).toFixed(2)),
+        debitoDivergencia: Number((debitoContado - debitoEsperado).toFixed(2)),
+        creditoDivergencia: Number((creditoContado - creditoEsperado).toFixed(2)),
+      },
+    };
   }
 
   /**
@@ -227,3 +496,5 @@ export class FechamentoCaixaService {
     return { fechamento, vendas };
   }
 }
+
+

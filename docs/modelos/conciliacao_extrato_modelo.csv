@@ -1,0 +1,5 @@
+data,descricao,valor,tipo,referencia
+2026-02-19,Recebimento Pix Pedido #1001,160.00,IN,PIX1001
+2026-02-19,Pagamento Fornecedor Hugo,160.00,OUT,PAG-HUGO-001
+2026-02-20,Recebimento Cartao Debito,245.90,IN,DEB-24590
+2026-02-20,Taxa Bancaria,-12.50,OUT,TARIFA-001

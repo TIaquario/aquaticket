@@ -31,17 +31,11 @@ npm run dev
 4. Nome: `Site Público`
 5. **COPIE A CHAVE AGORA** (só aparece uma vez!)
 
-### 4. Configurar API Key no Site
-Edite: `site-publico/src/pages/CheckoutPage.tsx`
+### 4. Configurar API Key no Backend
+Edite: `.env` do backend
 
-Linha 33, substitua:
-```typescript
-apiKey: 'COLOQUE_SUA_CHAVE_AQUI',
-```
-
-Por:
-```typescript
-apiKey: 'aqua_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+```bash
+SITE_PUBLIC_API_KEY=aqua_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
 ### 5. Testar Compra
@@ -130,7 +124,7 @@ BASE_URL=http://localhost:3000
 **Causa:** Chave não configurada ou incorreta  
 **Solução:**
 1. Gere nova chave no dashboard
-2. Atualize `CheckoutPage.tsx`
+2. Atualize `SITE_PUBLIC_API_KEY` no `.env` do backend
 3. Recarregue o site (F5)
 
 ### "Erro ao carregar ingressos"
@@ -164,8 +158,8 @@ npm start
 │ Site Público │ (porta 5174)
 │  localhost   │
 └──────┬───────┘
-       │ HTTP POST /api/public/tickets/purchase
-       │ (API Key Header)
+       │ HTTP POST /api/public/purchase
+       │ (JWT cliente)
        ▼
 ┌──────────────┐
 │   Backend    │ (porta 3000)

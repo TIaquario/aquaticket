@@ -10,14 +10,14 @@
     "dev-worker": "ts-node src/workers/fiscal.worker.ts",
     "dev-worker-db": "ts-node src/workers/database.worker.ts",
     "start": "ts-node src/server.ts",
-    "db:seed": "node --loader ts-node/esm prisma/seed.ts"
+    "db:seed": "ts-node prisma/seed.ts"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "prisma": {
-    "seed": "node --loader ts-node/esm prisma/seed.ts"
+    "seed": "ts-node prisma/seed.ts"
   },
   "devDependencies": {
     "@types/bcrypt": "^6.0.0",

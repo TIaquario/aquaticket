@@ -1,4 +1,5 @@
-import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect } from 'react';
+import type { ReactNode } from 'react';
 import axios from 'axios';
 
 interface Customer {
@@ -33,7 +34,8 @@ interface RegisterData {
 
 const AuthContext = createContext<AuthContextData>({} as AuthContextData);
 
-const API_URL = 'http://localhost:3000';
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
+const API_KEY = import.meta.env.VITE_API_KEY;
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [customer, setCustomer] = useState<Customer | null>(null);
@@ -49,8 +51,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setToken(storedToken);
       setCustomer(JSON.parse(storedCustomer));
       
-      // Configurar axios para incluir token
+      // Configurar axios para incluir token e API key
       axios.defaults.headers.common['Authorization'] = `Bearer ${storedToken}`;
+      axios.defaults.headers.common['x-api-key'] = API_KEY;
+    } else {
+      // Configurar apenas API key se não estiver autenticado
+      axios.defaults.headers.common['x-api-key'] = API_KEY;
     }
 
     setIsLoading(false);
@@ -58,9 +64,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = async (email: string, password: string) => {
     try {
-      const response = await axios.post(`${API_URL}/api/customers/login`, {
+      const response = await axios.post(`${API_URL}/api/public/auth/login`, {
         email,
         password,
+      }, {
+        headers: {
+          'x-api-key': API_KEY
+        }
       });
 
       const { customer: customerData, token: tokenData } = response.data;
@@ -81,7 +91,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const register = async (data: RegisterData) => {
     try {
-      const response = await axios.post(`${API_URL}/api/customers/register`, data);
+      const response = await axios.post(`${API_URL}/api/public/auth/register`, data, {
+        headers: {
+          'x-api-key': API_KEY
+        }
+      });
 
       const { customer: customerData, token: tokenData } = response.data;
 
@@ -111,7 +125,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const updateProfile = async (data: Partial<Customer>) => {
     try {
-      const response = await axios.put(`${API_URL}/api/customers/profile`, data);
+      const response = await axios.put(`${API_URL}/api/public/profile`, data, {
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'x-api-key': API_KEY
+        }
+      });
 
       const updatedCustomer = response.data;
       setCustomer(updatedCustomer);

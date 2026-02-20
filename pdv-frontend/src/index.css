@@ -1,85 +1,203 @@
 @import "tailwindcss";
 
-/* Estilos para impressora térmica 80mm (Epson TM-T20II) */
-.ticket-thermal {
-  background: white;
-  color: black;
-  padding: 5mm;
+/* Estilos de tela para conteudo de impressao do ingresso */
+.print-ticket-root {
+  position: fixed;
+  left: -10000px;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
 }
 
-.ticket-thermal-header {
-  margin-bottom: 3mm;
+/* Ticket termico 80mm */
+.ticket-thermal {
+  width: 80mm;
+  background: #fff;
+  color: #000;
+  padding: 4mm;
+  font-family: "Courier New", Courier, monospace;
+  line-height: 1.25;
+  font-weight: 700;
+}
+
+.ticket-content {
+  width: 100%;
+}
+
+.ticket-thermal-header,
+.ticket-section,
+.ticket-footer {
+  text-align: center;
+}
+
+.ticket-title {
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+}
+
+.ticket-subtitle {
+  font-size: 12px;
+  font-weight: 700;
 }
 
 .ticket-divider {
-  border-bottom: 1px dashed #000;
+  border-bottom: 2px dashed #000;
   margin: 3mm 0;
 }
 
-/* CSS de impressão para impressora térmica */
+.ticket-product {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.ticket-highlight {
+  margin-top: 1.5mm;
+  font-size: 14px;
+  font-weight: 900;
+}
+
+.ticket-note {
+  margin-top: 1.5mm;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ticket-cortesia-wrap {
+  margin-top: 2mm;
+}
+
+.ticket-cortesia {
+  display: inline-block;
+  padding: 1mm 4mm;
+  border: 2px solid #000;
+  font-weight: 800;
+  font-size: 14px;
+}
+
+.ticket-qr-wrap {
+  display: flex;
+  justify-content: center;
+  margin: 3mm 0;
+}
+
+.ticket-footer {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ticket-footer p {
+  margin: 1mm 0;
+}
+
+.ticket-legal {
+  margin-top: 2mm;
+  font-size: 10px;
+  line-height: 1.2;
+  font-weight: 700;
+}
+
+.ticket-template-compacto {
+  padding: 3.2mm;
+}
+
+.ticket-template-compacto .ticket-title {
+  font-size: 16px;
+}
+
+.ticket-template-compacto .ticket-product {
+  font-size: 14px;
+}
+
+.ticket-template-compacto .ticket-highlight {
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.ticket-template-compacto .ticket-note,
+.ticket-template-compacto .ticket-footer,
+.ticket-template-compacto .ticket-subtitle {
+  font-size: 11px;
+}
+
+.ticket-template-compacto .ticket-divider {
+  margin: 2mm 0;
+}
+
+/* Impressao para bobina 80mm */
 @media print {
-  * {
-    margin: 0;
-    padding: 0;
-    box-sizing: border-box;
-  }
-
-  body {
-    margin: 0 !important;
-    padding: 0 !important;
-    background: white !important;
-  }
-
-  /* Esconder elementos não necessários */
-  header, nav, button, input, select, .no-print {
-    display: none !important;
-  }
-
-  /* Configuração da página */
   @page {
     size: 80mm auto;
     margin: 0;
   }
 
-  /* Ticket térmico */
+  html,
+  body {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #fff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .print-ticket-root {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+  }
+
   .ticket-thermal {
     width: 80mm;
-    padding: 5mm;
+    padding: 4mm;
     page-break-after: always;
-    font-family: 'Courier New', monospace;
+    font-size: 12px;
+    font-weight: 700;
   }
 
   .ticket-thermal:last-child {
     page-break-after: auto;
   }
 
-  .ticket-divider {
-    border-bottom: 1px dashed #000;
-    margin: 3mm 0;
+  .ticket-title {
+    font-size: 19px;
   }
 
-  /* QR Code otimizado para térmica */
-  .ticket-thermal svg {
-    width: 50mm !important;
-    height: 50mm !important;
+  .ticket-product {
+    font-size: 17px;
   }
 
-  /* Ajustes de texto para térmica */
-  .ticket-thermal {
+  .ticket-highlight {
+    font-size: 15px;
+  }
+
+  .ticket-note,
+  .ticket-subtitle,
+  .ticket-footer {
     font-size: 12px;
-    line-height: 1.3;
   }
 
-  .ticket-thermal h3 {
-    font-size: 14px;
-    font-weight: bold;
-  }
-
-  .ticket-thermal .text-xs {
+  .ticket-legal {
     font-size: 10px;
   }
 
-  .ticket-thermal .text-sm {
-    font-size: 11px;
+  .ticket-thermal svg {
+    width: 52mm !important;
+    height: 52mm !important;
+  }
+
+  .ticket-footer strong,
+  .ticket-title,
+  .ticket-product,
+  .ticket-highlight {
+    font-weight: 900 !important;
+  }
+
+  .ticket-template-compacto svg {
+    width: 46mm !important;
+    height: 46mm !important;
   }
 }

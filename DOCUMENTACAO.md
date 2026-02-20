@@ -94,13 +94,13 @@ AquaTicket é um sistema ERP completo desenvolvido especificamente para gestão 
 
 2. **Venda Online:**
    ```
-   Site → POST /api/ecommerce/purchase → Validação → 
+   Site → POST /api/public/purchase → Validação → 
    Criação Order → Fila Fiscal → Email Confirmação
    ```
 
 3. **Controle de Acesso:**
    ```
-   QR Code Scan → POST /access/validate → 
+   QR Code Scan → POST /check-in → 
    Verifica Redis → Atualiza Contador → PostgreSQL
    ```
 
@@ -347,7 +347,7 @@ Para emissão de NFC-e, você precisa:
 - `CASHIER` - Acesso ao PDV
 
 **Autenticação:**
-- JWT com expiração de 24h
+- JWT com expiração de 12h
 - Senha hasheada com bcrypt (salt 10)
 - Refresh token automático
 
@@ -443,9 +443,9 @@ PENDENTE → PROCESSANDO → ENVIADO (sucesso)
 
 ```typescript
 // 1. Scan QR Code
-POST /access/validate
+POST /check-in
 {
-  qrToken: "encrypted-token"
+  qrCodeToken: "encrypted-token"
 }
 
 // 2. Validação
@@ -455,10 +455,7 @@ POST /access/validate
 - Verifica limite de usos
 
 // 3. Check-in
-POST /access/checkin
-{
-  instanceId: "uuid"
-}
+// O próprio endpoint /check-in já valida e registra a entrada
 
 // 4. Atualiza contador
 - Incrementa usedCount
@@ -514,7 +511,7 @@ POST /cortesias
 
 ```typescript
 // Listar ingressos
-GET /api/ecommerce/tickets
+GET /api/public/tickets
 Response: [
   {
     id: string,
@@ -526,22 +523,17 @@ Response: [
 ]
 
 // Comprar
-POST /api/ecommerce/purchase
+POST /api/public/purchase
 {
-  apiKey: "key",
   tickets: [{ ticketId: "uuid", quantity: 2 }],
-  paymentMethod: "PIX",
-  customerName: "João Silva",
-  customerEmail: "joao@email.com",
-  customerPhone: "11999999999",
-  customerDocument: "12345678900"
+  paymentMethod: "PIX"
 }
 ```
 
 **Autenticação:**
-- API Key obrigatória
-- Rate limiting: 100 req/min
-- IP whitelisting (opcional)
+- JWT de cliente obrigatório (Bearer token)
+- API Key do site público usada internamente no backend (`SITE_PUBLIC_API_KEY`)
+- Rate limiting aplicado no backend para integrações por chave
 
 ---
 
@@ -551,7 +543,7 @@ POST /api/ecommerce/purchase
 
 #### Login
 ```http
-POST /auth/login
+POST /login
 Content-Type: application/json
 
 {
@@ -573,7 +565,7 @@ Response 200:
 
 #### Verificar Token
 ```http
-GET /auth/me
+GET /me
 Authorization: Bearer {token}
 
 Response 200:
@@ -719,37 +711,35 @@ Response 200:
 
 #### Validar QR Code
 ```http
-POST /access/validate
+POST /check-in
 Content-Type: application/json
 
 {
-  "qrToken": "encrypted-token"
+  "qrCodeToken": "encrypted-token"
 }
 
 Response 200:
 {
-  "valid": true,
-  "ticket": {
-    "name": "Adulto",
-    "maxUses": 1,
-    "usedCount": 0
-  }
+  "success": true,
+  "message": "Check-in realizado com sucesso!",
+  "usedCount": 1,
+  "maxUses": 1
 }
 
 Response 400:
 {
-  "valid": false,
-  "reason": "Ingresso já utilizado"
+  "success": false,
+  "message": "Ingresso já utilizado"
 }
 ```
 
 #### Registrar Entrada
 ```http
-POST /access/checkin
+POST /check-in
 Content-Type: application/json
 
 {
-  "instanceId": "uuid"
+  "qrCodeToken": "encrypted-token"
 }
 
 Response 200:
@@ -764,7 +754,7 @@ Response 200:
 
 #### Criar API Key
 ```http
-POST /api-keys
+POST /api/keys
 Authorization: Bearer {token}
 Content-Type: application/json
 
@@ -784,7 +774,7 @@ Response 201:
 
 #### Listar API Keys
 ```http
-GET /api-keys
+GET /api/keys
 Authorization: Bearer {token}
 
 Response 200:
@@ -1290,7 +1280,7 @@ const token = jwt.sign(
     role: user.role
   },
   process.env.JWT_SECRET,
-  { expiresIn: '24h' }
+  { expiresIn: '12h' }
 );
 
 // Verificar token

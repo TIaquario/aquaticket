@@ -4,6 +4,7 @@ import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import path from 'path';
 import fs from 'fs';
+import * as crypto from 'crypto';
 import { Server } from 'socket.io';
 import { prisma } from './lib/prisma';
 import { AccessControlEngine } from './services/access/AccessControlEngine';
@@ -27,13 +28,202 @@ import { getCliSitefService } from './services/payment/CliSitefService';
 import { CustomerAuthService } from './services/CustomerAuthService';
 import { authenticateCustomer, generateCustomerToken } from './middleware/customerAuth';
 import { publicRoutes } from './routes/public.routes';
+import { settingsRoutes } from './routes/settings.routes';
+import { TicketPricingService } from './services/TicketPricingService';
+import { AuditTrailService } from './services/AuditTrailService';
 
 const server = fastify({ logger: true });
 const accessControl = new AccessControlEngine();
 const redis = new Redis({ host: 'localhost', port: 6379 });
 const paymentService = new PaymentService();
+const pixWebhookSecret = process.env.PIX_WEBHOOK_SECRET?.trim() || '';
 
 let io: Server;
+
+const stableJson = (value: unknown): string => {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson(obj[k])}`).join(',')}}`;
+};
+
+const buildWebhookEventId = (body: unknown, headerEventId?: string): string => {
+  if (headerEventId?.trim()) return headerEventId.trim();
+  const bodyObj = (body && typeof body === 'object' && !Array.isArray(body))
+    ? (body as Record<string, unknown>)
+    : {};
+  if (typeof bodyObj.eventId === 'string' && bodyObj.eventId.trim()) {
+    return bodyObj.eventId.trim();
+  }
+  const digest = crypto
+    .createHash('sha256')
+    .update(stableJson(bodyObj))
+    .digest('hex');
+  return `auto_${digest}`;
+};
+
+const extractPixTransactionIdFromWebhook = (body: unknown): string | null => {
+  if (!body || typeof body !== 'object') return null;
+  const b = body as Record<string, unknown>;
+
+  const directCandidates = [
+    b.transactionId,
+    b.providerTransactionId,
+    b.txid,
+  ];
+  for (const candidate of directCandidates) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      const raw = candidate.trim();
+      return raw.startsWith('pix_') ? raw : `pix_${raw}`;
+    }
+  }
+
+  const pixList = Array.isArray(b.pix) ? b.pix : [];
+  for (const item of pixList) {
+    if (item && typeof item === 'object') {
+      const txid = (item as Record<string, unknown>).txid;
+      if (typeof txid === 'string' && txid.trim()) {
+        return `pix_${txid.trim()}`;
+      }
+    }
+  }
+
+  const cobranca = b.cobranca;
+  if (cobranca && typeof cobranca === 'object') {
+    const txid = (cobranca as Record<string, unknown>).txid;
+    if (typeof txid === 'string' && txid.trim()) {
+      return `pix_${txid.trim()}`;
+    }
+  }
+
+  return null;
+};
+
+const parseDateOnlyLocal = (dateStr: string): Date => {
+  const [year, month, day] = dateStr.split('-').map((v) => Number(v));
+  if (!year || !month || !day) {
+    return new Date(dateStr);
+  }
+  return new Date(year, month - 1, day);
+};
+
+const parseNonNegativeEnvNumber = (value: string | undefined, fallback: number): number => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+};
+
+const caixaOperadorLimites = {
+  aberturaSuprimento: parseNonNegativeEnvNumber(process.env.CAIXA_MAX_ABERTURA_SUPRIMENTO_CASHIER, 5000),
+  suprimento: parseNonNegativeEnvNumber(process.env.CAIXA_MAX_SUPRIMENTO_CASHIER, 5000),
+  sangria: parseNonNegativeEnvNumber(process.env.CAIXA_MAX_SANGRIA_CASHIER, 5000),
+  ajustePositivo: parseNonNegativeEnvNumber(process.env.CAIXA_MAX_AJUSTE_POSITIVO_CASHIER, 1000),
+  ajusteNegativo: parseNonNegativeEnvNumber(process.env.CAIXA_MAX_AJUSTE_NEGATIVO_CASHIER, 1000),
+};
+
+const resolveCaixaMovimentacaoLimite = (
+  role: string | undefined,
+  tipo: 'SUPRIMENTO' | 'SANGRIA' | 'AJUSTE_POSITIVO' | 'AJUSTE_NEGATIVO'
+): number => {
+  if (role === 'ADMIN') return Number.POSITIVE_INFINITY;
+  if (tipo === 'SUPRIMENTO') return caixaOperadorLimites.suprimento;
+  if (tipo === 'SANGRIA') return caixaOperadorLimites.sangria;
+  if (tipo === 'AJUSTE_POSITIVO') return caixaOperadorLimites.ajustePositivo;
+  return caixaOperadorLimites.ajusteNegativo;
+};
+
+const ensureTicketCategoriesTable = async () => {
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS ticket_categories (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      description TEXT NULL,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    CREATE INDEX IF NOT EXISTS idx_ticket_categories_name
+    ON ticket_categories (name);
+  `);
+};
+
+const verifyPixWebhookSignature = (body: unknown, signature?: string): boolean => {
+  if (!pixWebhookSecret) return true;
+  if (!signature) return false;
+  const expected = crypto
+    .createHmac('sha256', pixWebhookSecret)
+    .update(stableJson(body))
+    .digest('hex');
+
+  const sig = signature.trim().toLowerCase();
+  const exp = expected.trim().toLowerCase();
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expBuf = Buffer.from(exp, 'utf8');
+  if (sigBuf.length !== expBuf.length) return false;
+  return crypto.timingSafeEqual(sigBuf, expBuf);
+};
+
+const csvEscape = (value: unknown): string => {
+  if (value === null || value === undefined) return '';
+  const text = String(value);
+  if (text.includes('"') || text.includes(',') || text.includes('\n')) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+  return text;
+};
+
+type PaymentMethodCanonical = 'PIX' | 'CREDITO' | 'DEBITO' | 'DINHEIRO' | 'OUTROS';
+
+const normalizePaymentMethod = (method: string | null | undefined): PaymentMethodCanonical => {
+  const value = String(method || '').trim().toUpperCase();
+  if (value === 'PIX') return 'PIX';
+  if (value === 'CREDITO' || value === 'CREDIT') return 'CREDITO';
+  if (value === 'DEBITO' || value === 'DEBIT') return 'DEBITO';
+  if (value === 'DINHEIRO' || value === 'CASH') return 'DINHEIRO';
+  return 'OUTROS';
+};
+
+const paymentMethodQueryVariants = (method: string | null | undefined): string[] => {
+  const canonical = normalizePaymentMethod(method);
+  if (canonical === 'CREDITO') return ['CREDITO', 'CREDIT'];
+  if (canonical === 'DEBITO') return ['DEBITO', 'DEBIT'];
+  if (canonical === 'DINHEIRO') return ['DINHEIRO', 'CASH'];
+  if (canonical === 'PIX') return ['PIX'];
+  return ['OUTROS'];
+};
+
+const auditRequest = async (
+  request: any,
+  payload: {
+    action: string;
+    entityType: string;
+    entityId?: string | null;
+    status?: 'SUCCESS' | 'FAILURE';
+    details?: unknown;
+  }
+) => {
+  const userAgentRaw = request?.headers?.['user-agent'];
+  const userAgent = Array.isArray(userAgentRaw) ? userAgentRaw.join('; ') : (userAgentRaw || null);
+  try {
+    await AuditTrailService.log({
+      userId: request?.user?.userId || null,
+      userEmail: request?.user?.email || null,
+      userRole: request?.user?.role || null,
+      action: payload.action,
+      entityType: payload.entityType,
+      entityId: payload.entityId || null,
+      status: payload.status || 'SUCCESS',
+      details: payload.details || {},
+      ipAddress: request?.ip || null,
+      userAgent,
+    });
+  } catch (auditError) {
+    server.log.error({ auditError, action: payload.action }, 'Falha ao registrar auditoria');
+  }
+};
 
 // Filas BullMQ
 const dbUpdateQueue = new Queue('dbUpdateQueue', { connection: { host: 'localhost', port: 6379 } });
@@ -43,7 +233,7 @@ const fiscalQueue = new Queue('fiscalQueue', { connection: { host: 'localhost', 
 server.register(cors, {
   origin: '*', // Em produção, restrinja para o domínio do seu frontend
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key', 'x-idempotency-key'],
   credentials: true,
 });
 
@@ -54,7 +244,11 @@ server.register(fastifyStatic, {
 });
 
 // Registrar rotas públicas da API
+// Rotas públicas (site e e-commerce)
 server.register(publicRoutes);
+
+// Rotas de configurações
+server.register(settingsRoutes);
 
 // Configurar Socket.IO para WebSocket
 server.ready().then(() => {
@@ -88,6 +282,7 @@ interface CreateOrderBody {
   items: OrderItemRequest[];
   userId: string; // Em um sistema real, isso viria do token de autenticação do operador
   paymentMethod: string;
+  transactionId?: string;
 }
 
 interface CreateCortesiaBody {
@@ -117,6 +312,33 @@ server.get('/me', { preHandler: authenticateToken }, async (request, reply) => {
   } catch (error) {
     return reply.status(404).send({ error: (error as Error).message });
   }
+});
+
+// GET /me/permissions - Matriz operacional do usuario logado
+server.get('/me/permissions', { preHandler: authenticateToken }, async (request, reply) => {
+  const role = request.user!.role;
+  const isPdvRole = role === 'ADMIN' || role === 'CASHIER';
+
+  return reply.status(200).send({
+    role,
+    permissions: {
+      pdv: {
+        sell: isPdvRole,
+        reprint: isPdvRole,
+        cancelOrder: isPdvRole,
+        cancelPayment: isPdvRole,
+      },
+      cash: {
+        open: isPdvRole,
+        close: isPdvRole,
+        movement: isPdvRole,
+      },
+      requirements: {
+        managerPasswordForCancelOrder: isPdvRole,
+        managerPasswordForCancelPayment: isPdvRole,
+      },
+    },
+  });
 });
 
 // POST /users - Criar usuário (apenas ADMIN)
@@ -168,10 +390,31 @@ server.post('/change-password', { preHandler: authenticateToken }, async (reques
 // Endpoint para buscar as categorias de ingresso (novo)
 server.get('/ticket-categories', async (request, reply) => {
   try {
+    const now = new Date();
     const tickets = await prisma.ticket.findMany({
-      orderBy: { name: 'asc' }
+      where: {
+        stock: { gt: 0 },
+        isActive: true,
+        allowPdv: true,
+        OR: [{ saleStartAt: null }, { saleStartAt: { lte: now } }],
+        AND: [{ OR: [{ saleEndAt: null }, { saleEndAt: { gte: now } }] }],
+      },
+      include: { TicketBatch: true },
+      orderBy: { name: 'asc' },
     });
-    return reply.status(200).send(tickets);
+
+    const normalized = tickets.map((ticket) => {
+      const pricing = TicketPricingService.resolvePrice(ticket, 'PDV', now);
+      return {
+        ...ticket,
+        price: pricing.unitPrice,
+        basePrice: ticket.price,
+        activeBatchId: pricing.batchId,
+        activeBatchName: pricing.batchName,
+      };
+    });
+
+    return reply.status(200).send(normalized);
   } catch (error) {
     server.log.error(error);
     return reply.status(500).send({ error: 'Falha ao buscar categorias de ingresso.' });
@@ -212,6 +455,9 @@ server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin]
     const percentualOcupacao = (visitantesAtivos / capacidadeMaxima) * 100;
 
     const vendasPausadas = await redis.get('vendas:pausadas') === 'true';
+    const caixasAbertos = await prisma.fechamentoCaixa.count({
+      where: { status: 'ABERTO' },
+    });
 
     // Buscar usuário E-commerce
     const ecommerceUser = await prisma.user.findUnique({
@@ -222,6 +468,23 @@ server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin]
     // Métricas de vendas online vs física
     let vendasOnline = { total: 0, quantidade: 0 };
     let vendasFisica = { total: 0, quantidade: 0 };
+    let vendasPorCategoria: Array<{
+      categoria: string;
+      total: number;
+      ingressos: number;
+      quantidade: number;
+      participacaoPct: number;
+    }> = [];
+    let alertasMix: Array<{
+      categoria: string;
+      media7dPct: number;
+      hojePct: number;
+      quedaPct: number;
+    }> = [];
+    let alertasRupturaEstoque: Array<{
+      categoria: string;
+      ingressosAtivosSemEstoque: number;
+    }> = [];
 
     if (ecommerceUser) {
       const vendasOnlineData = await prisma.order.aggregate({
@@ -255,6 +518,114 @@ server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin]
       };
     }
 
+    const vendasCategoriaRaw = await prisma.$queryRaw<Array<{
+      categoria: string;
+      total: number;
+      ingressos: number;
+      quantidade: number;
+    }>>`
+      SELECT
+        COALESCE(NULLIF(TRIM(t.category), ''), 'Sem categoria') AS categoria,
+        SUM(oi.price * oi.quantity)::float AS total,
+        SUM(oi.quantity)::int AS ingressos,
+        COUNT(DISTINCT o.id)::int AS quantidade
+      FROM "Order" o
+      JOIN "OrderItem" oi ON oi."orderId" = o.id
+      LEFT JOIN "Ticket" t ON t.id = oi."ticketId"
+      WHERE o.status = 'PAID'
+        AND o."createdAt" >= ${today}
+      GROUP BY 1
+      ORDER BY SUM(oi.price * oi.quantity) DESC
+      LIMIT 10
+    `;
+
+    const totalHojeValor = Number(vendasHoje._sum.total || 0);
+    vendasPorCategoria = vendasCategoriaRaw.map((row) => {
+      const total = Number(row.total || 0);
+      return {
+        categoria: row.categoria,
+        total,
+        ingressos: Number(row.ingressos || 0),
+        quantidade: Number(row.quantidade || 0),
+        participacaoPct: totalHojeValor > 0 ? Number(((total / totalHojeValor) * 100).toFixed(2)) : 0,
+      };
+    });
+
+    const seteDiasAtras = new Date(today);
+    seteDiasAtras.setDate(today.getDate() - 7);
+
+    const mixHistoricoRaw = await prisma.$queryRaw<Array<{
+      categoria: string;
+      media_7d_pct: number;
+    }>>`
+      WITH daily_category AS (
+        SELECT
+          DATE_TRUNC('day', o."createdAt")::date AS dia,
+          COALESCE(NULLIF(TRIM(t.category), ''), 'Sem categoria') AS categoria,
+          SUM(oi.price * oi.quantity)::float AS total
+        FROM "Order" o
+        JOIN "OrderItem" oi ON oi."orderId" = o.id
+        LEFT JOIN "Ticket" t ON t.id = oi."ticketId"
+        WHERE o.status = 'PAID'
+          AND o."createdAt" >= ${seteDiasAtras}
+          AND o."createdAt" < ${today}
+        GROUP BY 1, 2
+      ),
+      daily_with_pct AS (
+        SELECT
+          dia,
+          categoria,
+          total,
+          CASE
+            WHEN SUM(total) OVER (PARTITION BY dia) > 0
+              THEN (total / SUM(total) OVER (PARTITION BY dia)) * 100
+            ELSE 0
+          END AS pct
+        FROM daily_category
+      )
+      SELECT
+        categoria,
+        AVG(pct)::float AS media_7d_pct
+      FROM daily_with_pct
+      GROUP BY categoria
+    `;
+
+    const pctHojeMap = new Map(vendasPorCategoria.map((row) => [row.categoria, row.participacaoPct]));
+    alertasMix = mixHistoricoRaw
+      .map((row) => {
+        const media7dPct = Number(row.media_7d_pct || 0);
+        const hojePct = Number(pctHojeMap.get(row.categoria) || 0);
+        const quedaPct = media7dPct > 0 ? Number((((media7dPct - hojePct) / media7dPct) * 100).toFixed(2)) : 0;
+        return {
+          categoria: row.categoria,
+          media7dPct: Number(media7dPct.toFixed(2)),
+          hojePct: Number(hojePct.toFixed(2)),
+          quedaPct,
+        };
+      })
+      .filter((row) => row.media7dPct >= 5 && row.hojePct < row.media7dPct * 0.7)
+      .sort((a, b) => b.quedaPct - a.quedaPct)
+      .slice(0, 5);
+
+    const rupturaRaw = await prisma.$queryRaw<Array<{
+      categoria: string;
+      ingressos_ativos_sem_estoque: number;
+    }>>`
+      SELECT
+        COALESCE(NULLIF(TRIM(category), ''), 'Sem categoria') AS categoria,
+        COUNT(*)::int AS ingressos_ativos_sem_estoque
+      FROM "Ticket"
+      WHERE "isActive" = true
+        AND stock <= 0
+      GROUP BY 1
+      ORDER BY 2 DESC, 1 ASC
+    `;
+
+    alertasRupturaEstoque = rupturaRaw.map((row) => ({
+      categoria: row.categoria,
+      ingressosAtivosSemEstoque: Number(row.ingressos_ativos_sem_estoque || 0),
+    }));
+
     return reply.status(200).send({
       visitantesAtuais: visitantesAtivos,
       capacidadeMaxima,
@@ -265,6 +636,12 @@ server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin]
       },
       vendasOnline,
       vendasFisica,
+      vendasPorCategoria,
+      alertasExecutivos: {
+        mixCategoria: alertasMix,
+        rupturaEstoqueCategoria: alertasRupturaEstoque,
+      },
+      caixasAbertos,
       vendasPorHora: vendasPorHora.map(v => ({
         hora: Number(v.hora),
         total: Number(v.total),
@@ -597,30 +974,119 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
 
 // Endpoint para CRIAR VENDA (novo)
 server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
-  const { items, userId, paymentMethod } = request.body;
+  const { items, userId, paymentMethod, transactionId } = request.body;
 
   if (!items || items.length === 0 || !userId) {
-    return reply.status(400).send({ error: 'Dados do pedido inválidos.' });
+    return reply.status(400).send({ error: 'Dados do pedido invalidos.' });
   }
-  
+
   if (!paymentMethod) {
-    return reply.status(400).send({ error: 'Forma de pagamento é obrigatória.' });
+    return reply.status(400).send({ error: 'Forma de pagamento e obrigatoria.' });
+  }
+
+  const normalizedPaymentMethod = paymentMethod.toUpperCase();
+  if (!Object.values(PaymentMethod).includes(normalizedPaymentMethod as PaymentMethod)) {
+    return reply.status(400).send({ error: 'Forma de pagamento invalida.' });
   }
 
   const vendasPausadas = await redis.get('vendas:pausadas') === 'true';
   if (vendasPausadas) {
-    return reply.status(403).send({ error: 'Vendas pausadas temporariamente devido à capacidade máxima.' });
+    return reply.status(403).send({ error: 'Vendas pausadas temporariamente devido a capacidade maxima.' });
   }
 
   try {
+    await FechamentoCaixaService.ensureCaixaAberto(userId);
+
     const ticketDetails = await prisma.ticket.findMany({
-      where: { id: { in: items.map(i => i.ticketId) } },
+      where: { id: { in: items.map((i) => i.ticketId) } },
+      include: { TicketBatch: true },
     });
 
-    const total = items.reduce((acc, item) => {
-      const detail = ticketDetails.find(t => t.id === item.ticketId);
-      return acc + (detail?.price || 0) * item.quantity;
-    }, 0);
+    const preparedItems = items.map((item) => {
+      const detail = ticketDetails.find((t) => t.id === item.ticketId);
+      if (!detail) {
+        throw new Error(`Ingresso ${item.ticketId} nao encontrado`);
+      }
+
+      if (item.quantity < detail.minPerOrder || item.quantity > detail.maxPerOrder) {
+        throw new Error(
+          `${detail.name}: quantidade deve estar entre ${detail.minPerOrder} e ${detail.maxPerOrder}`
+        );
+      }
+
+      if (detail.stock < item.quantity) {
+        throw new Error(`Estoque insuficiente para ${detail.name}`);
+      }
+
+      const pricing = TicketPricingService.resolvePrice(detail, 'PDV');
+      return {
+        ticket: detail,
+        quantity: item.quantity,
+        unitPrice: pricing.unitPrice,
+        batchId: pricing.batchId,
+        batchName: pricing.batchName,
+      };
+    });
+
+    const total = preparedItems.reduce((acc, item) => acc + item.unitPrice * item.quantity, 0);
+
+    const paymentMethodEnum = normalizedPaymentMethod as PaymentMethod;
+
+    if (paymentMethodEnum !== PaymentMethod.CASH) {
+      if (!transactionId?.trim()) {
+        return reply.status(400).send({
+          error: 'transactionId e obrigatorio para pagamentos eletronicos.',
+        });
+      }
+
+      const validation = await paymentService.validateTransactionForCapture(
+        transactionId,
+        total
+      );
+
+      if (!validation.valid) {
+        return reply.status(409).send({
+          error: `Pagamento nao apto para captura: ${validation.message}`,
+          paymentStatus: validation.status,
+        });
+      }
+
+      const orchestrated = await paymentService.getOrchestratedPayment(transactionId);
+      if (
+        orchestrated?.capturedAt &&
+        orchestrated.orderId &&
+        !orchestrated.orderId.startsWith('temp_')
+      ) {
+        const existingOrder = await prisma.order.findUnique({
+          where: { id: orchestrated.orderId },
+          select: { id: true, status: true, total: true, createdAt: true },
+        });
+
+        if (existingOrder) {
+          return reply.status(409).send({
+            error: `Pagamento ja utilizado no pedido ${existingOrder.id}.`,
+            existingOrderId: existingOrder.id,
+            existingOrderStatus: existingOrder.status,
+            existingOrderTotal: existingOrder.total,
+            existingOrderCreatedAt: existingOrder.createdAt,
+          });
+        }
+      }
+
+      const existingByFiscalData = await prisma.$queryRaw<Array<{ order_id: string }>>`
+        SELECT t."orderId" AS order_id
+        FROM "Transaction" t
+        WHERE t."fiscalData"->>'paymentTransactionId' = ${transactionId}
+        LIMIT 1
+      `;
+
+      if (existingByFiscalData[0]?.order_id) {
+        return reply.status(409).send({
+          error: `Pagamento ja utilizado no pedido ${existingByFiscalData[0].order_id}.`,
+          existingOrderId: existingByFiscalData[0].order_id,
+        });
+      }
+    }
 
     let generatedTickets: { name: string; qrToken: string }[] = [];
 
@@ -631,36 +1097,49 @@ server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateTok
           total,
           status: 'PAID',
           OrderItem: {
-            create: items.map(item => ({
-              ticketId: item.ticketId,
+            create: preparedItems.map((item) => ({
+              ticketId: item.ticket.id,
               quantity: item.quantity,
-              price: ticketDetails.find(t => t.id === item.ticketId)?.price || 0,
+              price: item.unitPrice,
             })),
           },
           Transaction: {
             create: {
-              paymentMethod,
+              paymentMethod: paymentMethodEnum,
               amount: total,
               status: 'APPROVED',
-            }
-          }
+              fiscalData: transactionId
+                ? {
+                    paymentTransactionId: transactionId,
+                    source: 'payment_orchestrator',
+                  }
+                : undefined,
+            },
+          },
         },
-        include: { OrderItem: true },
+        include: { OrderItem: true, Transaction: true },
       });
+
+      for (const item of preparedItems) {
+        await tx.ticket.update({
+          where: { id: item.ticket.id },
+          data: { stock: { decrement: item.quantity } },
+        });
+      }
 
       for (const item of newOrder.OrderItem) {
         if (item.ticketId) {
-          const ticketDetail = ticketDetails.find(t => t.id === item.ticketId);
+          const ticketDetail = preparedItems.find((t) => t.ticket.id === item.ticketId)?.ticket;
           const ticketName = ticketDetail?.name || 'Ingresso';
           const ticketsPerUnit = ticketDetail?.ticketsPerUnit || 1;
-          
+
           for (let i = 0; i < item.quantity; i++) {
             const instance = await tx.ticketInstance.create({
-              data: { 
-                orderItemId: item.id, 
+              data: {
+                orderItemId: item.id,
                 status: 'VALID',
                 maxUses: ticketsPerUnit,
-                usedCount: 0
+                usedCount: 0,
               },
             });
             const qrToken = accessControl.generateTicketToken(instance.id);
@@ -671,17 +1150,185 @@ server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateTok
       return newOrder;
     });
 
+    if (transactionId) {
+      await paymentService.capturePaymentForOrder({
+        transactionId,
+        orderId: order.id,
+        method: paymentMethodEnum,
+        amount: total,
+        metadata: {
+          userId,
+          dbTransactionId: order.Transaction[0]?.id,
+        },
+      });
+    }
+
     await fiscalQueue.add('processarNfce', { orderId: order.id });
-    
+    await auditRequest(request, {
+      action: 'PDV_ORDER_CREATE',
+      entityType: 'ORDER',
+      entityId: order.id,
+      details: {
+        userId,
+        paymentMethod: paymentMethodEnum,
+        total: Number(total.toFixed(2)),
+        items: preparedItems.map((item) => ({
+          ticketId: item.ticket.id,
+          ticketName: item.ticket.name,
+          quantity: item.quantity,
+          unitPrice: Number(item.unitPrice.toFixed(2)),
+          batchId: item.batchId,
+          batchName: item.batchName,
+        })),
+        transactionId: transactionId || null,
+      },
+    });
+
     return reply.status(201).send({
       orderId: order.id,
       tickets: generatedTickets,
     });
-
   } catch (error) {
     server.log.error(error);
+    const message = error instanceof Error ? error.message : 'Falha ao criar o pedido.';
+    await auditRequest(request, {
+      action: 'PDV_ORDER_CREATE',
+      entityType: 'ORDER',
+      status: 'FAILURE',
+      details: {
+        userId,
+        paymentMethod,
+        transactionId: transactionId || null,
+        error: message,
+      },
+    });
+    if (error instanceof Error && error.message === 'CAIXA_NAO_ABERTO') {
+      return reply.status(409).send({ error: 'Caixa fechado. Abra o caixa para iniciar vendas.' });
+    }
+    if (error instanceof Error) {
+      return reply.status(400).send({ error: message });
+    }
     return reply.status(500).send({ error: 'Falha ao criar o pedido.' });
   }
+});
+
+// GET /system/modules/overview - Visao executiva de modulos ERP/PDV
+server.get('/system/modules/overview', { preHandler: [authenticateToken, requireAdmin] }, async (_request, reply) => {
+  const response = {
+    generatedAt: new Date().toISOString(),
+    platform: {
+      api: { status: 'HEALTHY', detail: 'API online' },
+      database: { status: 'UNKNOWN', detail: '' },
+      redis: { status: 'UNKNOWN', detail: '' },
+      queues: { status: 'UNKNOWN', detail: '' },
+    },
+    operations: {
+      caixasAbertos: 0,
+      vendasPausadas: false,
+      activeApiKeys: 0,
+      usersActive: 0,
+    },
+    financeiro: {
+      scheduler: {
+        enabled: false,
+        scheduleLocal: '23:55',
+        nextRunAt: dreSnapshotSchedulerNextRunAt?.toISOString() || null,
+      },
+      snapshotsLast30Days: 0,
+      reconciliationStatus: 'UNKNOWN',
+    },
+  };
+
+  try {
+    await prisma.$queryRawUnsafe('SELECT 1');
+    response.platform.database = { status: 'HEALTHY', detail: 'Conexao com banco OK' };
+  } catch (error) {
+    response.platform.database = { status: 'CRITICAL', detail: (error as Error).message };
+  }
+
+  try {
+    const pong = await redis.ping();
+    response.platform.redis = {
+      status: pong === 'PONG' ? 'HEALTHY' : 'WARNING',
+      detail: `Redis ping: ${pong}`,
+    };
+  } catch (error) {
+    response.platform.redis = { status: 'CRITICAL', detail: (error as Error).message };
+  }
+
+  try {
+    const health = await queuesMonitorService.getAllQueuesHealth();
+    const hasCritical = Array.isArray(health)
+      ? health.some((item: any) => `${item.status || ''}`.toUpperCase() === 'CRITICAL')
+      : false;
+    response.platform.queues = {
+      status: hasCritical ? 'WARNING' : 'HEALTHY',
+      detail: Array.isArray(health)
+        ? `${health.length} fila(s) monitorada(s)`
+        : 'Filas monitoradas',
+    };
+  } catch (error) {
+    response.platform.queues = { status: 'WARNING', detail: `Monitor indisponivel: ${(error as Error).message}` };
+  }
+
+  try {
+    response.operations.caixasAbertos = await prisma.fechamentoCaixa.count({
+      where: { status: 'ABERTO' },
+    });
+    response.operations.vendasPausadas = (await redis.get('vendas:pausadas')) === 'true';
+    response.operations.activeApiKeys = await prisma.apiKey.count({
+      where: { isActive: true },
+    });
+    response.operations.usersActive = await prisma.user.count({
+      where: { isActive: true },
+    });
+  } catch {
+    // nao bloquear resposta de overview
+  }
+
+  try {
+    await ensureFinanceiroDreSnapshotsTable();
+    const snapshots = await prisma.$queryRawUnsafe<Array<{ total: number }>>(
+      `
+      SELECT COUNT(*)::int AS total
+      FROM financeiro_dre_snapshots
+      WHERE snapshot_date >= (CURRENT_DATE - INTERVAL '30 days')
+      `
+    );
+    response.financeiro.snapshotsLast30Days = snapshots[0]?.total || 0;
+  } catch {
+    response.financeiro.snapshotsLast30Days = 0;
+  }
+
+  try {
+    const enabledRaw = (process.env.DRE_SNAPSHOT_SCHEDULER_ENABLED || 'true').trim().toLowerCase();
+    const enabled = enabledRaw !== 'false' && enabledRaw !== '0' && enabledRaw !== 'off';
+    const schedule = parseScheduleTime(process.env.DRE_SNAPSHOT_SCHEDULE_LOCAL || '23:55');
+    response.financeiro.scheduler.enabled = enabled;
+    response.financeiro.scheduler.scheduleLocal = `${String(schedule.hour).padStart(2, '0')}:${String(schedule.minute).padStart(2, '0')}`;
+    response.financeiro.scheduler.nextRunAt = dreSnapshotSchedulerNextRunAt?.toISOString() || null;
+  } catch {
+    // noop
+  }
+
+  try {
+    const recon = await getReconciliationSettlement({
+      startDate: new Date().toISOString().slice(0, 10),
+      endDate: new Date().toISOString().slice(0, 10),
+      limit: '300',
+    });
+    const total = Math.max(recon.totals.count, 1);
+    const divergencePct = (recon.totals.divergentCount / total) * 100;
+    const pendingPct = (recon.totals.pendingCount / total) * 100;
+    response.financeiro.reconciliationStatus =
+      divergencePct > 2 || pendingPct > 8
+        ? 'WARNING'
+        : 'HEALTHY';
+  } catch {
+    response.financeiro.reconciliationStatus = 'UNKNOWN';
+  }
+
+  return reply.status(200).send(response);
 });
 
 
@@ -884,26 +1531,53 @@ server.get('/orders/:id/cancel-info', { preHandler: [authenticateToken, requireC
 // POST /orders/:id/cancel - Cancelar um pedido
 server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const { id } = request.params as { id: string };
-  const { reason } = request.body as { reason: string };
+  const { reason, adminPassword } = request.body as { reason: string; adminPassword?: string };
   
   if (!reason || reason.trim() === '') {
     return reply.status(400).send({ error: 'Motivo do cancelamento é obrigatório' });
   }
+  if (!adminPassword || adminPassword.trim() === '') {
+    return reply.status(400).send({ error: 'Senha gerencial obrigatoria para cancelar pedido' });
+  }
 
   try {
+    const admin = await AuthService.verifyActiveAdminPassword(adminPassword);
+    if (!admin) {
+      return reply.status(403).send({ error: 'Senha gerencial invalida' });
+    }
+
     const result = await OrderCancellationService.cancelOrder({
       orderId: id,
       userId: request.user!.userId,
-      reason,
+      reason: `${reason.trim()} | aprovado_por_admin:${admin.id}`,
+    });
+    await auditRequest(request, {
+      action: 'PDV_ORDER_CANCEL',
+      entityType: 'ORDER',
+      entityId: id,
+      details: {
+        reason: reason.trim(),
+        approvedByAdminId: admin.id,
+      },
     });
     
-    server.log.info({ orderId: id, userId: request.user!.userId }, 'Pedido cancelado com sucesso');
+    server.log.info({ orderId: id, userId: request.user!.userId, approvedBy: admin.id }, 'Pedido cancelado com sucesso');
     
     return reply.status(200).send({
       message: 'Pedido cancelado com sucesso',
       ...result,
     });
   } catch (error) {
+    await auditRequest(request, {
+      action: 'PDV_ORDER_CANCEL',
+      entityType: 'ORDER',
+      entityId: id,
+      status: 'FAILURE',
+      details: {
+        reason: reason?.trim() || null,
+        error: (error as Error).message,
+      },
+    });
     server.log.error({ error, orderId: id }, 'Erro ao cancelar pedido');
     return reply.status(400).send({ error: (error as Error).message });
   }
@@ -933,17 +1607,210 @@ server.get('/caixa/resumo', { preHandler: [authenticateToken, requireCashier] },
     const resumo = await FechamentoCaixaService.getResumoTurno(request.user!.userId);
     return reply.status(200).send(resumo);
   } catch (error) {
+    if (error instanceof Error && error.message === 'CAIXA_NAO_ABERTO') {
+      return reply.status(409).send({ error: 'Caixa nao aberto para este operador.' });
+    }
     server.log.error({ error }, 'Erro ao gerar resumo do turno');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /caixa/status - Status do caixa atual do operador
+server.get('/caixa/status', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  try {
+    const caixa = await FechamentoCaixaService.getCaixaAberto(request.user!.userId);
+    return reply.status(200).send({
+      isOpen: !!caixa,
+      caixa,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao consultar status do caixa');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /caixa/movimentacoes - Registrar suprimento/sangria/ajuste no caixa aberto
+server.post('/caixa/movimentacoes', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const body = request.body as {
+    tipo?: 'SUPRIMENTO' | 'SANGRIA' | 'AJUSTE_POSITIVO' | 'AJUSTE_NEGATIVO';
+    valor?: number | string;
+    descricao?: string;
+  };
+
+  const tipo = body?.tipo;
+  const valor = Number(body?.valor);
+  const descricao = typeof body?.descricao === 'string' ? body.descricao : undefined;
+  const allowedTypes = ['SUPRIMENTO', 'SANGRIA', 'AJUSTE_POSITIVO', 'AJUSTE_NEGATIVO'];
+
+  if (!tipo || !allowedTypes.includes(tipo)) {
+    return reply.status(400).send({ error: 'Tipo de movimentacao invalido.' });
+  }
+  if (!Number.isFinite(valor) || valor <= 0) {
+    return reply.status(400).send({ error: 'Valor deve ser maior que zero.' });
+  }
+
+  const limitePorPerfil = resolveCaixaMovimentacaoLimite(request.user?.role, tipo);
+  if (valor > limitePorPerfil) {
+    return reply.status(403).send({
+      error: `Limite excedido para ${tipo.toLowerCase()}. Limite por operacao: R$ ${limitePorPerfil.toFixed(2)}.`,
+      limit: limitePorPerfil,
+      role: request.user?.role || null,
+    });
+  }
+
+  try {
+    const result = await FechamentoCaixaService.registrarMovimentacao(
+      request.user!.userId,
+      tipo,
+      valor,
+      descricao
+    );
+    await auditRequest(request, {
+      action: 'CAIXA_MOVIMENTACAO_CREATE',
+      entityType: 'CAIXA_MOVIMENTACAO',
+      entityId: result.movimentacao?.id || null,
+      details: { tipo, valor, descricao: descricao || null },
+    });
+    return reply.status(201).send({
+      message: 'Movimentacao registrada com sucesso.',
+      ...result,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message === 'CAIXA_NAO_ABERTO') {
+      return reply.status(409).send({ error: 'Nao existe caixa aberto para movimentar.' });
+    }
+    if (error instanceof Error && error.message === 'VALOR_INVALIDO') {
+      return reply.status(400).send({ error: 'Valor deve ser maior que zero.' });
+    }
+    if (error instanceof Error && error.message === 'SALDO_DINHEIRO_INSUFICIENTE') {
+      return reply.status(409).send({ error: 'Saldo de dinheiro insuficiente para esta movimentacao.' });
+    }
+    await auditRequest(request, {
+      action: 'CAIXA_MOVIMENTACAO_CREATE',
+      entityType: 'CAIXA_MOVIMENTACAO',
+      status: 'FAILURE',
+      details: { tipo, valor, error: (error as Error).message },
+    });
+    server.log.error({ error }, 'Erro ao registrar movimentacao de caixa');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /caixa/movimentacoes - Lista movimentacoes do caixa aberto
+server.get('/caixa/movimentacoes', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const query = request.query as { limit?: string };
+  const limit = query.limit ? parseInt(query.limit, 10) : 100;
+  try {
+    const result = await FechamentoCaixaService.listarMovimentacoes(request.user!.userId, limit);
+    return reply.status(200).send(result);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'CAIXA_NAO_ABERTO') {
+      return reply.status(409).send({ error: 'Nao existe caixa aberto.' });
+    }
+    server.log.error({ error }, 'Erro ao listar movimentacoes de caixa');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /caixa/conferencia - Conferencia de fechamento (valores esperados por forma)
+server.get('/caixa/conferencia', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  try {
+    const result = await FechamentoCaixaService.getConferencia(request.user!.userId);
+    return reply.status(200).send(result);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'CAIXA_NAO_ABERTO') {
+      return reply.status(409).send({ error: 'Nao existe caixa aberto para conferencia.' });
+    }
+    server.log.error({ error }, 'Erro ao gerar conferencia de caixa');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /caixa/abrir - Abrir caixa do turno
+server.post('/caixa/abrir', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const { observacoes, suprimentoAbertura } = request.body as {
+    observacoes?: string;
+    suprimentoAbertura?: number | string;
+  };
+  const suprimentoInicial = Number(suprimentoAbertura ?? 0);
+  if (!Number.isFinite(suprimentoInicial) || suprimentoInicial < 0) {
+    return reply.status(400).send({ error: 'Suprimento de abertura invalido.' });
+  }
+  if (request.user?.role !== 'ADMIN' && suprimentoInicial > caixaOperadorLimites.aberturaSuprimento) {
+    return reply.status(403).send({
+      error: `Limite excedido para suprimento de abertura. Limite: R$ ${caixaOperadorLimites.aberturaSuprimento.toFixed(2)}.`,
+      limit: caixaOperadorLimites.aberturaSuprimento,
+      role: request.user?.role || null,
+    });
+  }
+  try {
+    const caixa = await FechamentoCaixaService.abrirCaixa(request.user!.userId, observacoes, suprimentoInicial);
+    await auditRequest(request, {
+      action: 'CAIXA_ABRIR',
+      entityType: 'CAIXA',
+      entityId: caixa.id,
+      details: { observacoes: observacoes || null, suprimentoAbertura: suprimentoInicial },
+    });
+    return reply.status(201).send({
+      message: 'Caixa aberto com sucesso',
+      caixa,
+      suprimentoAbertura: Number(suprimentoInicial.toFixed(2)),
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message === 'CAIXA_JA_ABERTO') {
+      return reply.status(409).send({ error: 'Ja existe um caixa aberto para este operador.' });
+    }
+    if (error instanceof Error && error.message === 'SUPRIMENTO_ABERTURA_INVALIDO') {
+      return reply.status(400).send({ error: 'Suprimento de abertura invalido.' });
+    }
+    await auditRequest(request, {
+      action: 'CAIXA_ABRIR',
+      entityType: 'CAIXA',
+      status: 'FAILURE',
+      details: { error: (error as Error).message, suprimentoAbertura: suprimentoInicial },
+    });
+    server.log.error({ error }, 'Erro ao abrir caixa');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
 // POST /caixa/fechar - Fechar caixa do turno
 server.post('/caixa/fechar', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
-  const { observacoes } = request.body as { observacoes?: string };
+  const { observacoes, conferencia } = request.body as {
+    observacoes?: string;
+    conferencia?: {
+      dinheiroContado?: number | string;
+      pixContado?: number | string;
+      debitoContado?: number | string;
+      creditoContado?: number | string;
+    };
+  };
   
   try {
-    const result = await FechamentoCaixaService.fecharCaixa(request.user!.userId, observacoes);
+    const parsedConferencia = conferencia
+      ? {
+          dinheiroContado: Number(conferencia.dinheiroContado),
+          pixContado: Number(conferencia.pixContado),
+          debitoContado: Number(conferencia.debitoContado),
+          creditoContado: Number(conferencia.creditoContado),
+        }
+      : undefined;
+
+    const result = await FechamentoCaixaService.fecharCaixa(
+      request.user!.userId,
+      observacoes,
+      parsedConferencia
+    );
+    await auditRequest(request, {
+      action: 'CAIXA_FECHAR',
+      entityType: 'CAIXA',
+      entityId: result.fechamento?.id || null,
+      details: {
+        observacoes: observacoes || null,
+        conferencia: parsedConferencia || null,
+        totalVendido: result.resumo?.totalVendido || null,
+      },
+    });
     
     server.log.info({ userId: request.user!.userId, fechamentoId: result.fechamento.id }, 'Caixa fechado com sucesso');
     
@@ -952,6 +1819,21 @@ server.post('/caixa/fechar', { preHandler: [authenticateToken, requireCashier] }
       ...result,
     });
   } catch (error) {
+    if (error instanceof Error && error.message === 'CAIXA_NAO_ABERTO') {
+      return reply.status(409).send({ error: 'Nao existe caixa aberto para fechar.' });
+    }
+    if (error instanceof Error && error.message === 'CONFERENCIA_OBRIGATORIA') {
+      return reply.status(400).send({ error: 'Informe os valores de fechamento (dinheiro, PIX, debito e credito).' });
+    }
+    if (error instanceof Error && error.message === 'VALORES_FECHAMENTO_INVALIDOS') {
+      return reply.status(400).send({ error: 'Valores de fechamento invalidos. Use apenas numeros >= 0.' });
+    }
+    await auditRequest(request, {
+      action: 'CAIXA_FECHAR',
+      entityType: 'CAIXA',
+      status: 'FAILURE',
+      details: { error: (error as Error).message },
+    });
     server.log.error({ error }, 'Erro ao fechar caixa');
     return reply.status(500).send({ error: (error as Error).message });
   }
@@ -1010,8 +1892,19 @@ server.get('/orders/recent', { preHandler: [authenticateToken, requireCashier] }
     const result = request.user!.role === 'ADMIN' && query.all === 'true'
       ? await ReprintService.getAllRecentOrders(limit)
       : await ReprintService.getRecentOrders(request.user!.userId, limit);
-    
-    return reply.status(200).send(result);
+
+    const normalized = result.map((order: any) => {
+      const txs = Array.isArray(order.Transaction) ? order.Transaction : [];
+      const onlineByTx = txs.some((tx: any) => tx?.fiscalData?.source === 'external_api');
+      const onlineByUser = order?.User?.email === 'ecommerce@aquaticket.com';
+
+      return {
+        ...order,
+        saleSource: onlineByTx || onlineByUser ? 'ONLINE' : 'PHYSICAL',
+      };
+    });
+
+    return reply.status(200).send(normalized);
   } catch (error) {
     return reply.status(500).send({ error: (error as Error).message });
   }
@@ -1049,7 +1942,13 @@ server.post('/orders/:id/reprint', { preHandler: [authenticateToken, requireCash
     }
     
     const log = await ReprintService.logReprint(id, request.user!.userId, reason);
-    
+    await auditRequest(request, {
+      action: 'PDV_ORDER_REPRINT',
+      entityType: 'ORDER',
+      entityId: id,
+      details: { reason: reason || null },
+    });
+
     server.log.info({ orderId: id, userId: request.user!.userId, reason }, 'Reimpressão registrada');
     
     return reply.status(200).send({
@@ -1058,6 +1957,86 @@ server.post('/orders/:id/reprint', { preHandler: [authenticateToken, requireCash
       log,
     });
   } catch (error) {
+    await auditRequest(request, {
+      action: 'PDV_ORDER_REPRINT',
+      entityType: 'ORDER',
+      entityId: id,
+      status: 'FAILURE',
+      details: { reason: reason || null, error: (error as Error).message },
+    });
+    return reply.status(400).send({ error: (error as Error).message });
+  }
+});
+
+// POST /orders/:id/cancel-items - Cancelamento parcial de itens do pedido
+server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const { id } = request.params as { id: string };
+  const body = request.body as {
+    reason?: string;
+    adminPassword?: string;
+    items?: Array<{ orderItemId: string; quantity: number | string }>;
+  };
+
+  const reason = body?.reason?.trim() || '';
+  const adminPassword = body?.adminPassword?.trim() || '';
+  const items = Array.isArray(body?.items)
+    ? body.items.map((item) => ({
+        orderItemId: item.orderItemId,
+        quantity: Number(item.quantity),
+      }))
+    : [];
+
+  if (!reason) {
+    return reply.status(400).send({ error: 'Motivo do cancelamento parcial e obrigatorio' });
+  }
+  if (!adminPassword) {
+    return reply.status(400).send({ error: 'Senha gerencial obrigatoria para cancelamento parcial' });
+  }
+  if (!items.length) {
+    return reply.status(400).send({ error: 'Selecione ao menos um item para cancelamento parcial' });
+  }
+
+  try {
+    const admin = await AuthService.verifyActiveAdminPassword(adminPassword);
+    if (!admin) {
+      return reply.status(403).send({ error: 'Senha gerencial invalida' });
+    }
+
+    const result = await OrderCancellationService.cancelOrderItems({
+      orderId: id,
+      userId: request.user!.userId,
+      reason: `${reason} | aprovado_por_admin:${admin.id}`,
+      items,
+    });
+
+    await auditRequest(request, {
+      action: 'PDV_ORDER_CANCEL_PARTIAL',
+      entityType: 'ORDER',
+      entityId: id,
+      details: {
+        reason,
+        approvedByAdminId: admin.id,
+        refundAmount: result.refundAmount,
+        items: result.affectedItems,
+      },
+    });
+
+    return reply.status(200).send({
+      message: 'Cancelamento parcial aplicado com sucesso',
+      ...result,
+    });
+  } catch (error) {
+    await auditRequest(request, {
+      action: 'PDV_ORDER_CANCEL_PARTIAL',
+      entityType: 'ORDER',
+      entityId: id,
+      status: 'FAILURE',
+      details: {
+        reason: reason || null,
+        items,
+        error: (error as Error).message,
+      },
+    });
     return reply.status(400).send({ error: (error as Error).message });
   }
 });
@@ -1070,10 +2049,10 @@ server.get('/relatorios/vendas', { preHandler: [authenticateToken, requireAdmin]
   const query = request.query as { startDate: string; endDate: string; agruparPor?: 'dia' | 'semana' | 'mes'; format?: 'json' | 'csv' };
   
   try {
-    const startDate = new Date(query.startDate);
+    const startDate = parseDateOnlyLocal(query.startDate);
     startDate.setHours(0, 0, 0, 0);
     
-    const endDate = new Date(query.endDate);
+    const endDate = parseDateOnlyLocal(query.endDate);
     endDate.setHours(23, 59, 59, 999);
     
     const agruparPor = query.agruparPor || 'dia';
@@ -1103,10 +2082,10 @@ server.get('/relatorios/visitantes-hora', { preHandler: [authenticateToken, requ
   const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' };
   
   try {
-    const startDate = new Date(query.startDate);
+    const startDate = parseDateOnlyLocal(query.startDate);
     startDate.setHours(0, 0, 0, 0);
     
-    const endDate = new Date(query.endDate);
+    const endDate = parseDateOnlyLocal(query.endDate);
     endDate.setHours(23, 59, 59, 999);
     
     const data = await ReportsService.getRelatorioVisitantesPorHora(startDate, endDate);
@@ -1130,10 +2109,10 @@ server.get('/relatorios/tributario', { preHandler: [authenticateToken, requireAd
   const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' };
   
   try {
-    const startDate = new Date(query.startDate);
+    const startDate = parseDateOnlyLocal(query.startDate);
     startDate.setHours(0, 0, 0, 0);
     
-    const endDate = new Date(query.endDate);
+    const endDate = parseDateOnlyLocal(query.endDate);
     endDate.setHours(23, 59, 59, 999);
     
     const data = await ReportsService.getRelatorioTributario(startDate, endDate);
@@ -1157,10 +2136,10 @@ server.get('/relatorios/vendas-operador', { preHandler: [authenticateToken, requ
   const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' };
   
   try {
-    const startDate = new Date(query.startDate);
+    const startDate = parseDateOnlyLocal(query.startDate);
     startDate.setHours(0, 0, 0, 0);
     
-    const endDate = new Date(query.endDate);
+    const endDate = parseDateOnlyLocal(query.endDate);
     endDate.setHours(23, 59, 59, 999);
     
     const data = await ReportsService.getRelatorioVendasPorOperador(startDate, endDate);
@@ -1191,42 +2170,40 @@ server.post('/payment/initiate', { preHandler: [authenticateToken, requireCashie
     amount: number;
     method: string;
     description?: string;
+    idempotencyKey?: string;
   };
 
-  console.log('🔔 [PAYMENT] Recebido pedido de pagamento:', body);
+  const idempotencyKeyHeader = (request.headers['x-idempotency-key'] as string | undefined)?.trim();
+  const idempotencyKeyBody = body.idempotencyKey?.trim();
+  const idempotencyKey = idempotencyKeyHeader || idempotencyKeyBody;
 
   try {
     const paymentMethod = body.method.toUpperCase() as PaymentMethod;
 
-    console.log(`💳 [PAYMENT] Método: ${paymentMethod}, Valor: R$ ${body.amount}`);
-
     if (!Object.values(PaymentMethod).includes(paymentMethod)) {
-      console.error('❌ [PAYMENT] Método inválido:', body.method);
-      return reply.status(400).send({ error: 'Método de pagamento inválido' });
+      return reply.status(400).send({ error: 'Metodo de pagamento invalido' });
     }
 
-    // Dinheiro não precisa de integração
+    // Dinheiro nao precisa de integracao
     if (paymentMethod === PaymentMethod.CASH) {
-      console.log('💵 [PAYMENT] Dinheiro - aprovação imediata');
       return reply.status(200).send({
         transactionId: `cash_${Date.now()}`,
         status: PaymentStatus.APPROVED,
+        lifecycleState: 'CAPTURED',
         message: 'Pagamento em dinheiro confirmado',
       });
     }
 
-    console.log(`🚀 [PAYMENT] Iniciando pagamento via ${paymentMethod}...`);
     const response = await paymentService.initiatePayment({
       orderId: body.orderId,
       amount: body.amount,
       method: paymentMethod,
       description: body.description,
+      idempotencyKey,
     });
 
-    console.log('✅ [PAYMENT] Resposta:', response);
     return reply.status(200).send(response);
   } catch (error) {
-    console.error('❌ [PAYMENT] Erro:', error);
     server.log.error({ error }, 'Erro ao iniciar pagamento');
     return reply.status(500).send({ error: (error as Error).message });
   }
@@ -1245,23 +2222,5098 @@ server.get('/payment/status/:transactionId', { preHandler: [authenticateToken, r
   }
 });
 
+// GET /relatorios/vendas-categoria - Relatório de vendas por categoria
+server.get('/relatorios/vendas-categoria', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' };
+
+  try {
+    const startDate = parseDateOnlyLocal(query.startDate);
+    startDate.setHours(0, 0, 0, 0);
+
+    const endDate = parseDateOnlyLocal(query.endDate);
+    endDate.setHours(23, 59, 59, 999);
+
+    const data = await ReportsService.getRelatorioVendasPorCategoria(startDate, endDate);
+
+    if (query.format === 'csv') {
+      const lines = [
+        'categoria,quantidade_vendas,quantidade_ingressos,total_vendido,ticket_medio',
+        ...data.map((row) =>
+          [
+            `"${String(row.categoria).replace(/"/g, '""')}"`,
+            row.quantidadeVendas,
+            row.quantidadeIngressos,
+            row.totalVendido.toFixed(2),
+            row.ticketMedio.toFixed(2),
+          ].join(',')
+        ),
+      ];
+      reply.header('Content-Type', 'text/csv; charset=utf-8');
+      reply.header('Content-Disposition', `attachment; filename=vendas_categoria_${query.startDate}_${query.endDate}.csv`);
+      return reply.send(lines.join('\n'));
+    }
+
+    return reply.status(200).send(data);
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao gerar relatorio de vendas por categoria');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /payment/orchestration/:transactionId - Estado interno do orquestrador
+server.get('/payment/orchestration/:transactionId', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const { transactionId } = request.params as { transactionId: string };
+
+  try {
+    const record = await paymentService.getOrchestratedPayment(transactionId);
+    if (!record) {
+      return reply.status(404).send({ error: 'Transacao nao encontrada no orquestrador' });
+    }
+    return reply.status(200).send(record);
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao consultar orquestrador de pagamento');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /payment/reconciliation/summary - Resumo operacional de conciliacao
+server.get('/payment/reconciliation/summary', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as { startDate?: string; endDate?: string };
+
+  const start = query.startDate ? new Date(query.startDate) : new Date();
+  const end = query.endDate ? new Date(query.endDate) : new Date();
+
+  start.setHours(0, 0, 0, 0);
+  end.setHours(23, 59, 59, 999);
+
+  try {
+    const transactions = await prisma.transaction.findMany({
+      where: {
+        createdAt: {
+          gte: start,
+          lte: end,
+        },
+      },
+      select: {
+        id: true,
+        paymentMethod: true,
+        amount: true,
+        status: true,
+        fiscalData: true,
+        createdAt: true,
+        orderId: true,
+      },
+      orderBy: {
+        createdAt: 'desc',
+      },
+    });
+
+    const totals = {
+      count: transactions.length,
+      grossAmount: 0,
+      byMethod: {
+        PIX: 0,
+        CREDITO: 0,
+        DEBITO: 0,
+        DINHEIRO: 0,
+        OUTROS: 0,
+      },
+      withPaymentReference: 0,
+      withoutPaymentReference: 0,
+      capturedInOrchestrator: 0,
+      pendingInOrchestrator: 0,
+      failedInOrchestrator: 0,
+    };
+
+    for (const tx of transactions) {
+      totals.grossAmount += tx.amount;
+
+      const method = normalizePaymentMethod(tx.paymentMethod);
+      totals.byMethod[method] += tx.amount;
+
+      const paymentTransactionId =
+        tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>).paymentTransactionId
+          : undefined;
+
+      if (typeof paymentTransactionId === 'string' && paymentTransactionId.trim()) {
+        totals.withPaymentReference += 1;
+        const orchestrated = await paymentService.getOrchestratedPayment(paymentTransactionId);
+        if (orchestrated) {
+          if (orchestrated.lifecycleState === 'CAPTURED') {
+            totals.capturedInOrchestrator += 1;
+          } else if (orchestrated.lifecycleState === 'FAILED' || orchestrated.lifecycleState === 'REVERSED') {
+            totals.failedInOrchestrator += 1;
+          } else {
+            totals.pendingInOrchestrator += 1;
+          }
+        } else {
+          totals.pendingInOrchestrator += 1;
+        }
+      } else {
+        totals.withoutPaymentReference += 1;
+      }
+    }
+
+    return reply.status(200).send({
+      period: {
+        start: start.toISOString(),
+        end: end.toISOString(),
+      },
+      totals: {
+        ...totals,
+        grossAmount: Number(totals.grossAmount.toFixed(2)),
+      },
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao gerar resumo de conciliacao');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /payment/reconciliation/details - Detalhamento de conciliacao
+server.get('/payment/reconciliation/details', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as {
+    startDate?: string;
+    endDate?: string;
+    method?: string;
+    status?: string;
+    limit?: string;
+  };
+
+  const start = query.startDate ? new Date(query.startDate) : new Date();
+  const end = query.endDate ? new Date(query.endDate) : new Date();
+  const limit = Math.min(Math.max(Number(query.limit || 200), 1), 1000);
+
+  start.setHours(0, 0, 0, 0);
+  end.setHours(23, 59, 59, 999);
+
+  try {
+    const where: {
+      createdAt: { gte: Date; lte: Date };
+      paymentMethod?: { in: string[] };
+      status?: string;
+    } = {
+      createdAt: { gte: start, lte: end },
+    };
+
+    if (query.method?.trim()) {
+      where.paymentMethod = { in: paymentMethodQueryVariants(query.method) };
+    }
+    if (query.status?.trim()) {
+      where.status = query.status.trim().toUpperCase();
+    }
+
+    const transactions = await prisma.transaction.findMany({
+      where,
+      select: {
+        id: true,
+        orderId: true,
+        paymentMethod: true,
+        amount: true,
+        status: true,
+        fiscalData: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+    });
+
+    const rows = await Promise.all(
+      transactions.map(async (tx) => {
+        const fiscalMap =
+          tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+            ? (tx.fiscalData as Record<string, unknown>)
+            : {};
+        const paymentTransactionId =
+          typeof fiscalMap.paymentTransactionId === 'string'
+            ? fiscalMap.paymentTransactionId
+            : null;
+        const orchestrated = paymentTransactionId
+          ? await paymentService.getOrchestratedPayment(paymentTransactionId)
+          : null;
+
+        return {
+          dbTransactionId: tx.id,
+          orderId: tx.orderId,
+          method: normalizePaymentMethod(tx.paymentMethod),
+          amount: tx.amount,
+          dbStatus: tx.status,
+          createdAt: tx.createdAt.toISOString(),
+          paymentTransactionId,
+          orchestrator: orchestrated
+            ? {
+                lifecycleState: orchestrated.lifecycleState,
+                providerStatus: orchestrated.providerStatus,
+                authorizationCode: orchestrated.authorizationCode,
+                providerTransactionId: orchestrated.providerTransactionId,
+                capturedAt: orchestrated.capturedAt?.toISOString() || null,
+                updatedAt: orchestrated.updatedAt.toISOString(),
+              }
+            : null,
+          reconciliationStatus: !paymentTransactionId
+            ? 'MISSING_REFERENCE'
+            : !orchestrated
+            ? 'NOT_FOUND_IN_ORCHESTRATOR'
+            : orchestrated.lifecycleState === 'CAPTURED'
+            ? 'MATCHED_CAPTURED'
+            : orchestrated.lifecycleState === 'FAILED' || orchestrated.lifecycleState === 'REVERSED'
+            ? 'DIVERGENT_FAILED'
+            : 'PENDING',
+        };
+      })
+    );
+
+    return reply.status(200).send({
+      period: {
+        start: start.toISOString(),
+        end: end.toISOString(),
+      },
+      total: rows.length,
+      rows,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao gerar detalhamento de conciliacao');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+const getReconciliationSettlement = async (params: {
+  startDate?: string;
+  endDate?: string;
+  method?: string;
+  status?: string;
+  limit?: string;
+}) => {
+  const start = params.startDate ? new Date(params.startDate) : new Date();
+  const end = params.endDate ? new Date(params.endDate) : new Date();
+  const limit = Math.min(Math.max(Number(params.limit || 500), 1), 2000);
+
+  start.setHours(0, 0, 0, 0);
+  end.setHours(23, 59, 59, 999);
+
+  const where: {
+    createdAt: { gte: Date; lte: Date };
+    paymentMethod?: { in: string[] };
+    status?: string;
+  } = {
+    createdAt: { gte: start, lte: end },
+  };
+
+  if (params.method?.trim()) {
+    where.paymentMethod = { in: paymentMethodQueryVariants(params.method) };
+  }
+  if (params.status?.trim()) {
+    where.status = params.status.trim().toUpperCase();
+  }
+
+  const transactions = await prisma.transaction.findMany({
+    where,
+    select: {
+      id: true,
+      orderId: true,
+      paymentMethod: true,
+      amount: true,
+      status: true,
+      fiscalData: true,
+      createdAt: true,
+    },
+    orderBy: { createdAt: 'desc' },
+    take: limit,
+  });
+
+  const rows = await Promise.all(
+    transactions.map(async (tx) => {
+      const fiscalMap =
+        tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>)
+          : {};
+      const paymentTransactionId =
+        typeof fiscalMap.paymentTransactionId === 'string'
+          ? fiscalMap.paymentTransactionId
+          : null;
+      const orchestrated = paymentTransactionId
+        ? await paymentService.getOrchestratedPayment(paymentTransactionId)
+        : null;
+
+      const authorizationCode = orchestrated?.authorizationCode || null;
+      const providerTransactionId = orchestrated?.providerTransactionId || null;
+      const nsu = authorizationCode || providerTransactionId || null;
+
+      const explicitBatch =
+        orchestrated?.metadata &&
+        typeof orchestrated.metadata === 'object' &&
+        !Array.isArray(orchestrated.metadata) &&
+        typeof (orchestrated.metadata as Record<string, unknown>).batchId === 'string'
+          ? ((orchestrated.metadata as Record<string, unknown>).batchId as string)
+          : null;
+
+      const dateRef = orchestrated?.capturedAt || tx.createdAt;
+      const canonicalMethod = normalizePaymentMethod(tx.paymentMethod);
+      const autoBatch = `BATCH_${dateRef.toISOString().slice(0, 10)}_${canonicalMethod}`;
+      const batchId = explicitBatch || autoBatch;
+
+      const reconciliationStatus = !paymentTransactionId
+        ? 'MISSING_REFERENCE'
+        : !orchestrated
+        ? 'NOT_FOUND_IN_ORCHESTRATOR'
+        : orchestrated.lifecycleState === 'CAPTURED'
+        ? 'MATCHED_CAPTURED'
+        : orchestrated.lifecycleState === 'FAILED' || orchestrated.lifecycleState === 'REVERSED'
+        ? 'DIVERGENT_FAILED'
+        : 'PENDING';
+
+      return {
+        dbTransactionId: tx.id,
+        orderId: tx.orderId,
+        method: canonicalMethod,
+        amount: Number(tx.amount.toFixed(2)),
+        dbStatus: tx.status,
+        createdAt: tx.createdAt.toISOString(),
+        paymentTransactionId,
+        batchId,
+        nsu,
+        authorizationCode,
+        providerTransactionId,
+        lifecycleState: orchestrated?.lifecycleState || null,
+        providerStatus: orchestrated?.providerStatus || null,
+        capturedAt: orchestrated?.capturedAt?.toISOString() || null,
+        reconciliationStatus,
+      };
+    })
+  );
+
+  const totals = {
+    count: rows.length,
+    grossAmount: Number(rows.reduce((sum, row) => sum + row.amount, 0).toFixed(2)),
+    matchedCount: rows.filter((r) => r.reconciliationStatus === 'MATCHED_CAPTURED').length,
+    divergentCount: rows.filter((r) => r.reconciliationStatus === 'DIVERGENT_FAILED').length,
+    pendingCount: rows.filter((r) => r.reconciliationStatus === 'PENDING').length,
+    missingReferenceCount: rows.filter((r) => r.reconciliationStatus === 'MISSING_REFERENCE').length,
+  };
+
+  const byBatchMap = new Map<
+    string,
+    {
+      batchId: string;
+      count: number;
+      grossAmount: number;
+      matchedCount: number;
+      divergentCount: number;
+    }
+  >();
+
+  for (const row of rows) {
+    const current = byBatchMap.get(row.batchId) || {
+      batchId: row.batchId,
+      count: 0,
+      grossAmount: 0,
+      matchedCount: 0,
+      divergentCount: 0,
+    };
+    current.count += 1;
+    current.grossAmount += row.amount;
+    if (row.reconciliationStatus === 'MATCHED_CAPTURED') current.matchedCount += 1;
+    if (row.reconciliationStatus === 'DIVERGENT_FAILED') current.divergentCount += 1;
+    byBatchMap.set(row.batchId, current);
+  }
+
+  const byBatch = Array.from(byBatchMap.values())
+    .map((batch) => ({
+      ...batch,
+      grossAmount: Number(batch.grossAmount.toFixed(2)),
+    }))
+    .sort((a, b) => b.grossAmount - a.grossAmount);
+
+  return {
+    period: {
+      start: start.toISOString(),
+      end: end.toISOString(),
+    },
+    totals,
+    byBatch,
+    rows,
+  };
+};
+
+const parsePercentValue = (value: string | undefined, fallback: number): number => {
+  if (!value?.trim()) return fallback;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
+  return parsed;
+};
+
+const getFinanceiroDre = async (params: {
+  startDate?: string;
+  endDate?: string;
+  pixFeeRate?: string;
+  debitFeeRate?: string;
+  creditFeeRate?: string;
+  cashFeeRate?: string;
+  fixedCost?: string;
+}) => {
+  const start = params.startDate ? parseDateOnlyLocal(params.startDate) : new Date();
+  const end = params.endDate ? parseDateOnlyLocal(params.endDate) : new Date();
+  start.setHours(0, 0, 0, 0);
+  end.setHours(23, 59, 59, 999);
+
+  const pixFeeRate = parsePercentValue(params.pixFeeRate, 0.99);
+  const debitFeeRate = parsePercentValue(params.debitFeeRate, 1.99);
+  const creditFeeRate = parsePercentValue(params.creditFeeRate, 3.49);
+  const cashFeeRate = parsePercentValue(params.cashFeeRate, 0);
+  const fixedCost = parsePercentValue(params.fixedCost, 0);
+
+  const orders = await prisma.order.findMany({
+    where: {
+      createdAt: {
+        gte: start,
+        lte: end,
+      },
+    },
+    select: {
+      id: true,
+      status: true,
+      total: true,
+      createdAt: true,
+      canceledAt: true,
+      User: {
+        select: {
+          email: true,
+        },
+      },
+      OrderItem: {
+        select: {
+          quantity: true,
+          price: true,
+          Ticket: {
+            select: {
+              id: true,
+              name: true,
+              category: true,
+              price: true,
+              taxRate: true,
+              serviceFee: true,
+            },
+          },
+        },
+      },
+      Transaction: {
+        select: {
+          paymentMethod: true,
+          amount: true,
+          status: true,
+        },
+      },
+    },
+    orderBy: {
+      createdAt: 'asc',
+    },
+  });
+
+  const paidOrders = orders.filter((order) => order.status === 'PAID');
+  const canceledOrders = orders.filter((order) => order.status === 'CANCELED');
+
+  const grossRevenue = paidOrders.reduce((sum, order) => sum + order.total, 0);
+  const cancellationsValue = canceledOrders.reduce((sum, order) => sum + order.total, 0);
+  const netRevenue = grossRevenue - cancellationsValue;
+
+  const paymentByMethod: Record<'PIX' | 'CREDITO' | 'DEBITO' | 'DINHEIRO' | 'OUTROS', number> = {
+    PIX: 0,
+    CREDITO: 0,
+    DEBITO: 0,
+    DINHEIRO: 0,
+    OUTROS: 0,
+  };
+
+  let serviceFeesAmount = 0;
+  let estimatedTaxes = 0;
+  let ticketsSold = 0;
+  let courtesyOrders = 0;
+  let courtesyReferenceValue = 0;
+  const ticketMix = new Map<string, { ticketName: string; category: string; quantity: number; gross: number }>();
+  const byDayMap = new Map<string, { day: string; paidOrders: number; canceledOrders: number; gross: number; canceled: number }>();
+
+  for (const order of orders) {
+    const day = order.createdAt.toISOString().slice(0, 10);
+    const dayEntry = byDayMap.get(day) || {
+      day,
+      paidOrders: 0,
+      canceledOrders: 0,
+      gross: 0,
+      canceled: 0,
+    };
+    if (order.status === 'PAID') {
+      dayEntry.paidOrders += 1;
+      dayEntry.gross += order.total;
+    }
+    if (order.status === 'CANCELED') {
+      dayEntry.canceledOrders += 1;
+      dayEntry.canceled += order.total;
+    }
+    byDayMap.set(day, dayEntry);
+
+    const isCourtesyOrder =
+      order.total <= 0 &&
+      (order.User?.email === 'sistema@cortesia.local' ||
+        order.OrderItem.every((item) => item.price <= 0));
+
+    if (isCourtesyOrder) {
+      courtesyOrders += 1;
+      courtesyReferenceValue += order.OrderItem.reduce((sum, item) => {
+        const baseTicketPrice = item.Ticket?.price ?? item.price;
+        return sum + baseTicketPrice * item.quantity;
+      }, 0);
+    }
+
+    if (order.status === 'PAID') {
+      const approvedTransactions = order.Transaction.filter(
+        (tx) => tx.status.toUpperCase() === 'APPROVED'
+      );
+
+      for (const tx of approvedTransactions) {
+        const method = tx.paymentMethod.toUpperCase();
+        if (method === 'PIX') paymentByMethod.PIX += tx.amount;
+        else if (method === 'CREDITO' || method === 'CREDIT') paymentByMethod.CREDITO += tx.amount;
+        else if (method === 'DEBITO' || method === 'DEBIT') paymentByMethod.DEBITO += tx.amount;
+        else if (method === 'DINHEIRO' || method === 'CASH') paymentByMethod.DINHEIRO += tx.amount;
+        else paymentByMethod.OUTROS += tx.amount;
+      }
+
+      for (const item of order.OrderItem) {
+        ticketsSold += item.quantity;
+        const itemBase = item.price * item.quantity;
+        const taxRate = item.Ticket?.taxRate ?? 0;
+        const serviceFee = item.Ticket?.serviceFee ?? 0;
+        estimatedTaxes += itemBase * (taxRate / 100);
+        serviceFeesAmount += serviceFee * item.quantity;
+
+        const ticketId = item.Ticket?.id || `ticket_unknown_${item.Ticket?.name || 'N/A'}`;
+        const current = ticketMix.get(ticketId) || {
+          ticketName: item.Ticket?.name || 'Ingresso',
+          category: item.Ticket?.category || 'Sem categoria',
+          quantity: 0,
+          gross: 0,
+        };
+        current.quantity += item.quantity;
+        current.gross += itemBase;
+        ticketMix.set(ticketId, current);
+      }
+    }
+  }
+
+  const paymentFeesByMethod = {
+    PIX: paymentByMethod.PIX * (pixFeeRate / 100),
+    CREDITO: paymentByMethod.CREDITO * (creditFeeRate / 100),
+    DEBITO: paymentByMethod.DEBITO * (debitFeeRate / 100),
+    DINHEIRO: paymentByMethod.DINHEIRO * (cashFeeRate / 100),
+    OUTROS: 0,
+  };
+  const totalPaymentFees = Object.values(paymentFeesByMethod).reduce((sum, value) => sum + value, 0);
+
+  const contributionMargin = netRevenue - estimatedTaxes - serviceFeesAmount - totalPaymentFees;
+  const netOperationalResult = contributionMargin - fixedCost;
+  const marginPct = netRevenue > 0 ? (netOperationalResult / netRevenue) * 100 : 0;
+  const avgTicket = ticketsSold > 0 ? netRevenue / ticketsSold : 0;
+
+  const byDay = Array.from(byDayMap.values())
+    .map((row) => ({
+      ...row,
+      net: Number((row.gross - row.canceled).toFixed(2)),
+      gross: Number(row.gross.toFixed(2)),
+      canceled: Number(row.canceled.toFixed(2)),
+    }))
+    .sort((a, b) => a.day.localeCompare(b.day));
+
+  const topTickets = Array.from(ticketMix.values())
+    .map((row) => ({
+      ...row,
+      gross: Number(row.gross.toFixed(2)),
+    }))
+    .sort((a, b) => b.gross - a.gross)
+    .slice(0, 10);
+
+  return {
+    period: {
+      start: start.toISOString(),
+      end: end.toISOString(),
+    },
+    assumptions: {
+      rates: {
+        pixFeeRate,
+        debitFeeRate,
+        creditFeeRate,
+        cashFeeRate,
+      },
+      fixedCost: Number(fixedCost.toFixed(2)),
+    },
+    summary: {
+      paidOrders: paidOrders.length,
+      canceledOrders: canceledOrders.length,
+      courtesyOrders,
+      ticketsSold,
+      avgTicket: Number(avgTicket.toFixed(2)),
+      grossRevenue: Number(grossRevenue.toFixed(2)),
+      cancellationsValue: Number(cancellationsValue.toFixed(2)),
+      netRevenue: Number(netRevenue.toFixed(2)),
+      courtesyReferenceValue: Number(courtesyReferenceValue.toFixed(2)),
+      estimatedTaxes: Number(estimatedTaxes.toFixed(2)),
+      serviceFees: Number(serviceFeesAmount.toFixed(2)),
+      paymentFees: Number(totalPaymentFees.toFixed(2)),
+      contributionMargin: Number(contributionMargin.toFixed(2)),
+      netOperationalResult: Number(netOperationalResult.toFixed(2)),
+      netMarginPct: Number(marginPct.toFixed(2)),
+    },
+    paymentMix: {
+      grossByMethod: {
+        PIX: Number(paymentByMethod.PIX.toFixed(2)),
+        CREDITO: Number(paymentByMethod.CREDITO.toFixed(2)),
+        DEBITO: Number(paymentByMethod.DEBITO.toFixed(2)),
+        DINHEIRO: Number(paymentByMethod.DINHEIRO.toFixed(2)),
+        OUTROS: Number(paymentByMethod.OUTROS.toFixed(2)),
+      },
+      feesByMethod: {
+        PIX: Number(paymentFeesByMethod.PIX.toFixed(2)),
+        CREDITO: Number(paymentFeesByMethod.CREDITO.toFixed(2)),
+        DEBITO: Number(paymentFeesByMethod.DEBITO.toFixed(2)),
+        DINHEIRO: Number(paymentFeesByMethod.DINHEIRO.toFixed(2)),
+        OUTROS: 0,
+      },
+    },
+    byDay,
+    topTickets,
+    generatedAt: new Date().toISOString(),
+  };
+};
+
+const SCHEMA_CHECK_TTL_MS = 5 * 60 * 1000;
+const schemaCheckCache = new Map<string, number>();
+
+const assertTablesExist = async (cacheKey: string, tableNames: string[]) => {
+  const lastCheckedAt = schemaCheckCache.get(cacheKey) || 0;
+  const now = Date.now();
+  if (now - lastCheckedAt < SCHEMA_CHECK_TTL_MS) return;
+
+  const tableListSql = tableNames.map((name) => `'${name}'`).join(', ');
+  const rows = await prisma.$queryRawUnsafe<Array<{ table_name: string }>>(
+    `
+      SELECT table_name
+      FROM information_schema.tables
+      WHERE table_schema = 'public'
+      AND table_name IN (${tableListSql})
+    `
+  );
+
+  const existing = new Set(rows.map((row) => row.table_name));
+  const missing = tableNames.filter((name) => !existing.has(name));
+  if (missing.length > 0) {
+    throw new Error(
+      `[Financeiro] Estrutura de banco ausente (${missing.join(', ')}). Execute "npx prisma migrate deploy".`
+    );
+  }
+
+  schemaCheckCache.set(cacheKey, now);
+};
+
+const ensureFinanceiroDreSnapshotsTable = async () => {
+  await assertTablesExist('financeiro_dre', ['financeiro_dre_snapshots']);
+};
+
+const persistFinanceiroDreSnapshot = async (
+  snapshotDate: string,
+  params: {
+    pixFeeRate?: string;
+    debitFeeRate?: string;
+    creditFeeRate?: string;
+    cashFeeRate?: string;
+    fixedCost?: string;
+  }
+) => {
+  const dre = await getFinanceiroDre({
+    startDate: snapshotDate,
+    endDate: snapshotDate,
+    ...params,
+  });
+
+  const snapshotId = `dre_${snapshotDate}_${crypto.randomUUID().slice(0, 8)}`;
+  await prisma.$executeRawUnsafe(
+    `
+      INSERT INTO financeiro_dre_snapshots (
+        id, snapshot_date, period_start, period_end,
+        gross_revenue, net_revenue, net_operational_result, net_margin_pct,
+        tickets_sold, paid_orders, canceled_orders, courtesy_orders, payload,
+        created_at, updated_at
+      ) VALUES (
+        $1, $2::date, $3::timestamptz, $4::timestamptz,
+        $5::numeric, $6::numeric, $7::numeric, $8::numeric,
+        $9::integer, $10::integer, $11::integer, $12::integer, $13::jsonb,
+        NOW(), NOW()
+      )
+      ON CONFLICT (snapshot_date) DO UPDATE SET
+        period_start = EXCLUDED.period_start,
+        period_end = EXCLUDED.period_end,
+        gross_revenue = EXCLUDED.gross_revenue,
+        net_revenue = EXCLUDED.net_revenue,
+        net_operational_result = EXCLUDED.net_operational_result,
+        net_margin_pct = EXCLUDED.net_margin_pct,
+        tickets_sold = EXCLUDED.tickets_sold,
+        paid_orders = EXCLUDED.paid_orders,
+        canceled_orders = EXCLUDED.canceled_orders,
+        courtesy_orders = EXCLUDED.courtesy_orders,
+        payload = EXCLUDED.payload,
+        updated_at = NOW()
+    `,
+    snapshotId,
+    snapshotDate,
+    dre.period.start,
+    dre.period.end,
+    dre.summary.grossRevenue,
+    dre.summary.netRevenue,
+    dre.summary.netOperationalResult,
+    dre.summary.netMarginPct,
+    dre.summary.ticketsSold,
+    dre.summary.paidOrders,
+    dre.summary.canceledOrders,
+    dre.summary.courtesyOrders,
+    JSON.stringify(dre)
+  );
+
+  return dre;
+};
+
+const listFinanceiroDreSnapshots = async (params: {
+  startDate?: string;
+  endDate?: string;
+  limit?: string;
+}) => {
+  const limit = Math.min(Math.max(Number(params.limit || 30), 1), 400);
+  const today = new Date();
+  const defaultStart = new Date(today);
+  defaultStart.setDate(today.getDate() - 29);
+
+  const start = params.startDate ? parseDateOnlyLocal(params.startDate) : defaultStart;
+  const end = params.endDate ? parseDateOnlyLocal(params.endDate) : today;
+  start.setHours(0, 0, 0, 0);
+  end.setHours(23, 59, 59, 999);
+
+  const rows = await prisma.$queryRawUnsafe<
+    Array<{
+      id: string;
+      snapshot_date: Date;
+      period_start: Date;
+      period_end: Date;
+      gross_revenue: number;
+      net_revenue: number;
+      net_operational_result: number;
+      net_margin_pct: number;
+      tickets_sold: number;
+      paid_orders: number;
+      canceled_orders: number;
+      courtesy_orders: number;
+      payload: Record<string, unknown>;
+      created_at: Date;
+      updated_at: Date;
+    }>
+  >(
+    `
+      SELECT *
+      FROM financeiro_dre_snapshots
+      WHERE snapshot_date BETWEEN $1::date AND $2::date
+      ORDER BY snapshot_date DESC
+      LIMIT $3
+    `,
+    start.toISOString().slice(0, 10),
+    end.toISOString().slice(0, 10),
+    limit
+  );
+
+  return rows.map((row) => ({
+    id: row.id,
+    snapshotDate: row.snapshot_date.toISOString().slice(0, 10),
+    period: {
+      start: row.period_start.toISOString(),
+      end: row.period_end.toISOString(),
+    },
+    summary: {
+      grossRevenue: Number(row.gross_revenue),
+      netRevenue: Number(row.net_revenue),
+      netOperationalResult: Number(row.net_operational_result),
+      netMarginPct: Number(row.net_margin_pct),
+      ticketsSold: Number(row.tickets_sold),
+      paidOrders: Number(row.paid_orders),
+      canceledOrders: Number(row.canceled_orders),
+      courtesyOrders: Number(row.courtesy_orders),
+    },
+    createdAt: row.created_at.toISOString(),
+    updatedAt: row.updated_at.toISOString(),
+    payload: row.payload,
+  }));
+};
+
+let dreSnapshotSchedulerTimer: NodeJS.Timeout | null = null;
+let dreSnapshotSchedulerNextRunAt: Date | null = null;
+
+const parseScheduleTime = (raw: string): { hour: number; minute: number } => {
+  const normalized = (raw || '').trim();
+  const match = normalized.match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return { hour: 23, minute: 55 };
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return { hour: 23, minute: 55 };
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return { hour: 23, minute: 55 };
+  return { hour, minute };
+};
+
+type FinanceiroContaKind = 'RECEBER' | 'PAGAR';
+type FinanceiroContaStatus = 'ABERTO' | 'PAGO' | 'CANCELADO' | 'VENCIDO';
+
+interface FinanceiroContaRow {
+  id: string;
+  kind: FinanceiroContaKind;
+  description: string;
+  counterparty: string | null;
+  category: string | null;
+  status: FinanceiroContaStatus;
+  amount: string | number;
+  due_date: Date;
+  paid_at: Date | null;
+  paid_amount: string | number | null;
+  account_id: string | null;
+  cost_center_id: string | null;
+  source_type: string | null;
+  source_id: string | null;
+  notes: string | null;
+  created_by: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+const parseMoneyValue = (value: unknown, fallback = 0): number => {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string') {
+    const normalized = value.replace(',', '.').trim();
+    if (!normalized) return fallback;
+    const parsed = Number(normalized);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+};
+
+const toNumber = (value: string | number | null | undefined): number => {
+  if (typeof value === 'number') return value;
+  if (!value) return 0;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+const normalizeContaStatus = (raw: unknown): FinanceiroContaStatus => {
+  const value = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  if (value === 'ABERTO' || value === 'PAGO' || value === 'CANCELADO' || value === 'VENCIDO') {
+    return value;
+  }
+  return 'ABERTO';
+};
+
+const normalizeContaKind = (raw: unknown): FinanceiroContaKind | null => {
+  const value = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  if (value === 'RECEBER' || value === 'PAGAR') return value;
+  return null;
+};
+
+const buildFinanceiroKindScopedQuery = (
+  rawQuery: Record<string, unknown> | undefined,
+  kind: FinanceiroContaKind
+) => {
+  const params = new URLSearchParams();
+  if (rawQuery) {
+    for (const [key, value] of Object.entries(rawQuery)) {
+      if (value === undefined || value === null) continue;
+      if (Array.isArray(value)) {
+        value.forEach((item) => params.append(key, String(item)));
+      } else {
+        params.set(key, String(value));
+      }
+    }
+  }
+  params.set('kind', kind);
+  return params.toString();
+};
+
+const ensureFinanceiroContasTable = async () => {
+  await assertTablesExist('financeiro_contas', ['financeiro_contas']);
+};
+
+const ensureFinanceiroEstruturaTables = async () => {
+  await assertTablesExist('financeiro_estrutura', [
+    'financeiro_contas',
+    'financeiro_plano_contas',
+    'financeiro_centros_custo',
+    'financeiro_lancamentos',
+    'financeiro_orcamentos_mensais',
+    'financeiro_fechamentos_mensais',
+    'financeiro_cobranca_historico',
+    'financeiro_extrato_bancario',
+  ]);
+
+  // Compatibilidade entre versões de schema financeiro.
+  await prisma.$executeRawUnsafe(
+    `
+    ALTER TABLE financeiro_plano_contas
+    ADD COLUMN IF NOT EXISTS parent_id TEXT NULL;
+    `
+  );
+
+  await prisma.$executeRawUnsafe(
+    `
+    ALTER TABLE financeiro_centros_custo
+    ADD COLUMN IF NOT EXISTS description TEXT NULL;
+    `
+  );
+
+  await prisma.$executeRawUnsafe(
+    `
+    ALTER TABLE financeiro_lancamentos
+    ADD COLUMN IF NOT EXISTS counterparty TEXT NULL;
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    ALTER TABLE financeiro_lancamentos
+    ADD COLUMN IF NOT EXISTS category TEXT NULL;
+    `
+  );
+
+  await prisma.$executeRawUnsafe(
+    `
+    ALTER TABLE financeiro_orcamentos_mensais
+    ADD COLUMN IF NOT EXISTS planned_amount NUMERIC(14,2) NULL;
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    UPDATE financeiro_orcamentos_mensais
+    SET planned_amount = amount
+    WHERE planned_amount IS NULL;
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    ALTER TABLE financeiro_orcamentos_mensais
+    ALTER COLUMN planned_amount SET NOT NULL;
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_financeiro_orcamentos_scope
+    ON financeiro_orcamentos_mensais (
+      year,
+      month,
+      kind,
+      account_id,
+      cost_center_id
+    );
+    `
+  );
+
+  await prisma.$executeRawUnsafe(
+    `
+    UPDATE financeiro_contas
+    SET updated_at = NOW()
+    WHERE updated_at IS NULL;
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    ALTER TABLE financeiro_contas
+    ALTER COLUMN updated_at SET DEFAULT NOW();
+    `
+  );
+
+  // Estrutura de conciliação bancária persistida (compatível com versões antigas).
+  await prisma.$executeRawUnsafe(
+    `
+    ALTER TABLE financeiro_extrato_bancario
+    ADD COLUMN IF NOT EXISTS document_ref TEXT NULL;
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    UPDATE financeiro_extrato_bancario
+    SET document_ref = reference
+    WHERE document_ref IS NULL
+      AND reference IS NOT NULL;
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    ALTER TABLE financeiro_extrato_bancario
+    ADD COLUMN IF NOT EXISTS matched_conta_id TEXT NULL;
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    ALTER TABLE financeiro_extrato_bancario
+    ADD COLUMN IF NOT EXISTS matched_at TIMESTAMPTZ NULL;
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    ALTER TABLE financeiro_extrato_bancario
+    ADD COLUMN IF NOT EXISTS match_score NUMERIC(6,2) NULL;
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    ALTER TABLE financeiro_extrato_bancario
+    ADD COLUMN IF NOT EXISTS match_rule VARCHAR(32) NULL;
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    ALTER TABLE financeiro_extrato_bancario
+    ADD COLUMN IF NOT EXISTS manual_match BOOLEAN NOT NULL DEFAULT FALSE;
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    ALTER TABLE financeiro_extrato_bancario
+    ADD COLUMN IF NOT EXISTS match_note TEXT NULL;
+    `
+  );
+
+  await prisma.$executeRawUnsafe(
+    `
+    CREATE INDEX IF NOT EXISTS idx_financeiro_extrato_match_status
+    ON financeiro_extrato_bancario (tx_date DESC, direction, matched_conta_id);
+    `
+  );
+};
+
+const ensureFinanceiroCategoriasTable = async () => {
+  await prisma.$executeRawUnsafe(
+    `
+    CREATE TABLE IF NOT EXISTS financeiro_categorias (
+      id TEXT PRIMARY KEY,
+      code TEXT NULL,
+      name TEXT NOT NULL,
+      description TEXT NULL,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    ALTER TABLE financeiro_categorias
+    ADD COLUMN IF NOT EXISTS code TEXT NULL;
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    WITH pending AS (
+      SELECT id, ROW_NUMBER() OVER (ORDER BY created_at, id) AS rn
+      FROM financeiro_categorias
+      WHERE code IS NULL OR TRIM(code) = ''
+    )
+    UPDATE financeiro_categorias fc
+    SET code = 'CAT-' || LPAD(p.rn::text, 4, '0'),
+        updated_at = NOW()
+    FROM pending p
+    WHERE fc.id = p.id;
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    ALTER TABLE financeiro_categorias
+    ALTER COLUMN code SET NOT NULL;
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_financeiro_categorias_code
+    ON financeiro_categorias (code);
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_financeiro_categorias_name_ci
+    ON financeiro_categorias (LOWER(name));
+    `
+  );
+  await prisma.$executeRawUnsafe(
+    `
+    CREATE INDEX IF NOT EXISTS idx_financeiro_categorias_active_name
+    ON financeiro_categorias (is_active, name);
+    `
+  );
+};
+
+const getYearMonthFromDate = (date: Date) => ({
+  year: date.getFullYear(),
+  month: date.getMonth() + 1,
+});
+
+const isFinanceMonthClosed = async (year: number, month: number) => {
+  const rows = await prisma.$queryRawUnsafe<Array<{ status: string }>>(
+    `
+    SELECT status
+    FROM financeiro_fechamentos_mensais
+    WHERE year = $1 AND month = $2
+    LIMIT 1
+    `,
+    year,
+    month
+  );
+  return rows[0]?.status === 'FECHADO';
+};
+
+const assertFinanceMonthOpen = async (referenceDate: Date, actionLabel: string) => {
+  const { year, month } = getYearMonthFromDate(referenceDate);
+  const closed = await isFinanceMonthClosed(year, month);
+  if (closed) {
+    throw new Error(`${actionLabel} bloqueado: período ${String(month).padStart(2, '0')}/${year} está fechado`);
+  }
+};
+
+const splitCsvLine = (line: string, delimiter: string) => {
+  const result: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+      continue;
+    }
+    if (ch === delimiter && !inQuotes) {
+      result.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  result.push(current.trim());
+  return result;
+};
+
+const extractOfxTag = (block: string, tag: string): string | null => {
+  const regex = new RegExp(`<${tag}>([^<\\r\\n]+)`, 'i');
+  const match = block.match(regex);
+  return match?.[1]?.trim() || null;
+};
+
+const parseOfxPostedDate = (raw: string | null): Date | null => {
+  if (!raw) return null;
+  const digits = raw.replace(/[^\d]/g, '');
+  if (digits.length < 8) return null;
+  const yyyy = Number(digits.slice(0, 4));
+  const mm = Number(digits.slice(4, 6));
+  const dd = Number(digits.slice(6, 8));
+  if (!yyyy || !mm || !dd) return null;
+  return new Date(yyyy, mm - 1, dd);
+};
+
+type ParsedOfxTransaction = {
+  txDate: Date;
+  description: string;
+  amount: number;
+  direction: 'IN' | 'OUT';
+  documentRef: string | null;
+};
+
+const parseOfxTransactions = (ofxText: string): ParsedOfxTransaction[] => {
+  const blocks = ofxText.match(/<STMTTRN>[\s\S]*?(?=<STMTTRN>|<\/BANKTRANLIST>|$)/gi) || [];
+  const rows: ParsedOfxTransaction[] = [];
+
+  for (const blockRaw of blocks) {
+    const block = blockRaw || '';
+    const dtPosted = extractOfxTag(block, 'DTPOSTED');
+    const trnAmt = extractOfxTag(block, 'TRNAMT');
+    const memo = extractOfxTag(block, 'MEMO');
+    const name = extractOfxTag(block, 'NAME');
+    const fitId = extractOfxTag(block, 'FITID');
+    const checkNum = extractOfxTag(block, 'CHECKNUM');
+    const trnType = (extractOfxTag(block, 'TRNTYPE') || '').toUpperCase();
+
+    const txDate = parseOfxPostedDate(dtPosted);
+    const amountRaw = parseMoneyValue(trnAmt ?? '', NaN);
+    if (!txDate || !Number.isFinite(amountRaw) || amountRaw === 0) continue;
+
+    const description = [memo, name, trnType].filter(Boolean).join(' - ').trim() || 'Lançamento OFX';
+    const direction: 'IN' | 'OUT' = amountRaw < 0 ? 'OUT' : 'IN';
+    const amount = Math.abs(Number(amountRaw.toFixed(2)));
+    const documentRef = (fitId || checkNum || null);
+
+    rows.push({ txDate, description, amount, direction, documentRef });
+  }
+
+  return rows;
+};
+
+type ParsedBankTransaction = {
+  txDate: Date;
+  description: string;
+  amount: number;
+  direction: 'IN' | 'OUT';
+  documentRef: string | null;
+};
+
+const normalizeBankTransaction = (raw: Record<string, unknown>): ParsedBankTransaction | null => {
+  const dateRaw = String(raw.date || raw.txDate || raw.postedAt || '').trim();
+  const descriptionRaw = String(raw.description || raw.memo || raw.name || '').trim();
+  const amountRaw = raw.amount ?? raw.value ?? raw.transactionAmount;
+  const directionRaw = String(raw.direction || raw.type || '').trim().toUpperCase();
+  const documentRefRaw = String(raw.documentRef || raw.reference || raw.fitId || raw.id || '').trim();
+
+  const parsedDate = dateRaw
+    ? parseDateOnlyLocal(dateRaw.includes('T') ? new Date(dateRaw).toISOString().slice(0, 10) : dateRaw.slice(0, 10))
+    : null;
+  const parsedAmount = Number(parseMoneyValue(amountRaw, NaN).toFixed(2));
+  if (!parsedDate || Number.isNaN(parsedDate.getTime()) || !Number.isFinite(parsedAmount) || parsedAmount === 0) {
+    return null;
+  }
+
+  const isOutByDirection = ['OUT', 'DEBIT', 'PAYMENT', 'PAGAR', 'SAIDA'].includes(directionRaw);
+  const direction: 'IN' | 'OUT' = isOutByDirection || parsedAmount < 0 ? 'OUT' : 'IN';
+  return {
+    txDate: parsedDate,
+    description: descriptionRaw || 'Lancamento bancario',
+    amount: Math.abs(parsedAmount),
+    direction,
+    documentRef: documentRefRaw || null,
+  };
+};
+
+const parseCnabDate = (raw: string): Date | null => {
+  const value = (raw || '').replace(/[^\d]/g, '');
+  if (value.length === 8) {
+    const yyyy = Number(value.slice(0, 4));
+    const mm = Number(value.slice(4, 6));
+    const dd = Number(value.slice(6, 8));
+    if (yyyy && mm && dd) return new Date(yyyy, mm - 1, dd);
+  }
+  if (value.length === 6) {
+    const dd = Number(value.slice(0, 2));
+    const mm = Number(value.slice(2, 4));
+    const yy = Number(value.slice(4, 6));
+    if (dd && mm && Number.isFinite(yy)) return new Date(2000 + yy, mm - 1, dd);
+  }
+  return null;
+};
+
+const cnabSlice = (line: string, start1: number, end1: number) => {
+  const start = Math.max(0, start1 - 1);
+  const end = Math.max(start, end1);
+  return line.slice(start, end);
+};
+
+const parseCnabAmount = (raw: string, decimals = 2): number | null => {
+  const digits = (raw || '').replace(/[^\d-]/g, '');
+  if (!digits) return null;
+  const negative = digits.startsWith('-');
+  const clean = digits.replace('-', '');
+  if (!/^\d+$/.test(clean)) return null;
+  const value = Number(clean) / Math.pow(10, decimals);
+  if (!Number.isFinite(value)) return null;
+  return negative ? -value : value;
+};
+
+type ParsedCnabTransaction = {
+  txDate: Date;
+  description: string;
+  amount: number;
+  direction: 'IN' | 'OUT';
+  documentRef: string | null;
+};
+
+const parseCnab240SegmentU = (line: string, direction: 'IN' | 'OUT'): ParsedCnabTransaction | null => {
+  if (line.length < 240) return null;
+  if (line[7] !== '3') return null;
+  if ((line[13] || '').toUpperCase() !== 'U') return null;
+
+  const amountCandidates = [
+    parseCnabAmount(cnabSlice(line, 78, 92)),
+    parseCnabAmount(cnabSlice(line, 93, 107)),
+    parseCnabAmount(cnabSlice(line, 82, 96)),
+  ].filter((v): v is number => typeof v === 'number' && v > 0);
+  if (!amountCandidates.length) return null;
+
+  const dateCandidates = [
+    parseCnabDate(cnabSlice(line, 138, 145)),
+    parseCnabDate(cnabSlice(line, 146, 153)),
+    parseCnabDate(cnabSlice(line, 74, 81)),
+  ].filter((v): v is Date => v instanceof Date && !Number.isNaN(v.getTime()));
+  if (!dateCandidates.length) return null;
+
+  const doc = cnabSlice(line, 58, 72).trim() || cnabSlice(line, 39, 57).trim() || null;
+  const lote = cnabSlice(line, 4, 7).trim();
+  const seq = cnabSlice(line, 9, 13).trim();
+  return {
+    txDate: dateCandidates[0],
+    description: `CNAB240 U lote ${lote || '-'} seq ${seq || '-'}`,
+    amount: Number(Math.abs(amountCandidates[0]).toFixed(2)),
+    direction,
+    documentRef: doc || null,
+  };
+};
+
+const parseCnab400Detail = (line: string, direction: 'IN' | 'OUT'): ParsedCnabTransaction | null => {
+  if (line.length < 400) return null;
+  if (line[0] !== '1') return null;
+
+  const amountCandidates = [
+    parseCnabAmount(cnabSlice(line, 254, 266)),
+    parseCnabAmount(cnabSlice(line, 153, 165)),
+  ].filter((v): v is number => typeof v === 'number' && v > 0);
+  if (!amountCandidates.length) return null;
+
+  const dateCandidates = [
+    parseCnabDate(cnabSlice(line, 111, 116)),
+    parseCnabDate(cnabSlice(line, 95, 100)),
+  ].filter((v): v is Date => v instanceof Date && !Number.isNaN(v.getTime()));
+  if (!dateCandidates.length) return null;
+
+  const doc = cnabSlice(line, 117, 126).trim() || cnabSlice(line, 63, 70).trim() || null;
+  const desc = cnabSlice(line, 146, 171).trim() || 'CNAB400 detalhe';
+  return {
+    txDate: dateCandidates[0],
+    description: desc,
+    amount: Number(Math.abs(amountCandidates[0]).toFixed(2)),
+    direction,
+    documentRef: doc || null,
+  };
+};
+
+const validateFinanceiroStructureRefs = async (
+  accountId?: string | null,
+  costCenterId?: string | null
+) => {
+  if (accountId) {
+    const accountExists = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+      `SELECT id FROM financeiro_plano_contas WHERE id = $1 AND is_active = TRUE LIMIT 1`,
+      accountId
+    );
+    if (!accountExists[0]) throw new Error('Plano de contas informado nao existe ou esta inativo');
+  }
+
+  if (costCenterId) {
+    const centerExists = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+      `SELECT id FROM financeiro_centros_custo WHERE id = $1 AND is_active = TRUE LIMIT 1`,
+      costCenterId
+    );
+    if (!centerExists[0]) throw new Error('Centro de custo informado nao existe ou esta inativo');
+  }
+};
+
+const validateFinanceiroCategoryRef = async (category?: string | null) => {
+  const normalized = (category || '').trim();
+  if (!normalized) return null;
+  await ensureFinanceiroCategoriasTable();
+
+  const categoryExists = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+    `SELECT id FROM financeiro_categorias WHERE UPPER(name) = UPPER($1) AND is_active = TRUE LIMIT 1`,
+    normalized
+  );
+  if (!categoryExists[0]) {
+    throw new Error('Categoria financeira informada nao existe ou esta inativa');
+  }
+
+  return normalized;
+};
+
+const parseSequentialCode = (value: string, prefix: string) => {
+  const normalized = (value || '').trim().toUpperCase();
+  const expectedPrefix = `${prefix.toUpperCase()}-`;
+  if (!normalized.startsWith(expectedPrefix)) return null;
+  const suffix = normalized.slice(expectedPrefix.length);
+  if (!/^\d+$/.test(suffix)) return null;
+  return Number(suffix);
+};
+
+const getNextFinanceCode = async (
+  tableName: 'financeiro_plano_contas' | 'financeiro_centros_custo' | 'financeiro_categorias',
+  prefix: string
+) => {
+  const rows = await prisma.$queryRawUnsafe<Array<{ code: string }>>(
+    `SELECT code FROM ${tableName} WHERE code ILIKE $1`,
+    `${prefix}-%`
+  );
+
+  let max = 0;
+  for (const row of rows) {
+    const parsed = parseSequentialCode(row.code, prefix);
+    if (parsed && parsed > max) max = parsed;
+  }
+  return `${prefix}-${String(max + 1).padStart(4, '0')}`;
+};
+
+const syncFinanceiroOverdueStatuses = async (referenceDate?: Date) => {
+  const ref = referenceDate ? new Date(referenceDate) : new Date();
+  ref.setHours(0, 0, 0, 0);
+  const refDate = ref.toISOString().slice(0, 10);
+
+  await prisma.$executeRawUnsafe(
+    `
+      UPDATE financeiro_contas
+      SET status = 'VENCIDO', updated_at = NOW()
+      WHERE status = 'ABERTO'
+        AND due_date < $1::date
+    `,
+    refDate
+  );
+
+  await prisma.$executeRawUnsafe(
+    `
+      UPDATE financeiro_contas
+      SET status = 'ABERTO', updated_at = NOW()
+      WHERE status = 'VENCIDO'
+        AND due_date >= $1::date
+        AND paid_at IS NULL
+    `,
+    refDate
+  );
+};
+
+const getNextRunAt = (hour: number, minute: number): Date => {
+  const now = new Date();
+  const next = new Date(now);
+  next.setSeconds(0, 0);
+  next.setHours(hour, minute, 0, 0);
+  if (next <= now) {
+    next.setDate(next.getDate() + 1);
+  }
+  return next;
+};
+
+const scheduleDailyDreSnapshot = () => {
+  const enabledRaw = (process.env.DRE_SNAPSHOT_SCHEDULER_ENABLED || 'true').trim().toLowerCase();
+  const enabled = enabledRaw !== 'false' && enabledRaw !== '0' && enabledRaw !== 'off';
+  if (!enabled) {
+    server.log.info('[Financeiro] Scheduler de snapshot DRE desabilitado por env');
+    return;
+  }
+
+  const { hour, minute } = parseScheduleTime(process.env.DRE_SNAPSHOT_SCHEDULE_LOCAL || '23:55');
+  const nextRunAt = getNextRunAt(hour, minute);
+  dreSnapshotSchedulerNextRunAt = nextRunAt;
+
+  const delayMs = Math.max(nextRunAt.getTime() - Date.now(), 1000);
+  if (dreSnapshotSchedulerTimer) {
+    clearTimeout(dreSnapshotSchedulerTimer);
+    dreSnapshotSchedulerTimer = null;
+  }
+
+  server.log.info(
+    { nextRunAt: nextRunAt.toISOString(), scheduleLocal: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}` },
+    '[Financeiro] Scheduler de snapshot DRE agendado'
+  );
+
+  dreSnapshotSchedulerTimer = setTimeout(async () => {
+    const snapshotDate = new Date().toISOString().slice(0, 10);
+    try {
+      await ensureFinanceiroDreSnapshotsTable();
+      const dre = await persistFinanceiroDreSnapshot(snapshotDate, {
+        pixFeeRate: process.env.DRE_SNAPSHOT_PIX_FEE_RATE,
+        debitFeeRate: process.env.DRE_SNAPSHOT_DEBIT_FEE_RATE,
+        creditFeeRate: process.env.DRE_SNAPSHOT_CREDIT_FEE_RATE,
+        cashFeeRate: process.env.DRE_SNAPSHOT_CASH_FEE_RATE,
+        fixedCost: process.env.DRE_SNAPSHOT_FIXED_COST,
+      });
+
+      server.log.info(
+        {
+          snapshotDate,
+          netRevenue: dre.summary.netRevenue,
+          netOperationalResult: dre.summary.netOperationalResult,
+          netMarginPct: dre.summary.netMarginPct,
+        },
+        '[Financeiro] Snapshot DRE diario executado com sucesso'
+      );
+    } catch (error) {
+      server.log.error({ error, snapshotDate }, '[Financeiro] Falha no scheduler de snapshot DRE');
+    } finally {
+      scheduleDailyDreSnapshot();
+    }
+  }, delayMs);
+};
+
+process.once('SIGINT', () => {
+  if (dreSnapshotSchedulerTimer) clearTimeout(dreSnapshotSchedulerTimer);
+});
+process.once('SIGTERM', () => {
+  if (dreSnapshotSchedulerTimer) clearTimeout(dreSnapshotSchedulerTimer);
+});
+
+// GET /payment/reconciliation/settlement - Consolidado por lote/NSU/autorizacao
+server.get('/payment/reconciliation/settlement', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as {
+    startDate?: string;
+    endDate?: string;
+    method?: string;
+    status?: string;
+    limit?: string;
+  };
+
+  try {
+    const result = await getReconciliationSettlement(query);
+    return reply.status(200).send(result);
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao gerar consolidado de conciliacao');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /payment/reconciliation/settlement/export.csv - Exportacao CSV da conciliacao
+server.get('/payment/reconciliation/settlement/export.csv', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as {
+    startDate?: string;
+    endDate?: string;
+    method?: string;
+    status?: string;
+    limit?: string;
+  };
+
+  try {
+    const result = await getReconciliationSettlement(query);
+    const header = [
+      'dbTransactionId',
+      'orderId',
+      'method',
+      'amount',
+      'dbStatus',
+      'createdAt',
+      'paymentTransactionId',
+      'batchId',
+      'nsu',
+      'authorizationCode',
+      'providerTransactionId',
+      'lifecycleState',
+      'providerStatus',
+      'capturedAt',
+      'reconciliationStatus',
+    ];
+
+    const lines = [
+      header.join(','),
+      ...result.rows.map((row) =>
+        [
+          row.dbTransactionId,
+          row.orderId,
+          row.method,
+          row.amount.toFixed(2),
+          row.dbStatus,
+          row.createdAt,
+          row.paymentTransactionId,
+          row.batchId,
+          row.nsu,
+          row.authorizationCode,
+          row.providerTransactionId,
+          row.lifecycleState,
+          row.providerStatus,
+          row.capturedAt,
+          row.reconciliationStatus,
+        ]
+          .map(csvEscape)
+          .join(',')
+      ),
+    ];
+
+    const csv = lines.join('\n');
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    reply.header('Content-Type', 'text/csv; charset=utf-8');
+    reply.header('Content-Disposition', `attachment; filename="reconciliation_settlement_${stamp}.csv"`);
+    return reply.send(csv);
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao exportar conciliacao CSV');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/reconciliation/auto - Health automatico da conciliacao
+server.get('/financeiro/reconciliation/auto', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as {
+    startDate?: string;
+    endDate?: string;
+    method?: string;
+    status?: string;
+    limit?: string;
+    pendingMaxPct?: string;
+    divergentMaxPct?: string;
+    missingReferenceMaxPct?: string;
+  };
+
+  try {
+    const settlement = await getReconciliationSettlement(query);
+    const total = Math.max(settlement.totals.count, 1);
+
+    const pendingPct = (settlement.totals.pendingCount / total) * 100;
+    const divergentPct = (settlement.totals.divergentCount / total) * 100;
+    const missingReferencePct = (settlement.totals.missingReferenceCount / total) * 100;
+
+    const thresholds = {
+      pendingMaxPct: parsePercentValue(query.pendingMaxPct, 5),
+      divergentMaxPct: parsePercentValue(query.divergentMaxPct, 1.5),
+      missingReferenceMaxPct: parsePercentValue(query.missingReferenceMaxPct, 0.5),
+    };
+
+    const alerts: Array<{ severity: 'warning' | 'critical'; code: string; message: string; valuePct: number }> = [];
+    if (pendingPct > thresholds.pendingMaxPct) {
+      alerts.push({
+        severity: pendingPct > thresholds.pendingMaxPct * 1.5 ? 'critical' : 'warning',
+        code: 'PENDING_ABOVE_THRESHOLD',
+        message: `Pendencias acima do limite: ${pendingPct.toFixed(2)}%`,
+        valuePct: Number(pendingPct.toFixed(2)),
+      });
+    }
+    if (divergentPct > thresholds.divergentMaxPct) {
+      alerts.push({
+        severity: divergentPct > thresholds.divergentMaxPct * 1.5 ? 'critical' : 'warning',
+        code: 'DIVERGENT_ABOVE_THRESHOLD',
+        message: `Divergencias acima do limite: ${divergentPct.toFixed(2)}%`,
+        valuePct: Number(divergentPct.toFixed(2)),
+      });
+    }
+    if (missingReferencePct > thresholds.missingReferenceMaxPct) {
+      alerts.push({
+        severity: missingReferencePct > thresholds.missingReferenceMaxPct * 1.5 ? 'critical' : 'warning',
+        code: 'MISSING_REFERENCE_ABOVE_THRESHOLD',
+        message: `Sem referencia acima do limite: ${missingReferencePct.toFixed(2)}%`,
+        valuePct: Number(missingReferencePct.toFixed(2)),
+      });
+    }
+
+    const hasCritical = alerts.some((a) => a.severity === 'critical');
+    const status = hasCritical ? 'CRITICAL' : alerts.length > 0 ? 'WARNING' : 'HEALTHY';
+
+    return reply.status(200).send({
+      status,
+      period: settlement.period,
+      thresholds,
+      metrics: {
+        total: settlement.totals.count,
+        matchedCount: settlement.totals.matchedCount,
+        pendingCount: settlement.totals.pendingCount,
+        divergentCount: settlement.totals.divergentCount,
+        missingReferenceCount: settlement.totals.missingReferenceCount,
+        pendingPct: Number(pendingPct.toFixed(2)),
+        divergentPct: Number(divergentPct.toFixed(2)),
+        missingReferencePct: Number(missingReferencePct.toFixed(2)),
+      },
+      alerts,
+      generatedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao gerar health automatico da conciliacao');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/dre - Demonstrativo operacional da bilheteria
+server.get('/financeiro/dre', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as {
+    startDate?: string;
+    endDate?: string;
+    pixFeeRate?: string;
+    debitFeeRate?: string;
+    creditFeeRate?: string;
+    cashFeeRate?: string;
+    fixedCost?: string;
+  };
+
+  try {
+    const result = await getFinanceiroDre(query);
+    return reply.status(200).send(result);
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao gerar DRE operacional');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/dre/export.csv - Exportacao CSV do DRE operacional
+server.get('/financeiro/dre/export.csv', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as {
+    startDate?: string;
+    endDate?: string;
+    pixFeeRate?: string;
+    debitFeeRate?: string;
+    creditFeeRate?: string;
+    cashFeeRate?: string;
+    fixedCost?: string;
+  };
+
+  try {
+    const dre = await getFinanceiroDre(query);
+
+    const summaryRows = [
+      ['metric', 'value'],
+      ['period_start', dre.period.start],
+      ['period_end', dre.period.end],
+      ['gross_revenue', dre.summary.grossRevenue],
+      ['cancellations_value', dre.summary.cancellationsValue],
+      ['net_revenue', dre.summary.netRevenue],
+      ['estimated_taxes', dre.summary.estimatedTaxes],
+      ['service_fees', dre.summary.serviceFees],
+      ['payment_fees', dre.summary.paymentFees],
+      ['contribution_margin', dre.summary.contributionMargin],
+      ['fixed_cost', dre.assumptions.fixedCost],
+      ['net_operational_result', dre.summary.netOperationalResult],
+      ['net_margin_pct', dre.summary.netMarginPct],
+      ['tickets_sold', dre.summary.ticketsSold],
+      ['paid_orders', dre.summary.paidOrders],
+      ['canceled_orders', dre.summary.canceledOrders],
+      ['courtesy_orders', dre.summary.courtesyOrders],
+      ['courtesy_reference_value', dre.summary.courtesyReferenceValue],
+    ];
+
+    const paymentRows = [
+      ['method', 'gross', 'fee'],
+      ['PIX', dre.paymentMix.grossByMethod.PIX, dre.paymentMix.feesByMethod.PIX],
+      ['CREDITO', dre.paymentMix.grossByMethod.CREDITO, dre.paymentMix.feesByMethod.CREDITO],
+      ['DEBITO', dre.paymentMix.grossByMethod.DEBITO, dre.paymentMix.feesByMethod.DEBITO],
+      ['DINHEIRO', dre.paymentMix.grossByMethod.DINHEIRO, dre.paymentMix.feesByMethod.DINHEIRO],
+      ['OUTROS', dre.paymentMix.grossByMethod.OUTROS, dre.paymentMix.feesByMethod.OUTROS],
+    ];
+
+    const byDayRows = [
+      ['day', 'paid_orders', 'canceled_orders', 'gross', 'canceled', 'net'],
+      ...dre.byDay.map((row) => [row.day, row.paidOrders, row.canceledOrders, row.gross, row.canceled, row.net]),
+    ];
+
+    const ticketRows = [
+      ['ticket_name', 'category', 'quantity', 'gross'],
+      ...dre.topTickets.map((row) => [row.ticketName, row.category, row.quantity, row.gross]),
+    ];
+
+    const sections = [
+      '# summary',
+      ...summaryRows.map((row) => row.map(csvEscape).join(',')),
+      '',
+      '# payment_mix',
+      ...paymentRows.map((row) => row.map(csvEscape).join(',')),
+      '',
+      '# by_day',
+      ...byDayRows.map((row) => row.map(csvEscape).join(',')),
+      '',
+      '# top_tickets',
+      ...ticketRows.map((row) => row.map(csvEscape).join(',')),
+    ];
+
+    const csv = sections.join('\n');
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    reply.header('Content-Type', 'text/csv; charset=utf-8');
+    reply.header('Content-Disposition', `attachment; filename="financeiro_dre_${stamp}.csv"`);
+    return reply.send(csv);
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao exportar DRE CSV');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /financeiro/dre/snapshot/daily - Gera snapshot diario (upsert por data)
+server.post('/financeiro/dre/snapshot/daily', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as {
+    date?: string;
+    pixFeeRate?: string;
+    debitFeeRate?: string;
+    creditFeeRate?: string;
+    cashFeeRate?: string;
+    fixedCost?: string;
+  };
+
+  try {
+    await ensureFinanceiroDreSnapshotsTable();
+    const snapshotDate = body.date?.trim() || new Date().toISOString().slice(0, 10);
+    const dre = await persistFinanceiroDreSnapshot(snapshotDate, {
+      pixFeeRate: body.pixFeeRate,
+      debitFeeRate: body.debitFeeRate,
+      creditFeeRate: body.creditFeeRate,
+      cashFeeRate: body.cashFeeRate,
+      fixedCost: body.fixedCost,
+    });
+
+    return reply.status(200).send({
+      message: `Snapshot DRE salvo para ${snapshotDate}`,
+      snapshotDate,
+      summary: dre.summary,
+      generatedAt: dre.generatedAt,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao gerar snapshot diario DRE');
+    const message = error instanceof Error ? error.message : 'Erro desconhecido ao gerar snapshot diario';
+    return reply.status(500).send({
+      error: message,
+      route: '/financeiro/dre/snapshot/daily',
+    });
+  }
+});
+
+// GET /financeiro/dre/snapshot/scheduler-status - Status do scheduler automatico
+server.get('/financeiro/dre/snapshot/scheduler-status', { preHandler: [authenticateToken, requireAdmin] }, async (_request, reply) => {
+  const enabledRaw = (process.env.DRE_SNAPSHOT_SCHEDULER_ENABLED || 'true').trim().toLowerCase();
+  const enabled = enabledRaw !== 'false' && enabledRaw !== '0' && enabledRaw !== 'off';
+  const schedule = parseScheduleTime(process.env.DRE_SNAPSHOT_SCHEDULE_LOCAL || '23:55');
+
+  return reply.status(200).send({
+    enabled,
+    scheduleLocal: `${String(schedule.hour).padStart(2, '0')}:${String(schedule.minute).padStart(2, '0')}`,
+    nextRunAt: dreSnapshotSchedulerNextRunAt?.toISOString() || null,
+    fixedCost: process.env.DRE_SNAPSHOT_FIXED_COST || null,
+    rates: {
+      pixFeeRate: process.env.DRE_SNAPSHOT_PIX_FEE_RATE || null,
+      debitFeeRate: process.env.DRE_SNAPSHOT_DEBIT_FEE_RATE || null,
+      creditFeeRate: process.env.DRE_SNAPSHOT_CREDIT_FEE_RATE || null,
+      cashFeeRate: process.env.DRE_SNAPSHOT_CASH_FEE_RATE || null,
+    },
+  });
+});
+
+// POST /financeiro/dre/snapshot/backfill - Backfill de snapshots diarios
+server.post('/financeiro/dre/snapshot/backfill', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as {
+    startDate: string;
+    endDate: string;
+    pixFeeRate?: string;
+    debitFeeRate?: string;
+    creditFeeRate?: string;
+    cashFeeRate?: string;
+    fixedCost?: string;
+  };
+
+  if (!body.startDate || !body.endDate) {
+    return reply.status(400).send({ error: 'startDate e endDate sao obrigatorios' });
+  }
+
+  try {
+    await ensureFinanceiroDreSnapshotsTable();
+    const start = parseDateOnlyLocal(body.startDate);
+    const end = parseDateOnlyLocal(body.endDate);
+    start.setHours(0, 0, 0, 0);
+    end.setHours(0, 0, 0, 0);
+
+    if (end < start) {
+      return reply.status(400).send({ error: 'endDate deve ser maior ou igual a startDate' });
+    }
+
+    const days = Math.floor((end.getTime() - start.getTime()) / (24 * 60 * 60 * 1000)) + 1;
+    if (days > 120) {
+      return reply.status(400).send({ error: 'Intervalo maximo de backfill e 120 dias por execucao' });
+    }
+
+    const results: Array<{ snapshotDate: string; netRevenue: number; netOperationalResult: number }> = [];
+    const cursor = new Date(start);
+
+    while (cursor <= end) {
+      const day = cursor.toISOString().slice(0, 10);
+      const dre = await persistFinanceiroDreSnapshot(day, {
+        pixFeeRate: body.pixFeeRate,
+        debitFeeRate: body.debitFeeRate,
+        creditFeeRate: body.creditFeeRate,
+        cashFeeRate: body.cashFeeRate,
+        fixedCost: body.fixedCost,
+      });
+
+      results.push({
+        snapshotDate: day,
+        netRevenue: dre.summary.netRevenue,
+        netOperationalResult: dre.summary.netOperationalResult,
+      });
+      cursor.setDate(cursor.getDate() + 1);
+    }
+
+    return reply.status(200).send({
+      message: `Backfill concluido (${results.length} dias)`,
+      totalDays: results.length,
+      results,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro no backfill de snapshots DRE');
+    const message = error instanceof Error ? error.message : 'Erro desconhecido no backfill de snapshots';
+    return reply.status(500).send({
+      error: message,
+      route: '/financeiro/dre/snapshot/backfill',
+    });
+  }
+});
+
+// GET /financeiro/dre/snapshots - Historico de snapshots diarios
+server.get('/financeiro/dre/snapshots', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as {
+    startDate?: string;
+    endDate?: string;
+    limit?: string;
+  };
+
+  try {
+    await ensureFinanceiroDreSnapshotsTable();
+    const rows = await listFinanceiroDreSnapshots(query);
+    return reply.status(200).send({
+      total: rows.length,
+      rows,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao consultar historico de snapshots DRE');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/contas - Listagem de contas a pagar/receber
+server.get('/financeiro/contas/receber', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const qs = buildFinanceiroKindScopedQuery((request.query || {}) as Record<string, unknown>, 'RECEBER');
+  return reply.redirect(`/financeiro/contas?${qs}`, 302);
+});
+
+server.get('/financeiro/contas/pagar', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const qs = buildFinanceiroKindScopedQuery((request.query || {}) as Record<string, unknown>, 'PAGAR');
+  return reply.redirect(`/financeiro/contas?${qs}`, 302);
+});
+
+server.get('/financeiro/contas', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as {
+    kind?: string;
+    status?: string;
+    startDate?: string;
+    endDate?: string;
+    search?: string;
+    limit?: string;
+  };
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    await ensureFinanceiroCategoriasTable();
+    await syncFinanceiroOverdueStatuses();
+    const kind = normalizeContaKind(query.kind);
+    const status = query.status ? normalizeContaStatus(query.status) : null;
+    const search = (query.search || '').trim().toLowerCase();
+    const startDate = query.startDate ? parseDateOnlyLocal(query.startDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+    const endDate = query.endDate ? parseDateOnlyLocal(query.endDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+    const limit = Math.max(1, Math.min(300, Number(query.limit || 120)));
+
+    startDate.setHours(0, 0, 0, 0);
+    endDate.setHours(23, 59, 59, 999);
+
+    const rows = await prisma.$queryRawUnsafe<FinanceiroContaRow[]>(
+      `
+      SELECT
+        id, kind, description, counterparty, category, status,
+        amount, due_date, paid_at, paid_amount, account_id, cost_center_id, source_type, source_id,
+        notes, created_by, created_at, updated_at
+      FROM financeiro_contas
+      WHERE due_date BETWEEN $1::date AND $2::date
+        AND ($3::text IS NULL OR kind = $3::text)
+        AND ($4::text IS NULL OR status = $4::text)
+        AND (
+          $5::text = ''
+          OR LOWER(description) LIKE ('%' || $5::text || '%')
+          OR LOWER(COALESCE(counterparty, '')) LIKE ('%' || $5::text || '%')
+          OR LOWER(COALESCE(category, '')) LIKE ('%' || $5::text || '%')
+        )
+      ORDER BY due_date ASC, created_at DESC
+      LIMIT $6::int
+      `,
+      startDate.toISOString().slice(0, 10),
+      endDate.toISOString().slice(0, 10),
+      kind,
+      status,
+      search,
+      limit
+    );
+
+    const normalized = rows.map((row) => ({
+      id: row.id,
+      kind: row.kind,
+      description: row.description,
+      counterparty: row.counterparty,
+      category: row.category,
+      status: row.status,
+      amount: toNumber(row.amount),
+      dueDate: row.due_date.toISOString().slice(0, 10),
+      paidAt: row.paid_at ? row.paid_at.toISOString() : null,
+      paidAmount: row.paid_amount !== null ? toNumber(row.paid_amount) : null,
+      accountId: row.account_id,
+      costCenterId: row.cost_center_id,
+      sourceType: row.source_type || 'MANUAL',
+      sourceId: row.source_id,
+      notes: row.notes,
+      createdBy: row.created_by,
+      createdAt: row.created_at.toISOString(),
+      updatedAt: row.updated_at.toISOString(),
+    }));
+
+    const totals = normalized.reduce(
+      (acc, row) => {
+        const isOutstanding = row.status === 'ABERTO' || row.status === 'VENCIDO';
+        if (isOutstanding && row.kind === 'RECEBER') acc.receber += row.amount;
+        if (isOutstanding && row.kind === 'PAGAR') acc.pagar += row.amount;
+        if (row.status === 'ABERTO') acc.aberto += row.amount;
+        if (row.status === 'PAGO') acc.pago += row.paidAmount ?? row.amount;
+        if (row.status === 'VENCIDO') acc.vencido += row.amount;
+        return acc;
+      },
+      { receber: 0, pagar: 0, aberto: 0, pago: 0, vencido: 0 }
+    );
+
+    return reply.status(200).send({
+      period: {
+        start: startDate.toISOString().slice(0, 10),
+        end: endDate.toISOString().slice(0, 10),
+      },
+      totals,
+      rows: normalized,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao listar contas financeiras');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/contas/resumo - Resumo executivo de contas com aging de vencimento
+server.get('/financeiro/contas/receber/resumo', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const qs = buildFinanceiroKindScopedQuery((request.query || {}) as Record<string, unknown>, 'RECEBER');
+  return reply.redirect(`/financeiro/contas/resumo?${qs}`, 302);
+});
+
+server.get('/financeiro/contas/pagar/resumo', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const qs = buildFinanceiroKindScopedQuery((request.query || {}) as Record<string, unknown>, 'PAGAR');
+  return reply.redirect(`/financeiro/contas/resumo?${qs}`, 302);
+});
+
+server.get('/financeiro/contas/resumo', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as {
+    kind?: string;
+    status?: string;
+    startDate?: string;
+    endDate?: string;
+    search?: string;
+    limit?: string;
+  };
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    await ensureFinanceiroCategoriasTable();
+    await syncFinanceiroOverdueStatuses();
+
+    const kind = normalizeContaKind(query.kind);
+    const status = query.status ? normalizeContaStatus(query.status) : null;
+    const search = (query.search || '').trim().toLowerCase();
+    const startDate = query.startDate ? parseDateOnlyLocal(query.startDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+    const endDate = query.endDate ? parseDateOnlyLocal(query.endDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+    const limit = Math.max(1, Math.min(3000, Number(query.limit || 1500)));
+
+    startDate.setHours(0, 0, 0, 0);
+    endDate.setHours(23, 59, 59, 999);
+
+    const rows = await prisma.$queryRawUnsafe<FinanceiroContaRow[]>(
+      `
+      SELECT
+        id, kind, description, counterparty, category, status,
+        amount, due_date, paid_at, paid_amount, account_id, cost_center_id, source_type, source_id,
+        notes, created_by, created_at, updated_at
+      FROM financeiro_contas
+      WHERE due_date BETWEEN $1::date AND $2::date
+        AND ($3::text IS NULL OR kind = $3::text)
+        AND ($4::text IS NULL OR status = $4::text)
+        AND (
+          $5::text = ''
+          OR LOWER(description) LIKE ('%' || $5::text || '%')
+          OR LOWER(COALESCE(counterparty, '')) LIKE ('%' || $5::text || '%')
+          OR LOWER(COALESCE(category, '')) LIKE ('%' || $5::text || '%')
+        )
+      ORDER BY due_date ASC, created_at DESC
+      LIMIT $6::int
+      `,
+      startDate.toISOString().slice(0, 10),
+      endDate.toISOString().slice(0, 10),
+      kind,
+      status,
+      search,
+      limit
+    );
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    const bucketTemplate = {
+      current: 0,
+      overdue_1_30: 0,
+      overdue_31_60: 0,
+      overdue_61_90: 0,
+      overdue_90_plus: 0,
+    };
+
+    const summary = {
+      counts: {
+        total: 0,
+        receber: 0,
+        pagar: 0,
+        aberto: 0,
+        pago: 0,
+        vencido: 0,
+        cancelado: 0,
+      },
+      amounts: {
+        outstandingReceber: 0,
+        outstandingPagar: 0,
+        overdueReceber: 0,
+        overduePagar: 0,
+        paidReceber: 0,
+        paidPagar: 0,
+      },
+      aging: {
+        receber: { ...bucketTemplate },
+        pagar: { ...bucketTemplate },
+      },
+      dueWindow: {
+        next7DaysReceber: 0,
+        next7DaysPagar: 0,
+      },
+      topCategories: [] as Array<{ category: string; amount: number }>,
+    };
+
+    const categoryTotals = new Map<string, number>();
+    const next7 = new Date(today);
+    next7.setDate(today.getDate() + 7);
+
+    for (const row of rows) {
+      const amount = toNumber(row.amount);
+      const paidAmount = row.paid_amount !== null ? toNumber(row.paid_amount) : amount;
+      const isOutstanding = row.status === 'ABERTO' || row.status === 'VENCIDO';
+      const rowKind = row.kind === 'PAGAR' ? 'pagar' : 'receber';
+
+      summary.counts.total += 1;
+      summary.counts[rowKind] += 1;
+      if (row.status === 'ABERTO') summary.counts.aberto += 1;
+      if (row.status === 'PAGO') summary.counts.pago += 1;
+      if (row.status === 'VENCIDO') summary.counts.vencido += 1;
+      if (row.status === 'CANCELADO') summary.counts.cancelado += 1;
+
+      if (isOutstanding) {
+        if (row.kind === 'RECEBER') summary.amounts.outstandingReceber += amount;
+        if (row.kind === 'PAGAR') summary.amounts.outstandingPagar += amount;
+
+        const due = new Date(row.due_date);
+        due.setHours(0, 0, 0, 0);
+        const diffDays = Math.floor((today.getTime() - due.getTime()) / (24 * 60 * 60 * 1000));
+
+        let agingBucket: keyof typeof bucketTemplate = 'current';
+        if (diffDays > 90) agingBucket = 'overdue_90_plus';
+        else if (diffDays > 60) agingBucket = 'overdue_61_90';
+        else if (diffDays > 30) agingBucket = 'overdue_31_60';
+        else if (diffDays > 0) agingBucket = 'overdue_1_30';
+
+        summary.aging[rowKind][agingBucket] += amount;
+
+        if (diffDays > 0) {
+          if (row.kind === 'RECEBER') summary.amounts.overdueReceber += amount;
+          if (row.kind === 'PAGAR') summary.amounts.overduePagar += amount;
+        } else if (due >= today && due <= next7) {
+          if (row.kind === 'RECEBER') summary.dueWindow.next7DaysReceber += amount;
+          if (row.kind === 'PAGAR') summary.dueWindow.next7DaysPagar += amount;
+        }
+
+        const category = (row.category || 'Sem categoria').trim() || 'Sem categoria';
+        categoryTotals.set(category, (categoryTotals.get(category) || 0) + amount);
+      }
+
+      if (row.status === 'PAGO') {
+        if (row.kind === 'RECEBER') summary.amounts.paidReceber += paidAmount;
+        if (row.kind === 'PAGAR') summary.amounts.paidPagar += paidAmount;
+      }
+    }
+
+    summary.topCategories = [...categoryTotals.entries()]
+      .map(([category, amount]) => ({ category, amount: Number(amount.toFixed(2)) }))
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, 8);
+
+    summary.amounts.outstandingReceber = Number(summary.amounts.outstandingReceber.toFixed(2));
+    summary.amounts.outstandingPagar = Number(summary.amounts.outstandingPagar.toFixed(2));
+    summary.amounts.overdueReceber = Number(summary.amounts.overdueReceber.toFixed(2));
+    summary.amounts.overduePagar = Number(summary.amounts.overduePagar.toFixed(2));
+    summary.amounts.paidReceber = Number(summary.amounts.paidReceber.toFixed(2));
+    summary.amounts.paidPagar = Number(summary.amounts.paidPagar.toFixed(2));
+    summary.dueWindow.next7DaysReceber = Number(summary.dueWindow.next7DaysReceber.toFixed(2));
+    summary.dueWindow.next7DaysPagar = Number(summary.dueWindow.next7DaysPagar.toFixed(2));
+
+    (['receber', 'pagar'] as const).forEach((kindKey) => {
+      (Object.keys(summary.aging[kindKey]) as Array<keyof typeof bucketTemplate>).forEach((bucket) => {
+        summary.aging[kindKey][bucket] = Number(summary.aging[kindKey][bucket].toFixed(2));
+      });
+    });
+
+    return reply.status(200).send({
+      period: {
+        start: startDate.toISOString().slice(0, 10),
+        end: endDate.toISOString().slice(0, 10),
+      },
+      summary,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao gerar resumo financeiro de contas');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/contas/export.csv - Exporta contas filtradas em CSV
+server.get('/financeiro/contas/receber/export.csv', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const qs = buildFinanceiroKindScopedQuery((request.query || {}) as Record<string, unknown>, 'RECEBER');
+  return reply.redirect(`/financeiro/contas/export.csv?${qs}`, 302);
+});
+
+server.get('/financeiro/contas/pagar/export.csv', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const qs = buildFinanceiroKindScopedQuery((request.query || {}) as Record<string, unknown>, 'PAGAR');
+  return reply.redirect(`/financeiro/contas/export.csv?${qs}`, 302);
+});
+
+server.get('/financeiro/contas/export.csv', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as {
+    kind?: string;
+    status?: string;
+    startDate?: string;
+    endDate?: string;
+    search?: string;
+    limit?: string;
+  };
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    await ensureFinanceiroCategoriasTable();
+    await syncFinanceiroOverdueStatuses();
+
+    const kind = normalizeContaKind(query.kind);
+    const status = query.status ? normalizeContaStatus(query.status) : null;
+    const search = (query.search || '').trim().toLowerCase();
+    const startDate = query.startDate ? parseDateOnlyLocal(query.startDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+    const endDate = query.endDate ? parseDateOnlyLocal(query.endDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+    const limit = Math.max(1, Math.min(8000, Number(query.limit || 3000)));
+
+    startDate.setHours(0, 0, 0, 0);
+    endDate.setHours(23, 59, 59, 999);
+
+    const rows = await prisma.$queryRawUnsafe<FinanceiroContaRow[]>(
+      `
+      SELECT
+        id, kind, description, counterparty, category, status,
+        amount, due_date, paid_at, paid_amount, account_id, cost_center_id, source_type, source_id,
+        notes, created_by, created_at, updated_at
+      FROM financeiro_contas
+      WHERE due_date BETWEEN $1::date AND $2::date
+        AND ($3::text IS NULL OR kind = $3::text)
+        AND ($4::text IS NULL OR status = $4::text)
+        AND (
+          $5::text = ''
+          OR LOWER(description) LIKE ('%' || $5::text || '%')
+          OR LOWER(COALESCE(counterparty, '')) LIKE ('%' || $5::text || '%')
+          OR LOWER(COALESCE(category, '')) LIKE ('%' || $5::text || '%')
+        )
+      ORDER BY due_date ASC, created_at DESC
+      LIMIT $6::int
+      `,
+      startDate.toISOString().slice(0, 10),
+      endDate.toISOString().slice(0, 10),
+      kind,
+      status,
+      search,
+      limit
+    );
+
+    const header = [
+      'id',
+      'kind',
+      'description',
+      'counterparty',
+      'category',
+      'status',
+      'amount',
+      'due_date',
+      'paid_at',
+      'paid_amount',
+      'account_id',
+      'cost_center_id',
+      'source_type',
+      'source_id',
+      'notes',
+      'created_by',
+      'created_at',
+      'updated_at',
+    ];
+
+    const lines = [
+      header.join(','),
+      ...rows.map((row) =>
+        [
+          row.id,
+          row.kind,
+          row.description,
+          row.counterparty || '',
+          row.category || '',
+          row.status,
+          toNumber(row.amount).toFixed(2),
+          row.due_date.toISOString().slice(0, 10),
+          row.paid_at ? row.paid_at.toISOString() : '',
+          row.paid_amount !== null ? toNumber(row.paid_amount).toFixed(2) : '',
+          row.account_id || '',
+          row.cost_center_id || '',
+          row.source_type || 'MANUAL',
+          row.source_id || '',
+          row.notes || '',
+          row.created_by || '',
+          row.created_at.toISOString(),
+          row.updated_at.toISOString(),
+        ]
+          .map(csvEscape)
+          .join(',')
+      ),
+    ];
+
+    const csv = lines.join('\n');
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    reply.header('Content-Type', 'text/csv; charset=utf-8');
+    reply.header('Content-Disposition', `attachment; filename="financeiro_contas_${stamp}.csv"`);
+    return reply.send(csv);
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao exportar contas CSV');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// PATCH /financeiro/contas/:id - Atualiza dados base da conta
+server.patch('/financeiro/contas/:id', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const params = request.params as { id: string };
+  const body = (request.body || {}) as {
+    kind?: string;
+    description?: string;
+    counterparty?: string;
+    category?: string;
+    amount?: number | string;
+    dueDate?: string;
+    accountId?: string | null;
+    costCenterId?: string | null;
+    notes?: string;
+  };
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const existing = await prisma.$queryRawUnsafe<FinanceiroContaRow[]>(
+      `
+        SELECT
+          id, kind, description, counterparty, category, status,
+          amount, due_date, paid_at, paid_amount, account_id, cost_center_id, source_type, source_id,
+          notes, created_by, created_at, updated_at
+        FROM financeiro_contas
+        WHERE id = $1
+        LIMIT 1
+      `,
+      params.id
+    );
+    if (!existing[0]) return reply.status(404).send({ error: 'Conta nao encontrada' });
+    if (existing[0].status === 'PAGO') {
+      return reply.status(409).send({ error: 'Conta paga deve ser ajustada via estorno/reabertura antes de edicao.' });
+    }
+
+    const nextKind = body.kind ? normalizeContaKind(body.kind) : (existing[0].kind as FinanceiroContaKind);
+    if (!nextKind) return reply.status(400).send({ error: 'kind invalido (RECEBER ou PAGAR)' });
+
+    const nextDescription = body.description !== undefined ? body.description.trim() : existing[0].description;
+    if (!nextDescription) return reply.status(400).send({ error: 'description nao pode ficar vazio' });
+
+    const nextAmount = body.amount !== undefined
+      ? parseMoneyValue(body.amount, NaN)
+      : toNumber(existing[0].amount);
+    if (!Number.isFinite(nextAmount) || nextAmount <= 0) {
+      return reply.status(400).send({ error: 'amount deve ser maior que zero' });
+    }
+
+    const nextDueDate = body.dueDate?.trim()
+      ? parseDateOnlyLocal(body.dueDate.trim()).toISOString().slice(0, 10)
+      : existing[0].due_date.toISOString().slice(0, 10);
+    await assertFinanceMonthOpen(parseDateOnlyLocal(nextDueDate), 'Edição de conta');
+
+    const nextCounterparty = body.counterparty !== undefined ? body.counterparty.trim() || null : existing[0].counterparty;
+    const nextCategory = body.category !== undefined ? body.category.trim() || null : existing[0].category;
+    const nextAccountId = body.accountId !== undefined ? (body.accountId || '').trim() || null : existing[0].account_id;
+    const nextCostCenterId = body.costCenterId !== undefined ? (body.costCenterId || '').trim() || null : existing[0].cost_center_id;
+    const nextNotes = body.notes !== undefined ? body.notes.trim() || null : existing[0].notes;
+    await validateFinanceiroStructureRefs(nextAccountId, nextCostCenterId);
+    const normalizedCategory = await validateFinanceiroCategoryRef(nextCategory);
+
+    await prisma.$executeRawUnsafe(
+      `
+      UPDATE financeiro_contas
+      SET kind = $2,
+          description = $3,
+          counterparty = $4,
+          category = $5,
+          amount = $6,
+          due_date = $7::date,
+          account_id = $8,
+          cost_center_id = $9,
+          notes = $10,
+          updated_at = NOW()
+      WHERE id = $1
+      `,
+      params.id,
+      nextKind,
+      nextDescription,
+      nextCounterparty,
+      normalizedCategory,
+      Number(nextAmount.toFixed(2)),
+      nextDueDate,
+      nextAccountId,
+      nextCostCenterId,
+      nextNotes
+    );
+
+    await syncFinanceiroOverdueStatuses();
+    await auditRequest(request, {
+      action: 'FINANCEIRO_CONTA_UPDATE',
+      entityType: 'FINANCEIRO_CONTA',
+      entityId: params.id,
+      details: {
+        kind: nextKind,
+        amount: Number(nextAmount.toFixed(2)),
+        dueDate: nextDueDate,
+      },
+    });
+    return reply.status(200).send({ message: 'Conta atualizada com sucesso' });
+  } catch (error) {
+    await auditRequest(request, {
+      action: 'FINANCEIRO_CONTA_UPDATE',
+      entityType: 'FINANCEIRO_CONTA',
+      entityId: params.id,
+      status: 'FAILURE',
+      details: { error: (error as Error).message },
+    });
+    server.log.error({ error }, 'Erro ao atualizar conta financeira');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /financeiro/contas - Cadastra conta a pagar/receber
+server.post('/financeiro/contas', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as {
+    kind: string;
+    description: string;
+    counterparty?: string;
+    category?: string;
+    amount: number | string;
+    dueDate: string;
+    accountId?: string | null;
+    costCenterId?: string | null;
+    notes?: string;
+  };
+
+  const kind = normalizeContaKind(body.kind);
+  const description = (body.description || '').trim();
+  const dueDate = (body.dueDate || '').trim();
+  const amount = parseMoneyValue(body.amount, NaN);
+
+  if (!kind) return reply.status(400).send({ error: 'kind deve ser RECEBER ou PAGAR' });
+  if (!description) return reply.status(400).send({ error: 'description e obrigatorio' });
+  if (!dueDate) return reply.status(400).send({ error: 'dueDate e obrigatorio (YYYY-MM-DD)' });
+  if (!Number.isFinite(amount) || amount <= 0) return reply.status(400).send({ error: 'amount deve ser maior que zero' });
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const id = `conta_${crypto.randomUUID().slice(0, 12)}`;
+    const createdBy = request.user?.userId || null;
+    const parsedDueDate = parseDateOnlyLocal(dueDate);
+    await assertFinanceMonthOpen(parsedDueDate, 'Cadastro de conta');
+    const accountId = (body.accountId || '').trim() || null;
+    const costCenterId = (body.costCenterId || '').trim() || null;
+    await validateFinanceiroStructureRefs(accountId, costCenterId);
+    const normalizedCategory = await validateFinanceiroCategoryRef(body.category?.trim() || null);
+
+    await prisma.$executeRawUnsafe(
+      `
+      INSERT INTO financeiro_contas (
+        id, kind, description, counterparty, category, status, amount, due_date,
+        account_id, cost_center_id, source_type, source_id, notes, created_by, updated_at
+      )
+      VALUES ($1, $2, $3, $4, $5, 'ABERTO', $6, $7::date, $8, $9, 'MANUAL', NULL, $10, $11, NOW())
+      `,
+      id,
+      kind,
+      description,
+      body.counterparty?.trim() || null,
+      normalizedCategory,
+      Number(amount.toFixed(2)),
+      parsedDueDate.toISOString().slice(0, 10),
+      accountId,
+      costCenterId,
+      body.notes?.trim() || null,
+      createdBy
+    );
+
+    await auditRequest(request, {
+      action: 'FINANCEIRO_CONTA_CREATE',
+      entityType: 'FINANCEIRO_CONTA',
+      entityId: id,
+      details: {
+        kind,
+        description,
+        amount: Number(amount.toFixed(2)),
+        dueDate: parsedDueDate.toISOString().slice(0, 10),
+      },
+    });
+
+    return reply.status(201).send({
+      message: 'Conta cadastrada com sucesso',
+      id,
+    });
+  } catch (error) {
+    await auditRequest(request, {
+      action: 'FINANCEIRO_CONTA_CREATE',
+      entityType: 'FINANCEIRO_CONTA',
+      status: 'FAILURE',
+      details: { description, kind, amount, dueDate, error: (error as Error).message },
+    });
+    server.log.error({ error }, 'Erro ao cadastrar conta financeira');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// PATCH /financeiro/contas/:id/pay - Baixa de conta
+server.patch('/financeiro/contas/:id/pay', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const params = request.params as { id: string };
+  const body = (request.body || {}) as {
+    paidAmount?: number | string;
+    paidAt?: string;
+  };
+  const paidAmount = body.paidAmount !== undefined ? parseMoneyValue(body.paidAmount, NaN) : null;
+  const paidAt = body.paidAt?.trim() || new Date().toISOString();
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const existing = await prisma.$queryRawUnsafe<FinanceiroContaRow[]>(
+      `SELECT id, amount, status, source_type, source_id FROM financeiro_contas WHERE id = $1 LIMIT 1`,
+      params.id
+    );
+    if (!existing[0]) return reply.status(404).send({ error: 'Conta nao encontrada' });
+
+    if (existing[0].status === 'CANCELADO') {
+      return reply.status(409).send({ error: 'Conta cancelada nao pode ser baixada' });
+    }
+
+    const normalizedPaid = Number(((paidAmount ?? toNumber(existing[0].amount))).toFixed(2));
+    if (!Number.isFinite(normalizedPaid) || normalizedPaid <= 0) {
+      return reply.status(400).send({ error: 'paidAmount invalido' });
+    }
+    const paidAtDate = new Date(paidAt);
+    if (Number.isNaN(paidAtDate.getTime())) {
+      return reply.status(400).send({ error: 'paidAt invalido' });
+    }
+    await assertFinanceMonthOpen(paidAtDate, 'Baixa de conta');
+
+    await prisma.$executeRawUnsafe(
+      `
+      UPDATE financeiro_contas
+      SET status = 'PAGO',
+          paid_at = $2::timestamptz,
+          paid_amount = $3,
+          updated_at = NOW()
+      WHERE id = $1
+      `,
+      params.id,
+      paidAtDate.toISOString(),
+      normalizedPaid
+    );
+
+    if (existing[0].source_type === 'LANCAMENTO_MANUAL' && existing[0].source_id) {
+      await prisma.$executeRawUnsafe(
+        `
+        UPDATE financeiro_lancamentos
+        SET status = 'PAGO', updated_at = NOW()
+        WHERE id = $1
+        `,
+        existing[0].source_id
+      );
+    }
+
+    await auditRequest(request, {
+      action: 'FINANCEIRO_CONTA_PAY',
+      entityType: 'FINANCEIRO_CONTA',
+      entityId: params.id,
+      details: {
+        paidAmount: normalizedPaid,
+        paidAt: paidAtDate.toISOString(),
+      },
+    });
+
+    return reply.status(200).send({ message: 'Conta baixada com sucesso' });
+  } catch (error) {
+    await auditRequest(request, {
+      action: 'FINANCEIRO_CONTA_PAY',
+      entityType: 'FINANCEIRO_CONTA',
+      entityId: params.id,
+      status: 'FAILURE',
+      details: { error: (error as Error).message },
+    });
+    server.log.error({ error }, 'Erro ao baixar conta financeira');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// PATCH /financeiro/contas/:id/status - Atualiza status manual
+server.patch('/financeiro/contas/:id/status', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const params = request.params as { id: string };
+  const body = (request.body || {}) as { status?: string };
+  const status = normalizeContaStatus(body.status);
+
+  if (status === 'PAGO') {
+    return reply.status(400).send({ error: 'Para status PAGO utilize /financeiro/contas/:id/pay' });
+  }
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const existing = await prisma.$queryRawUnsafe<Array<{ id: string; source_type: string | null; source_id: string | null }>>(
+      `SELECT id, source_type, source_id FROM financeiro_contas WHERE id = $1 LIMIT 1`,
+      params.id
+    );
+    if (!existing[0]) return reply.status(404).send({ error: 'Conta nao encontrada' });
+    const ref = await prisma.$queryRawUnsafe<Array<{ due_date: Date }>>(
+      `SELECT due_date FROM financeiro_contas WHERE id = $1 LIMIT 1`,
+      params.id
+    );
+    if (ref[0]) {
+      await assertFinanceMonthOpen(ref[0].due_date, 'Atualização de status');
+    }
+
+    await prisma.$executeRawUnsafe(
+      `
+      UPDATE financeiro_contas
+      SET status = $2, updated_at = NOW()
+      WHERE id = $1
+      `,
+      params.id,
+      status
+    );
+
+    if (existing[0].source_type === 'LANCAMENTO_MANUAL' && existing[0].source_id) {
+      await prisma.$executeRawUnsafe(
+        `
+        UPDATE financeiro_lancamentos
+        SET status = $2, updated_at = NOW()
+        WHERE id = $1
+        `,
+        existing[0].source_id,
+        status
+      );
+    }
+
+    await auditRequest(request, {
+      action: 'FINANCEIRO_CONTA_STATUS_UPDATE',
+      entityType: 'FINANCEIRO_CONTA',
+      entityId: params.id,
+      details: { status },
+    });
+
+    return reply.status(200).send({ message: 'Status da conta atualizado' });
+  } catch (error) {
+    await auditRequest(request, {
+      action: 'FINANCEIRO_CONTA_STATUS_UPDATE',
+      entityType: 'FINANCEIRO_CONTA',
+      entityId: params.id,
+      status: 'FAILURE',
+      details: { status, error: (error as Error).message },
+    });
+    server.log.error({ error }, 'Erro ao atualizar status da conta');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/fluxo-caixa - Fluxo de caixa diario (realizado + projetado)
+server.get('/financeiro/fluxo-caixa', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as { startDate?: string; endDate?: string; includeEmpty?: string };
+  const start = query.startDate ? parseDateOnlyLocal(query.startDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+  const end = query.endDate ? parseDateOnlyLocal(query.endDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+  start.setHours(0, 0, 0, 0);
+  end.setHours(23, 59, 59, 999);
+
+  if (end < start) {
+    return reply.status(400).send({ error: 'endDate deve ser maior ou igual a startDate' });
+  }
+
+  const days = Math.floor((end.getTime() - start.getTime()) / (24 * 60 * 60 * 1000)) + 1;
+  if (days > 180) {
+    return reply.status(400).send({ error: 'Janela maxima do fluxo de caixa: 180 dias' });
+  }
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+
+    const paidOrdersByDay = await prisma.$queryRawUnsafe<Array<{ day: Date; amount: string | number }>>(
+      `
+      SELECT DATE(created_at) AS day, COALESCE(SUM(amount), 0)::numeric(14,2) AS amount
+      FROM payment_orchestrations
+      WHERE lifecycle_state = 'COMPLETED'
+        AND created_at BETWEEN $1::timestamptz AND $2::timestamptz
+      GROUP BY DATE(created_at)
+      `,
+      start.toISOString(),
+      end.toISOString()
+    );
+
+    const contasPaidByDay = await prisma.$queryRawUnsafe<Array<{ day: Date; inflow: string | number; outflow: string | number }>>(
+      `
+      SELECT
+        DATE(paid_at) AS day,
+        COALESCE(SUM(CASE WHEN kind = 'RECEBER' THEN COALESCE(paid_amount, amount) ELSE 0 END), 0)::numeric(14,2) AS inflow,
+        COALESCE(SUM(CASE WHEN kind = 'PAGAR' THEN COALESCE(paid_amount, amount) ELSE 0 END), 0)::numeric(14,2) AS outflow
+      FROM financeiro_contas
+      WHERE status = 'PAGO'
+        AND paid_at IS NOT NULL
+        AND paid_at BETWEEN $1::timestamptz AND $2::timestamptz
+      GROUP BY DATE(paid_at)
+      `,
+      start.toISOString(),
+      end.toISOString()
+    );
+
+    const contasProjectedByDay = await prisma.$queryRawUnsafe<Array<{ day: Date; inflow: string | number; outflow: string | number }>>(
+      `
+      SELECT
+        due_date AS day,
+        COALESCE(SUM(CASE WHEN kind = 'RECEBER' THEN amount ELSE 0 END), 0)::numeric(14,2) AS inflow,
+        COALESCE(SUM(CASE WHEN kind = 'PAGAR' THEN amount ELSE 0 END), 0)::numeric(14,2) AS outflow
+      FROM financeiro_contas
+      WHERE status IN ('ABERTO', 'VENCIDO')
+        AND due_date BETWEEN $1::date AND $2::date
+      GROUP BY due_date
+      `,
+      start.toISOString().slice(0, 10),
+      end.toISOString().slice(0, 10)
+    );
+
+    const byDay = new Map<string, {
+      day: string;
+      salesInflow: number;
+      contasReceberPaid: number;
+      contasPagarPaid: number;
+      projectedReceber: number;
+      projectedPagar: number;
+      realizedNet: number;
+      projectedNet: number;
+    }>();
+
+    const cursor = new Date(start);
+    while (cursor <= end) {
+      const day = cursor.toISOString().slice(0, 10);
+      byDay.set(day, {
+        day,
+        salesInflow: 0,
+        contasReceberPaid: 0,
+        contasPagarPaid: 0,
+        projectedReceber: 0,
+        projectedPagar: 0,
+        realizedNet: 0,
+        projectedNet: 0,
+      });
+      cursor.setDate(cursor.getDate() + 1);
+    }
+
+    paidOrdersByDay.forEach((row) => {
+      const day = row.day.toISOString().slice(0, 10);
+      const bucket = byDay.get(day);
+      if (!bucket) return;
+      bucket.salesInflow += toNumber(row.amount);
+    });
+
+    contasPaidByDay.forEach((row) => {
+      const day = row.day.toISOString().slice(0, 10);
+      const bucket = byDay.get(day);
+      if (!bucket) return;
+      bucket.contasReceberPaid += toNumber(row.inflow);
+      bucket.contasPagarPaid += toNumber(row.outflow);
+    });
+
+    contasProjectedByDay.forEach((row) => {
+      const day = row.day.toISOString().slice(0, 10);
+      const bucket = byDay.get(day);
+      if (!bucket) return;
+      bucket.projectedReceber += toNumber(row.inflow);
+      bucket.projectedPagar += toNumber(row.outflow);
+    });
+
+    const rows = [...byDay.values()].map((row) => {
+      const realizedInflow = row.salesInflow + row.contasReceberPaid;
+      const realizedOutflow = row.contasPagarPaid;
+      row.realizedNet = Number((realizedInflow - realizedOutflow).toFixed(2));
+      row.projectedNet = Number((row.projectedReceber - row.projectedPagar).toFixed(2));
+      return {
+        ...row,
+        salesInflow: Number(row.salesInflow.toFixed(2)),
+        contasReceberPaid: Number(row.contasReceberPaid.toFixed(2)),
+        contasPagarPaid: Number(row.contasPagarPaid.toFixed(2)),
+        projectedReceber: Number(row.projectedReceber.toFixed(2)),
+        projectedPagar: Number(row.projectedPagar.toFixed(2)),
+      };
+    });
+
+    const includeEmptyRaw = (query.includeEmpty || '').trim().toLowerCase();
+    const includeEmpty = includeEmptyRaw === '1' || includeEmptyRaw === 'true' || includeEmptyRaw === 'yes';
+    const filteredRows = includeEmpty
+      ? rows
+      : rows.filter(
+          (row) =>
+            row.salesInflow !== 0 ||
+            row.contasReceberPaid !== 0 ||
+            row.contasPagarPaid !== 0 ||
+            row.projectedReceber !== 0 ||
+            row.projectedPagar !== 0 ||
+            row.realizedNet !== 0 ||
+            row.projectedNet !== 0
+        );
+
+    const totals = filteredRows.reduce(
+      (acc, row) => {
+        acc.realizedInflow += row.salesInflow + row.contasReceberPaid;
+        acc.realizedOutflow += row.contasPagarPaid;
+        acc.realizedNet += row.realizedNet;
+        acc.projectedReceber += row.projectedReceber;
+        acc.projectedPagar += row.projectedPagar;
+        acc.projectedNet += row.projectedNet;
+        return acc;
+      },
+      {
+        realizedInflow: 0,
+        realizedOutflow: 0,
+        realizedNet: 0,
+        projectedReceber: 0,
+        projectedPagar: 0,
+        projectedNet: 0,
+      }
+    );
+
+    return reply.status(200).send({
+      period: {
+        start: start.toISOString().slice(0, 10),
+        end: end.toISOString().slice(0, 10),
+      },
+      totals: {
+        realizedInflow: Number(totals.realizedInflow.toFixed(2)),
+        realizedOutflow: Number(totals.realizedOutflow.toFixed(2)),
+        realizedNet: Number(totals.realizedNet.toFixed(2)),
+        projectedReceber: Number(totals.projectedReceber.toFixed(2)),
+        projectedPagar: Number(totals.projectedPagar.toFixed(2)),
+        projectedNet: Number(totals.projectedNet.toFixed(2)),
+      },
+      rows: filteredRows,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao gerar fluxo de caixa');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/categorias - Lista categorias financeiras
+server.get('/financeiro/categorias', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as { active?: string };
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const activeRaw = (query.active || '').trim().toLowerCase();
+    const activeFilter = activeRaw === '' ? null : !(activeRaw === '0' || activeRaw === 'false' || activeRaw === 'no');
+
+    const rows = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      code: string;
+      name: string;
+      description: string | null;
+      is_active: boolean;
+      usage_count: number;
+      created_at: Date;
+      updated_at: Date;
+    }>>(
+      `
+      SELECT
+        fc.id,
+        fc.code,
+        fc.name,
+        fc.description,
+        fc.is_active,
+        COALESCE((
+          SELECT COUNT(*)::int
+          FROM financeiro_contas c
+          WHERE c.category IS NOT NULL
+            AND UPPER(TRIM(c.category)) = UPPER(TRIM(fc.name))
+        ), 0) AS usage_count,
+        fc.created_at,
+        fc.updated_at
+      FROM financeiro_categorias fc
+      WHERE ($1::boolean IS NULL OR fc.is_active = $1::boolean)
+      ORDER BY fc.name ASC
+      `,
+      activeFilter
+    );
+
+    return reply.status(200).send({
+      total: rows.length,
+      rows: rows.map((row) => ({
+        id: row.id,
+        code: row.code,
+        name: row.name,
+        description: row.description,
+        isActive: row.is_active,
+        usageCount: Number(row.usage_count || 0),
+        createdAt: row.created_at.toISOString(),
+        updatedAt: row.updated_at.toISOString(),
+      })),
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao listar categorias financeiras');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /financeiro/categorias - Cadastra categoria financeira
+server.post('/financeiro/categorias', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as {
+    code?: string;
+    name: string;
+    description?: string | null;
+    isActive?: boolean;
+  };
+
+  let code = (body.code || '').trim().toUpperCase();
+  const name = (body.name || '').trim();
+  const description = (body.description || '').trim() || null;
+  const isActive = body.isActive !== undefined ? Boolean(body.isActive) : true;
+
+  if (!name) return reply.status(400).send({ error: 'name e obrigatorio' });
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    await ensureFinanceiroCategoriasTable();
+    if (!code) {
+      code = await getNextFinanceCode('financeiro_categorias', 'CAT');
+    }
+    const duplicated = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+      `SELECT id FROM financeiro_categorias WHERE UPPER(name) = UPPER($1) LIMIT 1`,
+      name
+    );
+    if (duplicated[0]) return reply.status(409).send({ error: 'Categoria financeira ja cadastrada' });
+    const duplicatedCode = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+      `SELECT id FROM financeiro_categorias WHERE UPPER(code) = UPPER($1) LIMIT 1`,
+      code
+    );
+    if (duplicatedCode[0]) return reply.status(409).send({ error: 'Codigo de categoria financeira ja cadastrado' });
+
+    const id = `cat_${crypto.randomUUID().slice(0, 12)}`;
+    await prisma.$executeRawUnsafe(
+      `
+      INSERT INTO financeiro_categorias (id, code, name, description, is_active)
+      VALUES ($1, $2, $3, $4, $5)
+      `,
+      id,
+      code,
+      name,
+      description,
+      isActive
+    );
+
+    return reply.status(201).send({ message: 'Categoria financeira cadastrada', id });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao cadastrar categoria financeira');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// PATCH /financeiro/categorias/:id - Atualiza categoria financeira
+server.patch('/financeiro/categorias/:id', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const params = request.params as { id: string };
+  const body = (request.body || {}) as {
+    code?: string;
+    name?: string;
+    description?: string | null;
+    isActive?: boolean;
+  };
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const existing = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      code: string;
+      name: string;
+      description: string | null;
+      is_active: boolean;
+    }>>(
+      `SELECT id, code, name, description, is_active FROM financeiro_categorias WHERE id = $1 LIMIT 1`,
+      params.id
+    );
+    if (!existing[0]) return reply.status(404).send({ error: 'Categoria financeira nao encontrada' });
+
+    const nextCode = body.code !== undefined ? body.code.trim().toUpperCase() : existing[0].code;
+    const nextName = body.name !== undefined ? body.name.trim() : existing[0].name;
+    const nextDescription = body.description !== undefined ? ((body.description || '').trim() || null) : existing[0].description;
+    const nextIsActive = body.isActive !== undefined ? Boolean(body.isActive) : existing[0].is_active;
+
+    if (!nextCode) return reply.status(400).send({ error: 'code nao pode ficar vazio' });
+    if (!nextName) return reply.status(400).send({ error: 'name nao pode ficar vazio' });
+    const duplicatedCode = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+      `SELECT id FROM financeiro_categorias WHERE UPPER(code) = UPPER($1) AND id <> $2 LIMIT 1`,
+      nextCode,
+      params.id
+    );
+    if (duplicatedCode[0]) return reply.status(409).send({ error: 'Ja existe categoria financeira com esse codigo' });
+
+    const duplicated = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+      `SELECT id FROM financeiro_categorias WHERE UPPER(name) = UPPER($1) AND id <> $2 LIMIT 1`,
+      nextName,
+      params.id
+    );
+    if (duplicated[0]) return reply.status(409).send({ error: 'Ja existe categoria financeira com esse nome' });
+
+    if (!nextIsActive) {
+      const inUse = await prisma.$queryRawUnsafe<Array<{ count: number }>>(
+        `
+        SELECT COUNT(*)::int AS count
+        FROM financeiro_contas
+        WHERE category IS NOT NULL
+          AND UPPER(TRIM(category)) = UPPER(TRIM($1))
+          AND status IN ('ABERTO', 'VENCIDO')
+        `,
+        nextName
+      );
+      if (Number(inUse[0]?.count || 0) > 0) {
+        return reply.status(409).send({
+          error: 'Nao e possivel inativar categoria com contas abertas/vencidas vinculadas',
+        });
+      }
+    }
+
+    await prisma.$executeRawUnsafe(
+      `
+      UPDATE financeiro_categorias
+      SET code = $2, name = $3, description = $4, is_active = $5, updated_at = NOW()
+      WHERE id = $1
+      `,
+      params.id,
+      nextCode,
+      nextName,
+      nextDescription,
+      nextIsActive
+    );
+
+    return reply.status(200).send({ message: 'Categoria financeira atualizada' });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao atualizar categoria financeira');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/plano-contas - Lista plano de contas
+server.get('/financeiro/plano-contas', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as { kind?: string; active?: string };
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const kind = query.kind ? normalizeContaKind(query.kind) : null;
+    const activeRaw = (query.active || '').trim().toLowerCase();
+    const activeFilter = activeRaw === '' ? null : !(activeRaw === '0' || activeRaw === 'false' || activeRaw === 'no');
+
+    const rows = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      code: string;
+      name: string;
+      kind: FinanceiroContaKind;
+      parent_id: string | null;
+      is_active: boolean;
+      created_at: Date;
+      updated_at: Date;
+    }>>(
+      `
+      SELECT id, code, name, kind, parent_id, is_active, created_at, updated_at
+      FROM financeiro_plano_contas
+      WHERE ($1::text IS NULL OR kind = $1::text)
+        AND ($2::boolean IS NULL OR is_active = $2::boolean)
+      ORDER BY code ASC, name ASC
+      `,
+      kind,
+      activeFilter
+    );
+
+    return reply.status(200).send({
+      total: rows.length,
+      rows: rows.map((row) => ({
+        id: row.id,
+        code: row.code,
+        name: row.name,
+        kind: row.kind,
+        parentId: row.parent_id,
+        isActive: row.is_active,
+        createdAt: row.created_at.toISOString(),
+        updatedAt: row.updated_at.toISOString(),
+      })),
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao listar plano de contas');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /financeiro/plano-contas - Cadastra conta contábil
+server.post('/financeiro/plano-contas', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as {
+    code?: string;
+    name: string;
+    kind: string;
+    parentId?: string | null;
+    isActive?: boolean;
+  };
+
+  let code = (body.code || '').trim().toUpperCase();
+  const name = (body.name || '').trim();
+  const kind = normalizeContaKind(body.kind);
+  const parentId = (body.parentId || '').trim() || null;
+  const isActive = body.isActive !== undefined ? Boolean(body.isActive) : true;
+
+  if (!name) return reply.status(400).send({ error: 'name e obrigatorio' });
+  if (!kind) return reply.status(400).send({ error: 'kind deve ser RECEBER ou PAGAR' });
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    if (!code) {
+      code = await getNextFinanceCode('financeiro_plano_contas', kind === 'RECEBER' ? 'PCR' : 'PCP');
+    }
+    if (parentId) {
+      const parent = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+        `SELECT id FROM financeiro_plano_contas WHERE id = $1 LIMIT 1`,
+        parentId
+      );
+      if (!parent[0]) return reply.status(400).send({ error: 'parentId invalido' });
+    }
+
+    const id = `pc_${crypto.randomUUID().slice(0, 12)}`;
+    await prisma.$executeRawUnsafe(
+      `
+      INSERT INTO financeiro_plano_contas (id, code, name, kind, parent_id, is_active)
+      VALUES ($1, $2, $3, $4, $5, $6)
+      `,
+      id,
+      code,
+      name,
+      kind,
+      parentId,
+      isActive
+    );
+
+    return reply.status(201).send({ message: 'Plano de contas cadastrado', id });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao cadastrar plano de contas');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// PATCH /financeiro/plano-contas/:id - Atualiza plano de contas
+server.patch('/financeiro/plano-contas/:id', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const params = request.params as { id: string };
+  const body = (request.body || {}) as {
+    code?: string;
+    name?: string;
+    parentId?: string | null;
+    isActive?: boolean;
+  };
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const existing = await prisma.$queryRawUnsafe<Array<{ id: string; code: string; name: string; parent_id: string | null; is_active: boolean }>>(
+      `SELECT id, code, name, parent_id, is_active FROM financeiro_plano_contas WHERE id = $1 LIMIT 1`,
+      params.id
+    );
+    if (!existing[0]) return reply.status(404).send({ error: 'Plano de contas nao encontrado' });
+
+    const nextCode = body.code !== undefined ? body.code.trim().toUpperCase() : existing[0].code;
+    const nextName = body.name !== undefined ? body.name.trim() : existing[0].name;
+    const nextParentId = body.parentId !== undefined ? ((body.parentId || '').trim() || null) : existing[0].parent_id;
+    const nextIsActive = body.isActive !== undefined ? Boolean(body.isActive) : existing[0].is_active;
+
+    if (!nextCode) return reply.status(400).send({ error: 'code nao pode ficar vazio' });
+    if (!nextName) return reply.status(400).send({ error: 'name nao pode ficar vazio' });
+    if (nextParentId) {
+      if (nextParentId === params.id) return reply.status(400).send({ error: 'parentId nao pode ser a propria conta' });
+      const parent = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+        `SELECT id FROM financeiro_plano_contas WHERE id = $1 LIMIT 1`,
+        nextParentId
+      );
+      if (!parent[0]) return reply.status(400).send({ error: 'parentId invalido' });
+    }
+
+    await prisma.$executeRawUnsafe(
+      `
+      UPDATE financeiro_plano_contas
+      SET code = $2, name = $3, parent_id = $4, is_active = $5, updated_at = NOW()
+      WHERE id = $1
+      `,
+      params.id,
+      nextCode,
+      nextName,
+      nextParentId,
+      nextIsActive
+    );
+
+    return reply.status(200).send({ message: 'Plano de contas atualizado' });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao atualizar plano de contas');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/centros-custo - Lista centros de custo
+server.get('/financeiro/centros-custo', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as { active?: string };
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const activeRaw = (query.active || '').trim().toLowerCase();
+    const activeFilter = activeRaw === '' ? null : !(activeRaw === '0' || activeRaw === 'false' || activeRaw === 'no');
+
+    const rows = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      code: string;
+      name: string;
+      description: string | null;
+      is_active: boolean;
+      created_at: Date;
+      updated_at: Date;
+    }>>(
+      `
+      SELECT id, code, name, description, is_active, created_at, updated_at
+      FROM financeiro_centros_custo
+      WHERE ($1::boolean IS NULL OR is_active = $1::boolean)
+      ORDER BY code ASC, name ASC
+      `,
+      activeFilter
+    );
+
+    return reply.status(200).send({
+      total: rows.length,
+      rows: rows.map((row) => ({
+        id: row.id,
+        code: row.code,
+        name: row.name,
+        description: row.description,
+        isActive: row.is_active,
+        createdAt: row.created_at.toISOString(),
+        updatedAt: row.updated_at.toISOString(),
+      })),
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao listar centros de custo');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /financeiro/centros-custo - Cadastra centro de custo
+server.post('/financeiro/centros-custo', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as {
+    code?: string;
+    name: string;
+    description?: string;
+    isActive?: boolean;
+  };
+
+  let code = (body.code || '').trim().toUpperCase();
+  const name = (body.name || '').trim();
+  const description = (body.description || '').trim() || null;
+  const isActive = body.isActive !== undefined ? Boolean(body.isActive) : true;
+
+  if (!name) return reply.status(400).send({ error: 'name e obrigatorio' });
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    if (!code) {
+      code = await getNextFinanceCode('financeiro_centros_custo', 'CC');
+    }
+    const id = `cc_${crypto.randomUUID().slice(0, 12)}`;
+    await prisma.$executeRawUnsafe(
+      `
+      INSERT INTO financeiro_centros_custo (id, code, name, description, is_active)
+      VALUES ($1, $2, $3, $4, $5)
+      `,
+      id,
+      code,
+      name,
+      description,
+      isActive
+    );
+    return reply.status(201).send({ message: 'Centro de custo cadastrado', id });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao cadastrar centro de custo');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// PATCH /financeiro/centros-custo/:id - Atualiza centro de custo
+server.patch('/financeiro/centros-custo/:id', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const params = request.params as { id: string };
+  const body = (request.body || {}) as {
+    code?: string;
+    name?: string;
+    description?: string | null;
+    isActive?: boolean;
+  };
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const existing = await prisma.$queryRawUnsafe<Array<{ id: string; code: string; name: string; description: string | null; is_active: boolean }>>(
+      `SELECT id, code, name, description, is_active FROM financeiro_centros_custo WHERE id = $1 LIMIT 1`,
+      params.id
+    );
+    if (!existing[0]) return reply.status(404).send({ error: 'Centro de custo nao encontrado' });
+
+    const nextCode = body.code !== undefined ? body.code.trim().toUpperCase() : existing[0].code;
+    const nextName = body.name !== undefined ? body.name.trim() : existing[0].name;
+    const nextDescription = body.description !== undefined ? ((body.description || '').trim() || null) : existing[0].description;
+    const nextIsActive = body.isActive !== undefined ? Boolean(body.isActive) : existing[0].is_active;
+
+    if (!nextCode) return reply.status(400).send({ error: 'code nao pode ficar vazio' });
+    if (!nextName) return reply.status(400).send({ error: 'name nao pode ficar vazio' });
+
+    await prisma.$executeRawUnsafe(
+      `
+      UPDATE financeiro_centros_custo
+      SET code = $2, name = $3, description = $4, is_active = $5, updated_at = NOW()
+      WHERE id = $1
+      `,
+      params.id,
+      nextCode,
+      nextName,
+      nextDescription,
+      nextIsActive
+    );
+
+    return reply.status(200).send({ message: 'Centro de custo atualizado' });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao atualizar centro de custo');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /financeiro/lancamentos - Lançamento manual (gera conta vinculada)
+server.post('/financeiro/lancamentos', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as {
+    kind: string;
+    description: string;
+    counterparty?: string;
+    category?: string;
+    amount: number | string;
+    dueDate: string;
+    accountId?: string | null;
+    costCenterId?: string | null;
+    notes?: string;
+  };
+
+  const kind = normalizeContaKind(body.kind);
+  const description = (body.description || '').trim();
+  const dueDate = (body.dueDate || '').trim();
+  const amount = parseMoneyValue(body.amount, NaN);
+  const accountId = (body.accountId || '').trim() || null;
+  const costCenterId = (body.costCenterId || '').trim() || null;
+  const category = body.category?.trim() || null;
+  const createdBy = request.user?.userId || null;
+
+  if (!kind) return reply.status(400).send({ error: 'kind deve ser RECEBER ou PAGAR' });
+  if (!description) return reply.status(400).send({ error: 'description e obrigatorio' });
+  if (!dueDate) return reply.status(400).send({ error: 'dueDate e obrigatorio' });
+  if (!Number.isFinite(amount) || amount <= 0) return reply.status(400).send({ error: 'amount deve ser maior que zero' });
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    await validateFinanceiroStructureRefs(accountId, costCenterId);
+    const normalizedCategory = await validateFinanceiroCategoryRef(category);
+
+    const parsedDueDate = parseDateOnlyLocal(dueDate);
+    await assertFinanceMonthOpen(parsedDueDate, 'Lançamento manual');
+    const lancamentoId = `lanc_${crypto.randomUUID().slice(0, 12)}`;
+    const contaId = `conta_${crypto.randomUUID().slice(0, 12)}`;
+    const normalizedAmount = Number(amount.toFixed(2));
+
+    await prisma.$executeRawUnsafe(
+      `
+      INSERT INTO financeiro_lancamentos (
+        id, kind, description, counterparty, category, amount, due_date, account_id, cost_center_id, status, notes, created_by
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7::date, $8, $9, 'ABERTO', $10, $11)
+      `,
+      lancamentoId,
+      kind,
+      description,
+      body.counterparty?.trim() || null,
+      normalizedCategory,
+      normalizedAmount,
+      parsedDueDate.toISOString().slice(0, 10),
+      accountId,
+      costCenterId,
+      body.notes?.trim() || null,
+      createdBy
+    );
+
+    await prisma.$executeRawUnsafe(
+      `
+      INSERT INTO financeiro_contas (
+        id, kind, description, counterparty, category, status, amount, due_date,
+        account_id, cost_center_id, source_type, source_id, notes, created_by, updated_at
+      )
+      VALUES ($1, $2, $3, $4, $5, 'ABERTO', $6, $7::date, $8, $9, 'LANCAMENTO_MANUAL', $10, $11, $12, NOW())
+      `,
+      contaId,
+      kind,
+      description,
+      body.counterparty?.trim() || null,
+      normalizedCategory,
+      normalizedAmount,
+      parsedDueDate.toISOString().slice(0, 10),
+      accountId,
+      costCenterId,
+      lancamentoId,
+      body.notes?.trim() || null,
+      createdBy
+    );
+
+    return reply.status(201).send({
+      message: 'Lancamento manual criado e vinculado a conta financeira',
+      lancamentoId,
+      contaId,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao criar lancamento manual financeiro');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/lancamentos - Lista lançamentos manuais
+server.get('/financeiro/lancamentos', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as {
+    kind?: string;
+    status?: string;
+    startDate?: string;
+    endDate?: string;
+    limit?: string;
+  };
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    await syncFinanceiroOverdueStatuses();
+    const kind = normalizeContaKind(query.kind);
+    const status = query.status ? normalizeContaStatus(query.status) : null;
+    const startDate = query.startDate ? parseDateOnlyLocal(query.startDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+    const endDate = query.endDate ? parseDateOnlyLocal(query.endDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+    const limit = Math.max(1, Math.min(4000, Number(query.limit || 1200)));
+
+    startDate.setHours(0, 0, 0, 0);
+    endDate.setHours(23, 59, 59, 999);
+
+    const rows = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      kind: FinanceiroContaKind;
+      description: string;
+      counterparty: string | null;
+      category: string | null;
+      amount: string | number;
+      due_date: Date;
+      account_id: string | null;
+      account_code: string | null;
+      account_name: string | null;
+      cost_center_id: string | null;
+      center_code: string | null;
+      center_name: string | null;
+      status: FinanceiroContaStatus;
+      notes: string | null;
+      created_by: string | null;
+      created_at: Date;
+      updated_at: Date;
+    }>>(
+      `
+      SELECT
+        l.id, l.kind, l.description, l.counterparty, l.category, l.amount, l.due_date,
+        l.account_id, pc.code AS account_code, pc.name AS account_name,
+        l.cost_center_id, cc.code AS center_code, cc.name AS center_name,
+        l.status, l.notes, l.created_by, l.created_at, l.updated_at
+      FROM financeiro_lancamentos l
+      LEFT JOIN financeiro_plano_contas pc ON pc.id = l.account_id
+      LEFT JOIN financeiro_centros_custo cc ON cc.id = l.cost_center_id
+      WHERE l.due_date BETWEEN $1::date AND $2::date
+        AND ($3::text IS NULL OR l.kind = $3::text)
+        AND ($4::text IS NULL OR l.status = $4::text)
+      ORDER BY l.due_date ASC, l.created_at DESC
+      LIMIT $5::int
+      `,
+      startDate.toISOString().slice(0, 10),
+      endDate.toISOString().slice(0, 10),
+      kind,
+      status,
+      limit
+    );
+
+    return reply.status(200).send({
+      total: rows.length,
+      rows: rows.map((row) => ({
+        id: row.id,
+        kind: row.kind,
+        description: row.description,
+        counterparty: row.counterparty,
+        category: row.category,
+        amount: toNumber(row.amount),
+        dueDate: row.due_date.toISOString().slice(0, 10),
+        accountId: row.account_id,
+        accountCode: row.account_code,
+        accountName: row.account_name,
+        costCenterId: row.cost_center_id,
+        costCenterCode: row.center_code,
+        costCenterName: row.center_name,
+        status: row.status,
+        notes: row.notes,
+        createdBy: row.created_by,
+        createdAt: row.created_at.toISOString(),
+        updatedAt: row.updated_at.toISOString(),
+      })),
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao listar lancamentos financeiros');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/estrutura/resumo - Consolidação por plano de contas e centro de custo
+server.get('/financeiro/estrutura/resumo', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as { startDate?: string; endDate?: string };
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    await syncFinanceiroOverdueStatuses();
+    const startDate = query.startDate ? parseDateOnlyLocal(query.startDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+    const endDate = query.endDate ? parseDateOnlyLocal(query.endDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+
+    startDate.setHours(0, 0, 0, 0);
+    endDate.setHours(23, 59, 59, 999);
+
+    const byAccount = await prisma.$queryRawUnsafe<Array<{
+      account_id: string | null;
+      label: string;
+      receber_open: string | number;
+      pagar_open: string | number;
+      paid_receber: string | number;
+      paid_pagar: string | number;
+    }>>(
+      `
+      SELECT
+        c.account_id,
+        COALESCE(pc.code || ' - ' || pc.name, 'SEM PLANO') AS label,
+        COALESCE(SUM(CASE WHEN c.kind = 'RECEBER' AND c.status IN ('ABERTO','VENCIDO') THEN c.amount ELSE 0 END), 0)::numeric(14,2) AS receber_open,
+        COALESCE(SUM(CASE WHEN c.kind = 'PAGAR' AND c.status IN ('ABERTO','VENCIDO') THEN c.amount ELSE 0 END), 0)::numeric(14,2) AS pagar_open,
+        COALESCE(SUM(CASE WHEN c.kind = 'RECEBER' AND c.status = 'PAGO' THEN COALESCE(c.paid_amount, c.amount) ELSE 0 END), 0)::numeric(14,2) AS paid_receber,
+        COALESCE(SUM(CASE WHEN c.kind = 'PAGAR' AND c.status = 'PAGO' THEN COALESCE(c.paid_amount, c.amount) ELSE 0 END), 0)::numeric(14,2) AS paid_pagar
+      FROM financeiro_contas c
+      LEFT JOIN financeiro_plano_contas pc ON pc.id = c.account_id
+      WHERE c.due_date BETWEEN $1::date AND $2::date
+      GROUP BY c.account_id, label
+      ORDER BY label ASC
+      `,
+      startDate.toISOString().slice(0, 10),
+      endDate.toISOString().slice(0, 10)
+    );
+
+    const byCostCenter = await prisma.$queryRawUnsafe<Array<{
+      cost_center_id: string | null;
+      label: string;
+      receber_open: string | number;
+      pagar_open: string | number;
+      paid_receber: string | number;
+      paid_pagar: string | number;
+    }>>(
+      `
+      SELECT
+        c.cost_center_id,
+        COALESCE(cc.code || ' - ' || cc.name, 'SEM CENTRO') AS label,
+        COALESCE(SUM(CASE WHEN c.kind = 'RECEBER' AND c.status IN ('ABERTO','VENCIDO') THEN c.amount ELSE 0 END), 0)::numeric(14,2) AS receber_open,
+        COALESCE(SUM(CASE WHEN c.kind = 'PAGAR' AND c.status IN ('ABERTO','VENCIDO') THEN c.amount ELSE 0 END), 0)::numeric(14,2) AS pagar_open,
+        COALESCE(SUM(CASE WHEN c.kind = 'RECEBER' AND c.status = 'PAGO' THEN COALESCE(c.paid_amount, c.amount) ELSE 0 END), 0)::numeric(14,2) AS paid_receber,
+        COALESCE(SUM(CASE WHEN c.kind = 'PAGAR' AND c.status = 'PAGO' THEN COALESCE(c.paid_amount, c.amount) ELSE 0 END), 0)::numeric(14,2) AS paid_pagar
+      FROM financeiro_contas c
+      LEFT JOIN financeiro_centros_custo cc ON cc.id = c.cost_center_id
+      WHERE c.due_date BETWEEN $1::date AND $2::date
+      GROUP BY c.cost_center_id, label
+      ORDER BY label ASC
+      `,
+      startDate.toISOString().slice(0, 10),
+      endDate.toISOString().slice(0, 10)
+    );
+
+    const stats = await prisma.$queryRawUnsafe<Array<{ total_plano: number; total_centro: number; total_lancamentos: number }>>(
+      `
+      SELECT
+        (SELECT COUNT(*)::int FROM financeiro_plano_contas WHERE is_active = TRUE) AS total_plano,
+        (SELECT COUNT(*)::int FROM financeiro_centros_custo WHERE is_active = TRUE) AS total_centro,
+        (SELECT COUNT(*)::int FROM financeiro_lancamentos WHERE due_date BETWEEN $1::date AND $2::date) AS total_lancamentos
+      `,
+      startDate.toISOString().slice(0, 10),
+      endDate.toISOString().slice(0, 10)
+    );
+
+    return reply.status(200).send({
+      period: {
+        start: startDate.toISOString().slice(0, 10),
+        end: endDate.toISOString().slice(0, 10),
+      },
+      stats: {
+        totalPlanoAtivo: stats[0]?.total_plano || 0,
+        totalCentroAtivo: stats[0]?.total_centro || 0,
+        totalLancamentos: stats[0]?.total_lancamentos || 0,
+      },
+      byAccount: byAccount.map((row) => ({
+        accountId: row.account_id,
+        label: row.label,
+        outstandingReceber: toNumber(row.receber_open),
+        outstandingPagar: toNumber(row.pagar_open),
+        paidReceber: toNumber(row.paid_receber),
+        paidPagar: toNumber(row.paid_pagar),
+      })),
+      byCostCenter: byCostCenter.map((row) => ({
+        costCenterId: row.cost_center_id,
+        label: row.label,
+        outstandingReceber: toNumber(row.receber_open),
+        outstandingPagar: toNumber(row.pagar_open),
+        paidReceber: toNumber(row.paid_receber),
+        paidPagar: toNumber(row.paid_pagar),
+      })),
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao consolidar estrutura financeira');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/orcamento - Orçamento mensal
+server.get('/financeiro/orcamento', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as { year?: string; month?: string };
+  const now = new Date();
+  const year = Number(query.year || now.getFullYear());
+  const month = Number(query.month || now.getMonth() + 1);
+
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    return reply.status(400).send({ error: 'Parâmetros year/month inválidos' });
+  }
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const rows = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      year: number;
+      month: number;
+      kind: FinanceiroContaKind;
+      account_id: string | null;
+      account_code: string | null;
+      account_name: string | null;
+      cost_center_id: string | null;
+      center_code: string | null;
+      center_name: string | null;
+      planned_amount: string | number;
+      notes: string | null;
+    }>>(
+      `
+      SELECT
+        o.id, o.year, o.month, o.kind,
+        o.account_id, pc.code AS account_code, pc.name AS account_name,
+        o.cost_center_id, cc.code AS center_code, cc.name AS center_name,
+        o.planned_amount, o.notes
+      FROM financeiro_orcamentos_mensais o
+      LEFT JOIN financeiro_plano_contas pc ON pc.id = o.account_id
+      LEFT JOIN financeiro_centros_custo cc ON cc.id = o.cost_center_id
+      WHERE o.year = $1 AND o.month = $2
+      ORDER BY o.kind, account_code NULLS LAST, center_code NULLS LAST, o.id
+      `,
+      year,
+      month
+    );
+
+    const totals = rows.reduce(
+      (acc, row) => {
+        const value = toNumber(row.planned_amount);
+        if (row.kind === 'RECEBER') acc.receber += value;
+        if (row.kind === 'PAGAR') acc.pagar += value;
+        return acc;
+      },
+      { receber: 0, pagar: 0 }
+    );
+
+    return reply.status(200).send({
+      period: { year, month },
+      totals: {
+        receber: Number(totals.receber.toFixed(2)),
+        pagar: Number(totals.pagar.toFixed(2)),
+        net: Number((totals.receber - totals.pagar).toFixed(2)),
+      },
+      rows: rows.map((row) => ({
+        id: row.id,
+        year: row.year,
+        month: row.month,
+        kind: row.kind,
+        accountId: row.account_id,
+        accountCode: row.account_code,
+        accountName: row.account_name,
+        costCenterId: row.cost_center_id,
+        costCenterCode: row.center_code,
+        costCenterName: row.center_name,
+        plannedAmount: toNumber(row.planned_amount),
+        notes: row.notes,
+      })),
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao listar orçamento mensal');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /financeiro/orcamento - Upsert de orçamento mensal
+server.post('/financeiro/orcamento', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as {
+    year: number | string;
+    month: number | string;
+    kind: string;
+    accountId?: string | null;
+    costCenterId?: string | null;
+    plannedAmount: number | string;
+    notes?: string;
+  };
+
+  const year = Number(body.year);
+  const month = Number(body.month);
+  const kind = normalizeContaKind(body.kind);
+  const plannedAmount = Number(parseMoneyValue(body.plannedAmount, NaN).toFixed(2));
+  const accountId = (body.accountId || '').trim() || null;
+  const costCenterId = (body.costCenterId || '').trim() || null;
+
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    return reply.status(400).send({ error: 'year/month inválidos' });
+  }
+  if (!kind) return reply.status(400).send({ error: 'kind deve ser RECEBER ou PAGAR' });
+  if (!Number.isFinite(plannedAmount) || plannedAmount < 0) {
+    return reply.status(400).send({ error: 'plannedAmount inválido' });
+  }
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    await validateFinanceiroStructureRefs(accountId, costCenterId);
+    const closed = await isFinanceMonthClosed(year, month);
+    if (closed) return reply.status(409).send({ error: 'Período fechado para orçamento' });
+
+    const id = `orc_${crypto.randomUUID().slice(0, 12)}`;
+    await prisma.$executeRawUnsafe(
+      `
+      INSERT INTO financeiro_orcamentos_mensais (
+        id, year, month, kind, account_id, cost_center_id, planned_amount, notes, created_by
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      ON CONFLICT (year, month, kind, account_id, cost_center_id)
+      DO UPDATE SET planned_amount = EXCLUDED.planned_amount, notes = EXCLUDED.notes, updated_at = NOW()
+      `,
+      id,
+      year,
+      month,
+      kind,
+      accountId,
+      costCenterId,
+      plannedAmount,
+      (body.notes || '').trim() || null,
+      request.user?.userId || null
+    );
+
+    return reply.status(201).send({ message: 'Orçamento salvo com sucesso' });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao salvar orçamento mensal');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/orcamento-vs-realizado - Comparativo orçamento x realizado
+server.get('/financeiro/orcamento-vs-realizado', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as { startDate?: string; endDate?: string };
+  const startDate = query.startDate ? parseDateOnlyLocal(query.startDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+  const endDate = query.endDate ? parseDateOnlyLocal(query.endDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+
+  if (endDate < startDate) {
+    return reply.status(400).send({ error: 'endDate deve ser >= startDate' });
+  }
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const startYear = startDate.getFullYear();
+    const startMonth = startDate.getMonth() + 1;
+    const endYear = endDate.getFullYear();
+    const endMonth = endDate.getMonth() + 1;
+
+    const budget = await prisma.$queryRawUnsafe<Array<{ receber: string | number; pagar: string | number }>>(
+      `
+      SELECT
+        COALESCE(SUM(CASE WHEN kind = 'RECEBER' THEN planned_amount ELSE 0 END), 0)::numeric(14,2) AS receber,
+        COALESCE(SUM(CASE WHEN kind = 'PAGAR' THEN planned_amount ELSE 0 END), 0)::numeric(14,2) AS pagar
+      FROM financeiro_orcamentos_mensais
+      WHERE (year > $1 OR (year = $1 AND month >= $2))
+        AND (year < $3 OR (year = $3 AND month <= $4))
+      `,
+      startYear,
+      startMonth,
+      endYear,
+      endMonth
+    );
+
+    const realized = await prisma.$queryRawUnsafe<Array<{ receber: string | number; pagar: string | number }>>(
+      `
+      SELECT
+        COALESCE(SUM(CASE WHEN kind = 'RECEBER' AND status = 'PAGO' THEN COALESCE(paid_amount, amount) ELSE 0 END), 0)::numeric(14,2) AS receber,
+        COALESCE(SUM(CASE WHEN kind = 'PAGAR' AND status = 'PAGO' THEN COALESCE(paid_amount, amount) ELSE 0 END), 0)::numeric(14,2) AS pagar
+      FROM financeiro_contas
+      WHERE due_date BETWEEN $1::date AND $2::date
+      `,
+      startDate.toISOString().slice(0, 10),
+      endDate.toISOString().slice(0, 10)
+    );
+
+    const plannedReceber = toNumber(budget[0]?.receber);
+    const plannedPagar = toNumber(budget[0]?.pagar);
+    const realReceber = toNumber(realized[0]?.receber);
+    const realPagar = toNumber(realized[0]?.pagar);
+
+    return reply.status(200).send({
+      period: {
+        start: startDate.toISOString().slice(0, 10),
+        end: endDate.toISOString().slice(0, 10),
+      },
+      planned: {
+        receber: Number(plannedReceber.toFixed(2)),
+        pagar: Number(plannedPagar.toFixed(2)),
+        net: Number((plannedReceber - plannedPagar).toFixed(2)),
+      },
+      realized: {
+        receber: Number(realReceber.toFixed(2)),
+        pagar: Number(realPagar.toFixed(2)),
+        net: Number((realReceber - realPagar).toFixed(2)),
+      },
+      variance: {
+        receber: Number((realReceber - plannedReceber).toFixed(2)),
+        pagar: Number((realPagar - plannedPagar).toFixed(2)),
+        net: Number(((realReceber - realPagar) - (plannedReceber - plannedPagar)).toFixed(2)),
+      },
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro no orçamento vs realizado');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/fechamento-status - Status do fechamento mensal
+server.get('/financeiro/fechamento-status', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as { year?: string; month?: string };
+  const now = new Date();
+  const year = Number(query.year || now.getFullYear());
+  const month = Number(query.month || now.getMonth() + 1);
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const row = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      year: number;
+      month: number;
+      status: string;
+      closed_by: string | null;
+      closed_at: Date | null;
+      notes: string | null;
+    }>>(
+      `
+      SELECT id, year, month, status, closed_by, closed_at, notes
+      FROM financeiro_fechamentos_mensais
+      WHERE year = $1 AND month = $2
+      LIMIT 1
+      `,
+      year,
+      month
+    );
+
+    return reply.status(200).send({
+      year,
+      month,
+      status: row[0]?.status || 'ABERTO',
+      closedBy: row[0]?.closed_by || null,
+      closedAt: row[0]?.closed_at ? row[0].closed_at.toISOString() : null,
+      notes: row[0]?.notes || null,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao consultar fechamento mensal');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /financeiro/fechamento/close - Fecha período mensal
+server.post('/financeiro/fechamento/close', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as { year: number | string; month: number | string; notes?: string };
+  const year = Number(body.year);
+  const month = Number(body.month);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    return reply.status(400).send({ error: 'year/month inválidos' });
+  }
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const id = `close_${year}_${String(month).padStart(2, '0')}`;
+    await prisma.$executeRawUnsafe(
+      `
+      INSERT INTO financeiro_fechamentos_mensais (id, year, month, status, closed_by, closed_at, notes)
+      VALUES ($1, $2, $3, 'FECHADO', $4, NOW(), $5)
+      ON CONFLICT (year, month)
+      DO UPDATE SET status = 'FECHADO', closed_by = EXCLUDED.closed_by, closed_at = NOW(), notes = EXCLUDED.notes, updated_at = NOW()
+      `,
+      id,
+      year,
+      month,
+      request.user?.userId || null,
+      (body.notes || '').trim() || null
+    );
+    return reply.status(200).send({ message: `Período ${String(month).padStart(2, '0')}/${year} fechado` });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao fechar período mensal');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /financeiro/fechamento/reopen - Reabre período mensal
+server.post('/financeiro/fechamento/reopen', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as { year: number | string; month: number | string; notes?: string };
+  const year = Number(body.year);
+  const month = Number(body.month);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    return reply.status(400).send({ error: 'year/month inválidos' });
+  }
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    await prisma.$executeRawUnsafe(
+      `
+      INSERT INTO financeiro_fechamentos_mensais (id, year, month, status, closed_by, closed_at, notes)
+      VALUES ($1, $2, $3, 'ABERTO', NULL, NULL, $4)
+      ON CONFLICT (year, month)
+      DO UPDATE SET status = 'ABERTO', closed_by = NULL, closed_at = NULL, notes = EXCLUDED.notes, updated_at = NOW()
+      `,
+      `close_${year}_${String(month).padStart(2, '0')}`,
+      year,
+      month,
+      (body.notes || '').trim() || null
+    );
+    return reply.status(200).send({ message: `Período ${String(month).padStart(2, '0')}/${year} reaberto` });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao reabrir período mensal');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/cobranca/receber - Carteira de cobrança para contas a receber
+server.get('/financeiro/cobranca/receber', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as { startDate?: string; endDate?: string; onlyOverdue?: string; limit?: string };
+  const startDate = query.startDate ? parseDateOnlyLocal(query.startDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+  const endDate = query.endDate ? parseDateOnlyLocal(query.endDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+  const onlyOverdueRaw = (query.onlyOverdue || '').trim().toLowerCase();
+  const onlyOverdue = onlyOverdueRaw === '1' || onlyOverdueRaw === 'true' || onlyOverdueRaw === 'yes';
+  const limit = Math.max(1, Math.min(2000, Number(query.limit || 500)));
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    await syncFinanceiroOverdueStatuses();
+
+    const rows = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      description: string;
+      counterparty: string | null;
+      amount: string | number;
+      due_date: Date;
+      status: FinanceiroContaStatus;
+      last_contact_at: Date | null;
+      contacts: number;
+    }>>(
+      `
+      SELECT
+        c.id, c.description, c.counterparty, c.amount, c.due_date, c.status,
+        MAX(h.created_at) AS last_contact_at,
+        COUNT(h.id)::int AS contacts
+      FROM financeiro_contas c
+      LEFT JOIN financeiro_cobranca_historico h ON h.conta_id = c.id
+      WHERE c.kind = 'RECEBER'
+        AND c.status IN ('ABERTO', 'VENCIDO')
+        AND c.due_date BETWEEN $1::date AND $2::date
+        AND ($3::boolean = FALSE OR c.status = 'VENCIDO')
+      GROUP BY c.id, c.description, c.counterparty, c.amount, c.due_date, c.status
+      ORDER BY c.status DESC, c.due_date ASC
+      LIMIT $4::int
+      `,
+      startDate.toISOString().slice(0, 10),
+      endDate.toISOString().slice(0, 10),
+      onlyOverdue,
+      limit
+    );
+
+    return reply.status(200).send({
+      total: rows.length,
+      rows: rows.map((row) => ({
+        id: row.id,
+        description: row.description,
+        counterparty: row.counterparty,
+        amount: toNumber(row.amount),
+        dueDate: row.due_date.toISOString().slice(0, 10),
+        status: row.status,
+        contacts: Number(row.contacts || 0),
+        lastContactAt: row.last_contact_at ? row.last_contact_at.toISOString() : null,
+      })),
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao listar carteira de cobrança');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /financeiro/cobranca/receber/:id/registrar-contato - Registro de contato de cobrança
+server.post('/financeiro/cobranca/receber/:id/registrar-contato', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const params = request.params as { id: string };
+  const body = (request.body || {}) as {
+    channel: 'WHATSAPP' | 'EMAIL' | 'PHONE' | 'MANUAL';
+    note: string;
+    nextActionDate?: string;
+  };
+
+  const channel = (body.channel || 'MANUAL').toUpperCase();
+  const note = (body.note || '').trim();
+  const nextActionDate = (body.nextActionDate || '').trim();
+
+  if (!note) return reply.status(400).send({ error: 'note é obrigatório' });
+  if (!['WHATSAPP', 'EMAIL', 'PHONE', 'MANUAL'].includes(channel)) {
+    return reply.status(400).send({ error: 'channel inválido' });
+  }
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const conta = await prisma.$queryRawUnsafe<Array<{ id: string; kind: FinanceiroContaKind }>>(
+      `SELECT id, kind FROM financeiro_contas WHERE id = $1 LIMIT 1`,
+      params.id
+    );
+    if (!conta[0]) return reply.status(404).send({ error: 'Conta não encontrada' });
+    if (conta[0].kind !== 'RECEBER') {
+      return reply.status(400).send({ error: 'Cobrança disponível apenas para RECEBER' });
+    }
+
+    const id = `cob_${crypto.randomUUID().slice(0, 12)}`;
+    await prisma.$executeRawUnsafe(
+      `
+      INSERT INTO financeiro_cobranca_historico (id, conta_id, channel, note, next_action_date, created_by)
+      VALUES ($1, $2, $3, $4, $5::date, $6)
+      `,
+      id,
+      params.id,
+      channel,
+      note,
+      nextActionDate || null,
+      request.user?.userId || null
+    );
+
+    return reply.status(201).send({ message: 'Contato de cobrança registrado', id });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao registrar contato de cobrança');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/cobranca/receber/:id/historico - Histórico de cobrança por conta
+server.get('/financeiro/cobranca/receber/:id/historico', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const params = request.params as { id: string };
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const rows = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      channel: string;
+      note: string;
+      next_action_date: Date | null;
+      created_by: string | null;
+      created_at: Date;
+    }>>(
+      `
+      SELECT id, channel, note, next_action_date, created_by, created_at
+      FROM financeiro_cobranca_historico
+      WHERE conta_id = $1
+      ORDER BY created_at DESC
+      `,
+      params.id
+    );
+
+    return reply.status(200).send({
+      total: rows.length,
+      rows: rows.map((row) => ({
+        id: row.id,
+        channel: row.channel,
+        note: row.note,
+        nextActionDate: row.next_action_date ? row.next_action_date.toISOString().slice(0, 10) : null,
+        createdBy: row.created_by,
+        createdAt: row.created_at.toISOString(),
+      })),
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao consultar histórico de cobrança');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /financeiro/conciliacao-bancaria/import-csv - Importa extrato bancário em CSV
+server.post('/financeiro/conciliacao-bancaria/import-csv', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as {
+    csvText?: string;
+    delimiter?: string;
+  };
+  const csvText = (body.csvText || '').trim();
+  const delimiter = body.delimiter === ';' ? ';' : ',';
+  if (!csvText) return reply.status(400).send({ error: 'csvText é obrigatório' });
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const lines = csvText.split(/\r?\n/).filter((line) => line.trim().length > 0);
+    if (lines.length < 2) return reply.status(400).send({ error: 'CSV sem dados suficientes' });
+
+    const headers = splitCsvLine(lines[0], delimiter).map((h) => h.trim().toLowerCase());
+    const dateIdx = headers.findIndex((h) => ['date', 'data', 'tx_date'].includes(h));
+    const descIdx = headers.findIndex((h) => ['description', 'descricao', 'histórico', 'historico'].includes(h));
+    const amountIdx = headers.findIndex((h) => ['amount', 'valor'].includes(h));
+    const dirIdx = headers.findIndex((h) => ['direction', 'tipo', 'natureza'].includes(h));
+    const docIdx = headers.findIndex((h) => ['document', 'documento', 'ref', 'referencia'].includes(h));
+
+    if (dateIdx < 0 || descIdx < 0 || amountIdx < 0) {
+      return reply.status(400).send({ error: 'CSV precisa ter colunas de data, descrição e valor' });
+    }
+
+    let imported = 0;
+    for (let i = 1; i < lines.length; i += 1) {
+      const cols = splitCsvLine(lines[i], delimiter);
+      const rawDate = (cols[dateIdx] || '').replace(/\//g, '-').trim();
+      const rawDesc = (cols[descIdx] || '').trim();
+      const rawAmount = (cols[amountIdx] || '').trim();
+      if (!rawDate || !rawDesc || !rawAmount) continue;
+
+      const parsedDate = rawDate.includes('-')
+        ? parseDateOnlyLocal(rawDate.length === 10 ? rawDate : new Date(rawDate).toISOString().slice(0, 10))
+        : null;
+      if (!parsedDate || Number.isNaN(parsedDate.getTime())) continue;
+
+      const amount = Number(parseMoneyValue(rawAmount, NaN).toFixed(2));
+      if (!Number.isFinite(amount) || amount === 0) continue;
+
+      const rawDirection = (dirIdx >= 0 ? cols[dirIdx] || '' : '').trim().toUpperCase();
+      const isOutByLabel =
+        rawDirection.includes('SAI') ||
+        rawDirection.includes('OUT') ||
+        rawDirection.includes('DEBIT') ||
+        rawDirection.includes('PAGAMENTO') ||
+        rawDirection.includes('DESPESA');
+      const direction = isOutByLabel || amount < 0 ? 'OUT' : 'IN';
+      const documentRef = docIdx >= 0 ? (cols[docIdx] || '').trim() || null : null;
+
+      await prisma.$executeRawUnsafe(
+        `
+        INSERT INTO financeiro_extrato_bancario (
+          id, tx_date, description, amount, direction, document_ref, imported_by
+        )
+        VALUES ($1, $2::date, $3, $4, $5, $6, $7)
+        `,
+        `ext_${crypto.randomUUID().slice(0, 12)}`,
+        parsedDate.toISOString().slice(0, 10),
+        rawDesc,
+        Math.abs(amount),
+        direction,
+        documentRef,
+        request.user?.userId || null
+      );
+      imported += 1;
+    }
+
+    return reply.status(201).send({ message: 'Extrato importado', imported });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao importar extrato bancário CSV');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/conciliacao-bancaria/extrato - Lista extrato bancário importado
+// POST /financeiro/conciliacao-bancaria/import-ofx - Importa extrato bancario em OFX
+server.post('/financeiro/conciliacao-bancaria/import-ofx', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as {
+    ofxText?: string;
+    skipDuplicates?: boolean;
+  };
+  const ofxText = (body.ofxText || '').trim();
+  const skipDuplicates = body.skipDuplicates !== false;
+  if (!ofxText) return reply.status(400).send({ error: 'ofxText e obrigatorio' });
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const transactions = parseOfxTransactions(ofxText);
+    if (!transactions.length) {
+      return reply.status(400).send({ error: 'Nenhuma transacao OFX valida encontrada' });
+    }
+
+    let imported = 0;
+    let skipped = 0;
+    for (const tx of transactions) {
+      if (skipDuplicates) {
+        const dup = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+          `
+          SELECT id
+          FROM financeiro_extrato_bancario
+          WHERE tx_date = $1::date
+            AND ABS(amount::numeric - $2::numeric) <= 0.01
+            AND direction = $3
+            AND (
+              ($4::text IS NOT NULL AND document_ref = $4::text)
+              OR (description = $5)
+            )
+          LIMIT 1
+          `,
+          tx.txDate.toISOString().slice(0, 10),
+          tx.amount,
+          tx.direction,
+          tx.documentRef,
+          tx.description
+        );
+        if (dup[0]) {
+          skipped += 1;
+          continue;
+        }
+      }
+
+      await prisma.$executeRawUnsafe(
+        `
+        INSERT INTO financeiro_extrato_bancario (
+          id, tx_date, description, amount, direction, document_ref, imported_by
+        )
+        VALUES ($1, $2::date, $3, $4, $5, $6, $7)
+        `,
+        `ext_${crypto.randomUUID().slice(0, 12)}`,
+        tx.txDate.toISOString().slice(0, 10),
+        tx.description,
+        tx.amount,
+        tx.direction,
+        tx.documentRef,
+        request.user?.userId || null
+      );
+      imported += 1;
+    }
+
+    return reply.status(201).send({
+      message: 'Extrato OFX importado',
+      total: transactions.length,
+      imported,
+      skipped,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao importar extrato OFX');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /financeiro/conciliacao-bancaria/import-json - Importa extrato bancario via payload JSON
+server.post('/financeiro/conciliacao-bancaria/import-json', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as {
+    payload?: unknown;
+    skipDuplicates?: boolean;
+  };
+  const skipDuplicates = body.skipDuplicates !== false;
+  const payload = body.payload;
+  if (!payload || typeof payload !== 'object') {
+    return reply.status(400).send({ error: 'payload JSON e obrigatorio' });
+  }
+
+  const arrayRaw = Array.isArray(payload)
+    ? payload
+    : Array.isArray((payload as Record<string, unknown>).transactions)
+      ? ((payload as Record<string, unknown>).transactions as unknown[])
+      : [];
+  if (!arrayRaw.length) {
+    return reply.status(400).send({ error: 'payload precisa conter uma lista de transacoes' });
+  }
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const transactions = arrayRaw
+      .map((item) => (item && typeof item === 'object' ? normalizeBankTransaction(item as Record<string, unknown>) : null))
+      .filter((item): item is ParsedBankTransaction => item !== null);
+    if (!transactions.length) {
+      return reply.status(400).send({ error: 'Nenhuma transacao valida encontrada no payload' });
+    }
+
+    let imported = 0;
+    let skipped = 0;
+    for (const tx of transactions) {
+      if (skipDuplicates) {
+        const dup = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+          `
+          SELECT id
+          FROM financeiro_extrato_bancario
+          WHERE tx_date = $1::date
+            AND ABS(amount::numeric - $2::numeric) <= 0.01
+            AND direction = $3
+            AND (
+              ($4::text IS NOT NULL AND document_ref = $4::text)
+              OR (description = $5)
+            )
+          LIMIT 1
+          `,
+          tx.txDate.toISOString().slice(0, 10),
+          tx.amount,
+          tx.direction,
+          tx.documentRef,
+          tx.description
+        );
+        if (dup[0]) {
+          skipped += 1;
+          continue;
+        }
+      }
+
+      await prisma.$executeRawUnsafe(
+        `
+        INSERT INTO financeiro_extrato_bancario (
+          id, tx_date, description, amount, direction, document_ref, imported_by
+        )
+        VALUES ($1, $2::date, $3, $4, $5, $6, $7)
+        `,
+        `ext_${crypto.randomUUID().slice(0, 12)}`,
+        tx.txDate.toISOString().slice(0, 10),
+        tx.description,
+        tx.amount,
+        tx.direction,
+        tx.documentRef,
+        request.user?.userId || null
+      );
+      imported += 1;
+    }
+
+    return reply.status(201).send({
+      message: 'Extrato JSON importado',
+      total: transactions.length,
+      imported,
+      skipped,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao importar extrato JSON');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /financeiro/conciliacao-bancaria/import-cnab - Importa retorno CNAB 240/400
+server.post('/financeiro/conciliacao-bancaria/import-cnab', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as {
+    cnabText?: string;
+    layout?: '240' | '400' | 'AUTO';
+    direction?: 'IN' | 'OUT';
+    skipDuplicates?: boolean;
+  };
+  const cnabText = (body.cnabText || '').trim();
+  const layout = (body.layout || 'AUTO').toUpperCase() as '240' | '400' | 'AUTO';
+  const direction = (body.direction || 'IN').toUpperCase() === 'OUT' ? 'OUT' : 'IN';
+  const skipDuplicates = body.skipDuplicates !== false;
+  if (!cnabText) return reply.status(400).send({ error: 'cnabText e obrigatorio' });
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const lines = cnabText
+      .split(/\r?\n/)
+      .map((line) => line.replace(/\r/g, ''))
+      .filter((line) => line.trim().length > 0);
+    if (!lines.length) return reply.status(400).send({ error: 'Arquivo CNAB vazio' });
+
+    const parsedRows: ParsedCnabTransaction[] = [];
+    let invalidLines = 0;
+    for (const line of lines) {
+      const size = line.length;
+      let parsed: ParsedCnabTransaction | null = null;
+      if (layout === '240' || (layout === 'AUTO' && size >= 240 && size < 400)) {
+        parsed = parseCnab240SegmentU(line, direction);
+      } else if (layout === '400' || (layout === 'AUTO' && size >= 400)) {
+        parsed = parseCnab400Detail(line, direction);
+      } else if (layout === 'AUTO') {
+        parsed = parseCnab240SegmentU(line, direction) || parseCnab400Detail(line, direction);
+      }
+
+      if (!parsed) {
+        invalidLines += 1;
+        continue;
+      }
+      parsedRows.push(parsed);
+    }
+
+    if (!parsedRows.length) {
+      return reply.status(400).send({ error: 'Nenhum registro CNAB reconhecido para importacao' });
+    }
+
+    let imported = 0;
+    let skipped = 0;
+    for (const tx of parsedRows) {
+      if (skipDuplicates) {
+        const dup = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+          `
+          SELECT id
+          FROM financeiro_extrato_bancario
+          WHERE tx_date = $1::date
+            AND ABS(amount::numeric - $2::numeric) <= 0.01
+            AND direction = $3
+            AND (
+              ($4::text IS NOT NULL AND document_ref = $4::text)
+              OR (description = $5)
+            )
+          LIMIT 1
+          `,
+          tx.txDate.toISOString().slice(0, 10),
+          tx.amount,
+          tx.direction,
+          tx.documentRef,
+          tx.description
+        );
+        if (dup[0]) {
+          skipped += 1;
+          continue;
+        }
+      }
+
+      await prisma.$executeRawUnsafe(
+        `
+        INSERT INTO financeiro_extrato_bancario (
+          id, tx_date, description, amount, direction, document_ref, imported_by
+        )
+        VALUES ($1, $2::date, $3, $4, $5, $6, $7)
+        `,
+        `ext_${crypto.randomUUID().slice(0, 12)}`,
+        tx.txDate.toISOString().slice(0, 10),
+        tx.description,
+        tx.amount,
+        tx.direction,
+        tx.documentRef,
+        request.user?.userId || null
+      );
+      imported += 1;
+    }
+
+    return reply.status(201).send({
+      message: 'Extrato CNAB importado',
+      layout,
+      direction,
+      total: parsedRows.length,
+      imported,
+      skipped,
+      invalidLines,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao importar extrato CNAB');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+server.get('/financeiro/conciliacao-bancaria/extrato', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as { startDate?: string; endDate?: string; limit?: string };
+  const startDate = query.startDate ? parseDateOnlyLocal(query.startDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+  const endDate = query.endDate ? parseDateOnlyLocal(query.endDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+  const limit = Math.max(1, Math.min(3000, Number(query.limit || 800)));
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const rows = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      tx_date: Date;
+      description: string;
+      amount: string | number;
+      direction: string;
+      document_ref: string | null;
+      imported_by: string | null;
+      imported_at: Date;
+    }>>(
+      `
+      SELECT id, tx_date, description, amount, direction, document_ref, imported_by, imported_at
+      FROM financeiro_extrato_bancario
+      WHERE tx_date BETWEEN $1::date AND $2::date
+      ORDER BY tx_date DESC, imported_at DESC
+      LIMIT $3::int
+      `,
+      startDate.toISOString().slice(0, 10),
+      endDate.toISOString().slice(0, 10),
+      limit
+    );
+
+    return reply.status(200).send({
+      total: rows.length,
+      rows: rows.map((row) => ({
+        id: row.id,
+        txDate: row.tx_date.toISOString().slice(0, 10),
+        description: row.description,
+        amount: toNumber(row.amount),
+        direction: row.direction,
+        documentRef: row.document_ref,
+        importedBy: row.imported_by,
+        importedAt: row.imported_at.toISOString(),
+      })),
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao listar extrato bancário');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/conciliacao-bancaria/resumo - Resumo de match entre extrato e contas pagas
+server.get('/financeiro/conciliacao-bancaria/resumo', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as { startDate?: string; endDate?: string };
+  const startDate = query.startDate ? parseDateOnlyLocal(query.startDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+  const endDate = query.endDate ? parseDateOnlyLocal(query.endDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const rows = await prisma.$queryRawUnsafe<Array<{
+      extrato_total: number;
+      matched_count: number;
+      matched_amount: string | number;
+    }>>(
+      `
+      WITH extrato AS (
+        SELECT id, tx_date, amount, direction
+        FROM financeiro_extrato_bancario
+        WHERE tx_date BETWEEN $1::date AND $2::date
+      ),
+      contas AS (
+        SELECT id, kind, COALESCE(paid_amount, amount) AS paid_amount, DATE(paid_at) AS paid_day
+        FROM financeiro_contas
+        WHERE status = 'PAGO'
+          AND paid_at IS NOT NULL
+          AND DATE(paid_at) BETWEEN $1::date AND $2::date
+      ),
+      match_rows AS (
+        SELECT e.id
+        FROM extrato e
+        JOIN contas c
+          ON c.paid_day = e.tx_date
+         AND ABS((c.paid_amount::numeric) - (e.amount::numeric)) <= 0.01
+         AND ((e.direction = 'IN' AND c.kind = 'RECEBER') OR (e.direction = 'OUT' AND c.kind = 'PAGAR'))
+      )
+      SELECT
+        (SELECT COUNT(*)::int FROM extrato) AS extrato_total,
+        (SELECT COUNT(*)::int FROM match_rows) AS matched_count,
+        (SELECT COALESCE(SUM(e.amount), 0)::numeric(14,2) FROM extrato e JOIN match_rows m ON m.id = e.id) AS matched_amount
+      `
+      ,
+      startDate.toISOString().slice(0, 10),
+      endDate.toISOString().slice(0, 10)
+    );
+
+    const total = rows[0]?.extrato_total || 0;
+    const matched = rows[0]?.matched_count || 0;
+    const matchedAmount = toNumber(rows[0]?.matched_amount);
+    return reply.status(200).send({
+      totalEntries: total,
+      matchedEntries: matched,
+      unmatchedEntries: Math.max(0, total - matched),
+      matchedAmount: Number(matchedAmount.toFixed(2)),
+      matchPct: total > 0 ? Number(((matched / total) * 100).toFixed(2)) : 0,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro no resumo de conciliação bancária');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/conciliacao-bancaria/matches - Lista status de match persistido do extrato
+server.get('/financeiro/conciliacao-bancaria/matches', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as {
+    startDate?: string;
+    endDate?: string;
+    status?: 'MATCHED' | 'UNMATCHED' | 'ALL';
+    limit?: string;
+  };
+  const startDate = query.startDate ? parseDateOnlyLocal(query.startDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+  const endDate = query.endDate ? parseDateOnlyLocal(query.endDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+  const status = ((query.status || 'ALL') as string).toUpperCase();
+  const limit = Math.max(1, Math.min(5000, Number(query.limit || 1000)));
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const rows = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      tx_date: Date;
+      description: string;
+      amount: string | number;
+      direction: string;
+      document_ref: string | null;
+      matched_conta_id: string | null;
+      matched_at: Date | null;
+      match_score: string | number | null;
+      match_rule: string | null;
+      manual_match: boolean;
+      match_note: string | null;
+      conta_kind: string | null;
+      conta_description: string | null;
+      conta_amount: string | number | null;
+      conta_paid_at: Date | null;
+    }>>(
+      `
+      SELECT
+        e.id, e.tx_date, e.description, e.amount, e.direction, e.document_ref,
+        e.matched_conta_id, e.matched_at, e.match_score, e.match_rule, e.manual_match, e.match_note,
+        c.kind AS conta_kind, c.description AS conta_description, COALESCE(c.paid_amount, c.amount) AS conta_amount, c.paid_at AS conta_paid_at
+      FROM financeiro_extrato_bancario e
+      LEFT JOIN financeiro_contas c ON c.id = e.matched_conta_id
+      WHERE e.tx_date BETWEEN $1::date AND $2::date
+        AND (
+          $3::text = 'ALL'
+          OR ($3::text = 'MATCHED' AND e.matched_conta_id IS NOT NULL)
+          OR ($3::text = 'UNMATCHED' AND e.matched_conta_id IS NULL)
+        )
+      ORDER BY e.tx_date DESC, e.imported_at DESC
+      LIMIT $4::int
+      `,
+      startDate.toISOString().slice(0, 10),
+      endDate.toISOString().slice(0, 10),
+      ['MATCHED', 'UNMATCHED', 'ALL'].includes(status) ? status : 'ALL',
+      limit
+    );
+
+    return reply.status(200).send({
+      total: rows.length,
+      rows: rows.map((row) => ({
+        id: row.id,
+        txDate: row.tx_date.toISOString().slice(0, 10),
+        description: row.description,
+        amount: toNumber(row.amount),
+        direction: row.direction,
+        documentRef: row.document_ref,
+        matchedContaId: row.matched_conta_id,
+        matchedAt: row.matched_at ? row.matched_at.toISOString() : null,
+        matchScore: row.match_score !== null ? toNumber(row.match_score) : null,
+        matchRule: row.match_rule,
+        manualMatch: row.manual_match,
+        matchNote: row.match_note,
+        conta: row.conta_kind
+          ? {
+              kind: row.conta_kind,
+              description: row.conta_description,
+              amount: row.conta_amount !== null ? toNumber(row.conta_amount) : null,
+              paidAt: row.conta_paid_at ? row.conta_paid_at.toISOString() : null,
+            }
+          : null,
+      })),
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao listar matches da conciliação bancária');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /financeiro/conciliacao-bancaria/export.csv - Exporta conciliação bancária detalhada
+server.get('/financeiro/conciliacao-bancaria/export.csv', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as {
+    startDate?: string;
+    endDate?: string;
+    status?: 'MATCHED' | 'UNMATCHED' | 'ALL';
+    limit?: string;
+  };
+  const startDate = query.startDate ? parseDateOnlyLocal(query.startDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+  const endDate = query.endDate ? parseDateOnlyLocal(query.endDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+  const status = ((query.status || 'ALL') as string).toUpperCase();
+  const limit = Math.max(1, Math.min(10000, Number(query.limit || 3000)));
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const rows = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      tx_date: Date;
+      description: string;
+      amount: string | number;
+      direction: string;
+      document_ref: string | null;
+      matched_conta_id: string | null;
+      matched_at: Date | null;
+      match_score: string | number | null;
+      match_rule: string | null;
+      manual_match: boolean;
+      match_note: string | null;
+      conta_kind: string | null;
+      conta_description: string | null;
+      conta_amount: string | number | null;
+      conta_paid_at: Date | null;
+      conta_status: string | null;
+    }>>(
+      `
+      SELECT
+        e.id, e.tx_date, e.description, e.amount, e.direction, e.document_ref,
+        e.matched_conta_id, e.matched_at, e.match_score, e.match_rule, e.manual_match, e.match_note,
+        c.kind AS conta_kind, c.description AS conta_description, COALESCE(c.paid_amount, c.amount) AS conta_amount, c.paid_at AS conta_paid_at, c.status AS conta_status
+      FROM financeiro_extrato_bancario e
+      LEFT JOIN financeiro_contas c ON c.id = e.matched_conta_id
+      WHERE e.tx_date BETWEEN $1::date AND $2::date
+        AND (
+          $3::text = 'ALL'
+          OR ($3::text = 'MATCHED' AND e.matched_conta_id IS NOT NULL)
+          OR ($3::text = 'UNMATCHED' AND e.matched_conta_id IS NULL)
+        )
+      ORDER BY e.tx_date DESC, e.imported_at DESC
+      LIMIT $4::int
+      `,
+      startDate.toISOString().slice(0, 10),
+      endDate.toISOString().slice(0, 10),
+      ['MATCHED', 'UNMATCHED', 'ALL'].includes(status) ? status : 'ALL',
+      limit
+    );
+
+    const header = [
+      'extrato_id',
+      'data_extrato',
+      'descricao_extrato',
+      'valor_extrato',
+      'direcao_extrato',
+      'documento_ref',
+      'status_match',
+      'regra_match',
+      'score_match',
+      'manual_match',
+      'observacao_match',
+      'data_match',
+      'conta_id',
+      'conta_tipo',
+      'conta_descricao',
+      'conta_valor',
+      'conta_status',
+      'conta_data_pagamento',
+    ];
+    const escape = (v: string | number | null | undefined) => {
+      if (v === null || v === undefined) return '';
+      const s = String(v);
+      if (s.includes('"') || s.includes(',') || s.includes('\n') || s.includes('\r')) {
+        return `"${s.replace(/"/g, '""')}"`;
+      }
+      return s;
+    };
+
+    const lines = rows.map((row) => {
+      const statusMatch = row.matched_conta_id ? 'MATCHED' : 'UNMATCHED';
+      return [
+        row.id,
+        row.tx_date.toISOString().slice(0, 10),
+        row.description,
+        Number(toNumber(row.amount).toFixed(2)),
+        row.direction,
+        row.document_ref,
+        statusMatch,
+        row.match_rule || '',
+        row.match_score !== null ? Number(toNumber(row.match_score).toFixed(2)) : '',
+        row.manual_match ? 'TRUE' : 'FALSE',
+        row.match_note,
+        row.matched_at ? row.matched_at.toISOString() : '',
+        row.matched_conta_id,
+        row.conta_kind,
+        row.conta_description,
+        row.conta_amount !== null ? Number(toNumber(row.conta_amount).toFixed(2)) : '',
+        row.conta_status,
+        row.conta_paid_at ? row.conta_paid_at.toISOString() : '',
+      ].map(escape).join(',');
+    });
+
+    const csv = [header.join(','), ...lines].join('\n');
+    const filename = `conciliacao_bancaria_${startDate.toISOString().slice(0, 10)}_${endDate.toISOString().slice(0, 10)}.csv`;
+    reply
+      .header('Content-Type', 'text/csv; charset=utf-8')
+      .header('Content-Disposition', `attachment; filename="${filename}"`)
+      .send(csv);
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao exportar conciliação bancária CSV');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /financeiro/conciliacao-bancaria/auto-match - Conciliação automática extrato x contas pagas
+server.post('/financeiro/conciliacao-bancaria/auto-match', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as {
+    startDate?: string;
+    endDate?: string;
+    toleranceAmount?: number | string;
+    maxDayDiff?: number | string;
+    overwriteExisting?: boolean;
+  };
+  const startDate = body.startDate ? parseDateOnlyLocal(body.startDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+  const endDate = body.endDate ? parseDateOnlyLocal(body.endDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
+  const toleranceAmount = Number(parseMoneyValue(body.toleranceAmount ?? 0.01, 0.01).toFixed(2));
+  const maxDayDiff = Math.max(0, Math.min(10, Number(body.maxDayDiff ?? 1)));
+  const overwriteExisting = Boolean(body.overwriteExisting);
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const extratoRows = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      tx_date: Date;
+      amount: string | number;
+      direction: 'IN' | 'OUT';
+      matched_conta_id: string | null;
+      document_ref: string | null;
+    }>>(
+      `
+      SELECT id, tx_date, amount, direction, matched_conta_id, document_ref
+      FROM financeiro_extrato_bancario
+      WHERE tx_date BETWEEN $1::date AND $2::date
+      ORDER BY tx_date ASC, imported_at ASC
+      `,
+      startDate.toISOString().slice(0, 10),
+      endDate.toISOString().slice(0, 10)
+    );
+
+    const contasRows = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      kind: 'RECEBER' | 'PAGAR';
+      paid_amount: string | number | null;
+      amount: string | number;
+      paid_day: Date;
+      source_id: string | null;
+      description: string;
+    }>>(
+      `
+      SELECT id, kind, paid_amount, amount, DATE(paid_at) AS paid_day, source_id, description
+      FROM financeiro_contas
+      WHERE status = 'PAGO'
+        AND paid_at IS NOT NULL
+        AND DATE(paid_at) BETWEEN ($1::date - ($3::int * INTERVAL '1 day')) AND ($2::date + ($3::int * INTERVAL '1 day'))
+      `,
+      startDate.toISOString().slice(0, 10),
+      endDate.toISOString().slice(0, 10),
+      maxDayDiff
+    );
+
+    const alreadyUsedConta = new Set<string>();
+    const matchedRows: Array<{ extratoId: string; contaId: string; score: number; amountDiff: number; dayDiff: number }> = [];
+
+    const getDayDiff = (a: Date, b: Date) => {
+      const ad = new Date(a);
+      const bd = new Date(b);
+      ad.setHours(0, 0, 0, 0);
+      bd.setHours(0, 0, 0, 0);
+      return Math.abs(Math.round((ad.getTime() - bd.getTime()) / (24 * 60 * 60 * 1000)));
+    };
+
+    for (const ext of extratoRows) {
+      if (!overwriteExisting && ext.matched_conta_id) continue;
+      const expectedKind = ext.direction === 'IN' ? 'RECEBER' : 'PAGAR';
+      const extAmount = toNumber(ext.amount);
+
+      const candidates = contasRows
+        .filter((c) => c.kind === expectedKind)
+        .filter((c) => !alreadyUsedConta.has(c.id))
+        .map((c) => {
+          const contaAmount = toNumber(c.paid_amount ?? c.amount);
+          const amountDiff = Math.abs(contaAmount - extAmount);
+          const dayDiff = getDayDiff(ext.tx_date, c.paid_day);
+          const extDoc = (ext.document_ref || '').trim().toLowerCase();
+          const sourceId = (c.source_id || '').toLowerCase();
+          const desc = (c.description || '').toLowerCase();
+          const docMatch =
+            extDoc.length > 0 &&
+            (sourceId.includes(extDoc) || desc.includes(extDoc));
+          return { conta: c, amountDiff, dayDiff, docMatch };
+        })
+        .filter((c) => c.amountDiff <= toleranceAmount && c.dayDiff <= maxDayDiff)
+        .sort((a, b) => {
+          if (a.docMatch !== b.docMatch) return a.docMatch ? -1 : 1;
+          if (a.amountDiff !== b.amountDiff) return a.amountDiff - b.amountDiff;
+          if (a.dayDiff !== b.dayDiff) return a.dayDiff - b.dayDiff;
+          return a.conta.id.localeCompare(b.conta.id);
+        });
+
+      const best = candidates[0];
+      if (!best) continue;
+
+      const docBonus = best.docMatch ? 15 : 0;
+      const score = Math.max(0, Number((100 - best.amountDiff * 100 - best.dayDiff * 5 + docBonus).toFixed(2)));
+      const rule = best.docMatch ? 'AUTO_DOC' : 'AUTO';
+      await prisma.$executeRawUnsafe(
+        `
+        UPDATE financeiro_extrato_bancario
+        SET matched_conta_id = $2,
+            matched_at = NOW(),
+            match_score = $3,
+            match_rule = $4,
+            manual_match = FALSE,
+            match_note = NULL
+        WHERE id = $1
+        `,
+        ext.id,
+        best.conta.id,
+        score,
+        rule
+      );
+
+      alreadyUsedConta.add(best.conta.id);
+      matchedRows.push({
+        extratoId: ext.id,
+        contaId: best.conta.id,
+        score,
+        amountDiff: Number(best.amountDiff.toFixed(2)),
+        dayDiff: best.dayDiff,
+      });
+    }
+
+    return reply.status(200).send({
+      message: 'Conciliação automática executada',
+      matched: matchedRows.length,
+      rows: matchedRows,
+      toleranceAmount,
+      maxDayDiff,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro na conciliação automática bancária');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /financeiro/conciliacao-bancaria/manual-match - Vincula manualmente extrato a uma conta
+server.post('/financeiro/conciliacao-bancaria/manual-match', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as {
+    extratoId?: string;
+    contaId?: string;
+    note?: string;
+    force?: boolean;
+  };
+  const extratoId = (body.extratoId || '').trim();
+  const contaId = (body.contaId || '').trim();
+  const note = (body.note || '').trim() || null;
+  const force = Boolean(body.force);
+
+  if (!extratoId) return reply.status(400).send({ error: 'extratoId e obrigatorio' });
+  if (!contaId) return reply.status(400).send({ error: 'contaId e obrigatorio' });
+
+  try {
+    await ensureFinanceiroEstruturaTables();
+    const extrato = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      tx_date: Date;
+      amount: string | number;
+      direction: 'IN' | 'OUT';
+      matched_conta_id: string | null;
+    }>>(
+      `
+      SELECT id, tx_date, amount, direction, matched_conta_id
+      FROM financeiro_extrato_bancario
+      WHERE id = $1
+      LIMIT 1
+      `,
+      extratoId
+    );
+    if (!extrato[0]) return reply.status(404).send({ error: 'Lançamento de extrato nao encontrado' });
+
+    const conta = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      kind: 'RECEBER' | 'PAGAR';
+      amount: string | number;
+      paid_amount: string | number | null;
+      paid_at: Date | null;
+      status: string;
+    }>>(
+      `
+      SELECT id, kind, amount, paid_amount, paid_at, status
+      FROM financeiro_contas
+      WHERE id = $1
+      LIMIT 1
+      `,
+      contaId
+    );
+    if (!conta[0]) return reply.status(404).send({ error: 'Conta financeira nao encontrada' });
+    if (conta[0].status !== 'PAGO' || !conta[0].paid_at) {
+      return reply.status(409).send({ error: 'Conta precisa estar PAGA para conciliar com extrato' });
+    }
+
+    const expectedKind = extrato[0].direction === 'IN' ? 'RECEBER' : 'PAGAR';
+    const amountDiff = Math.abs(toNumber(extrato[0].amount) - toNumber(conta[0].paid_amount ?? conta[0].amount));
+    if (!force) {
+      if (conta[0].kind !== expectedKind) {
+        return reply.status(409).send({ error: 'Direção do extrato incompatível com natureza da conta. Use force=true para sobrescrever.' });
+      }
+      if (amountDiff > 0.01) {
+        return reply.status(409).send({ error: 'Valor incompatível entre extrato e conta. Use force=true para sobrescrever.' });
+      }
+    }
+
+    await prisma.$executeRawUnsafe(
+      `
+      UPDATE financeiro_extrato_bancario
+      SET matched_conta_id = $2,
+          matched_at = NOW(),
+          match_score = $3,
+          match_rule = 'MANUAL',
+          manual_match = TRUE,
+          match_note = $4
+      WHERE id = $1
+      `,
+      extratoId,
+      contaId,
+      Number((force ? 70 : 100).toFixed(2)),
+      note
+    );
+
+    return reply.status(200).send({
+      message: 'Match manual registrado com sucesso',
+      extratoId,
+      contaId,
+      amountDiff: Number(amountDiff.toFixed(2)),
+      forced: force,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao registrar match manual bancário');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
 // POST /payment/cancel - Cancelar pagamento
 server.post('/payment/cancel', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const body = request.body as {
     transactionId: string;
     orderId: string;
     reason?: string;
+    adminPassword?: string;
   };
 
   try {
+    if (!body.adminPassword || body.adminPassword.trim() === '') {
+      return reply.status(400).send({ error: 'Senha gerencial obrigatoria para cancelar pagamento' });
+    }
+
+    const admin = await AuthService.verifyActiveAdminPassword(body.adminPassword);
+    if (!admin) {
+      return reply.status(403).send({ error: 'Senha gerencial invalida' });
+    }
+
     const response = await paymentService.cancelPayment({
       transactionId: body.transactionId,
       orderId: body.orderId,
-      reason: body.reason,
+      reason: `${(body.reason || 'Cancelado pelo operador').trim()} | aprovado_por_admin:${admin.id}`,
+    });
+    await auditRequest(request, {
+      action: 'PDV_PAYMENT_CANCEL',
+      entityType: 'PAYMENT',
+      entityId: body.transactionId,
+      details: {
+        orderId: body.orderId,
+        reason: (body.reason || 'Cancelado pelo operador').trim(),
+        approvedByAdminId: admin.id,
+      },
     });
 
     return reply.status(200).send(response);
   } catch (error) {
+    await auditRequest(request, {
+      action: 'PDV_PAYMENT_CANCEL',
+      entityType: 'PAYMENT',
+      entityId: body.transactionId || null,
+      status: 'FAILURE',
+      details: {
+        orderId: body.orderId || null,
+        error: (error as Error).message,
+      },
+    });
     server.log.error({ error }, 'Erro ao cancelar pagamento');
     return reply.status(500).send({ error: (error as Error).message });
   }
@@ -1292,9 +7344,22 @@ server.post('/payment/tef/admin-cancel', { preHandler: [authenticateToken, requi
       body.transactionId,
       body.password
     );
+    await auditRequest(request, {
+      action: 'TEF_ADMIN_CANCEL',
+      entityType: 'TEF_TRANSACTION',
+      entityId: body.transactionId,
+      details: { success: true },
+    });
 
     return reply.status(200).send(response);
   } catch (error) {
+    await auditRequest(request, {
+      action: 'TEF_ADMIN_CANCEL',
+      entityType: 'TEF_TRANSACTION',
+      entityId: body.transactionId,
+      status: 'FAILURE',
+      details: { error: (error as Error).message },
+    });
     server.log.error({ error }, 'Erro ao realizar cancelamento administrativo');
     return reply.status(500).send({ error: (error as Error).message });
   }
@@ -1304,8 +7369,19 @@ server.post('/payment/tef/admin-cancel', { preHandler: [authenticateToken, requi
 server.post('/payment/tef/close-batch', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
     const response = await paymentService.closeTefBatch();
+    await auditRequest(request, {
+      action: 'TEF_BATCH_CLOSE',
+      entityType: 'TEF_BATCH',
+      details: { success: true },
+    });
     return reply.status(200).send(response);
   } catch (error) {
+    await auditRequest(request, {
+      action: 'TEF_BATCH_CLOSE',
+      entityType: 'TEF_BATCH',
+      status: 'FAILURE',
+      details: { error: (error as Error).message },
+    });
     server.log.error({ error }, 'Erro ao fechar lote TEF');
     return reply.status(500).send({ error: (error as Error).message });
   }
@@ -1491,11 +7567,44 @@ server.get('/hardware/pinpad/status', { preHandler: [authenticateToken, requireC
 
 // POST /payment/pix/webhook - Webhook para confirmação de PIX
 server.post('/payment/pix/webhook', async (request, reply) => {
-  const body = request.body as { transactionId: string };
+  const body = request.body as {
+    transactionId?: string;
+    eventId?: string;
+    status?: string;
+    providerTransactionId?: string;
+  };
+  const signature = (request.headers['x-pix-signature'] as string | undefined)?.trim();
+  const headerEventId = (request.headers['x-event-id'] as string | undefined)?.trim();
+
+  if (!verifyPixWebhookSignature(body, signature)) {
+    return reply.status(401).send({ error: 'Assinatura de webhook PIX invalida' });
+  }
+
+  const eventId = buildWebhookEventId(body, headerEventId);
+  const dedupeKey = `payments:webhook:pix:event:${eventId}`;
 
   try {
-    await paymentService.handlePixWebhook(body.transactionId);
-    return reply.status(200).send({ success: true });
+    const inserted = await redis.set(dedupeKey, '1', 'EX', 60 * 60 * 24 * 7, 'NX');
+    if (inserted !== 'OK') {
+      return reply.status(200).send({ success: true, ignored: true, reason: 'Evento duplicado' });
+    }
+
+    const transactionId = extractPixTransactionIdFromWebhook(body);
+    if (!transactionId) {
+      return reply.status(400).send({ error: 'transactionId nao informado no webhook PIX' });
+    }
+
+    const normalizedStatus = (body.status || 'APPROVED').toUpperCase();
+    if (normalizedStatus !== 'APPROVED' && normalizedStatus !== 'PAID' && normalizedStatus !== 'AUTHORIZED') {
+      return reply.status(200).send({
+        success: true,
+        ignored: true,
+        reason: `Status ${normalizedStatus} nao requer confirmacao`,
+      });
+    }
+
+    await paymentService.handlePixWebhook(transactionId);
+    return reply.status(200).send({ success: true, eventId, transactionId });
   } catch (error) {
     server.log.error({ error }, 'Erro ao processar webhook PIX');
     return reply.status(500).send({ error: (error as Error).message });
@@ -1626,6 +7735,318 @@ server.get('/reports/advanced/tax-summary', { preHandler: [authenticateToken, re
 // ROTAS DE GERENCIAMENTO DE INGRESSOS
 // ============================================================================
 
+// GET /tickets/categories - Lista categorias de ingressos
+server.get('/tickets/categories', { preHandler: [authenticateToken, requireAdmin] }, async (_request, reply) => {
+  try {
+    await ensureTicketCategoriesTable();
+    const rows = await prisma.$queryRaw<Array<{
+      id: string;
+      name: string;
+      description: string | null;
+      is_active: boolean;
+      created_at: Date;
+      updated_at: Date;
+      usage_count: number;
+    }>>`
+      SELECT
+        tc.id,
+        tc.name,
+        tc.description,
+        tc.is_active,
+        tc.created_at,
+        tc.updated_at,
+        COUNT(t.id)::int AS usage_count
+      FROM ticket_categories tc
+      LEFT JOIN "Ticket" t ON LOWER(COALESCE(t.category, '')) = LOWER(tc.name)
+      GROUP BY tc.id, tc.name, tc.description, tc.is_active, tc.created_at, tc.updated_at
+      ORDER BY tc.name ASC
+    `;
+
+    return reply.status(200).send(
+      rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        description: row.description,
+        isActive: row.is_active,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        usageCount: Number(row.usage_count || 0),
+      }))
+    );
+  } catch (error) {
+    console.error('[TicketCategories] Erro ao listar categorias:', error);
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /tickets/categories - Cria categoria de ingresso
+server.post('/tickets/categories', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = request.body as { name: string; description?: string; isActive?: boolean };
+  const name = body.name?.trim();
+  if (!name) {
+    await auditRequest(request, {
+      action: 'ticket_category.create',
+      entityType: 'TICKET_CATEGORY',
+      status: 'FAILURE',
+      details: { reason: 'missing_name' },
+    });
+    return reply.status(400).send({ error: 'Nome da categoria e obrigatorio.' });
+  }
+
+  try {
+    await ensureTicketCategoriesTable();
+    const id = crypto.randomUUID();
+    const rows = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      name: string;
+      description: string | null;
+      is_active: boolean;
+      created_at: Date;
+      updated_at: Date;
+    }>>(
+      `
+      INSERT INTO ticket_categories (id, name, description, is_active)
+      VALUES ($1, $2, $3, $4)
+      RETURNING id, name, description, is_active, created_at, updated_at
+      `,
+      id,
+      name,
+      body.description?.trim() || null,
+      body.isActive ?? true
+    );
+
+    await auditRequest(request, {
+      action: 'ticket_category.create',
+      entityType: 'TICKET_CATEGORY',
+      entityId: rows[0].id,
+      status: 'SUCCESS',
+      details: { name: rows[0].name, isActive: rows[0].is_active },
+    });
+
+    return reply.status(201).send({
+      id: rows[0].id,
+      name: rows[0].name,
+      description: rows[0].description,
+      isActive: rows[0].is_active,
+      createdAt: rows[0].created_at,
+      updatedAt: rows[0].updated_at,
+      usageCount: 0,
+    });
+  } catch (error) {
+    const message = (error as Error).message || '';
+    await auditRequest(request, {
+      action: 'ticket_category.create',
+      entityType: 'TICKET_CATEGORY',
+      status: 'FAILURE',
+      details: { name, error: message },
+    });
+    if (message.toLowerCase().includes('unique')) {
+      return reply.status(409).send({ error: `Ja existe categoria com o nome "${name}".` });
+    }
+    console.error('[TicketCategories] Erro ao criar categoria:', error);
+    return reply.status(400).send({ error: (error as Error).message });
+  }
+});
+
+// PUT /tickets/categories/:id - Atualiza categoria de ingresso
+server.put('/tickets/categories/:id', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const { id } = request.params as { id: string };
+  const body = request.body as { name?: string; description?: string | null; isActive?: boolean };
+
+  try {
+    await ensureTicketCategoriesTable();
+
+    const existing = await prisma.$queryRawUnsafe<Array<{ id: string; name: string; description: string | null; is_active: boolean }>>(
+      `SELECT id, name, description, is_active FROM ticket_categories WHERE id = $1 LIMIT 1`,
+      id
+    );
+    if (!existing.length) {
+      await auditRequest(request, {
+        action: 'ticket_category.update',
+        entityType: 'TICKET_CATEGORY',
+        entityId: id,
+        status: 'FAILURE',
+        details: { reason: 'not_found' },
+      });
+      return reply.status(404).send({ error: 'Categoria nao encontrada.' });
+    }
+
+    const nextName = body.name !== undefined ? body.name.trim() : existing[0].name;
+    if (!nextName) {
+      await auditRequest(request, {
+        action: 'ticket_category.update',
+        entityType: 'TICKET_CATEGORY',
+        entityId: id,
+        status: 'FAILURE',
+        details: { reason: 'missing_name' },
+      });
+      return reply.status(400).send({ error: 'Nome da categoria e obrigatorio.' });
+    }
+
+    const nextIsActive = body.isActive !== undefined ? body.isActive : existing[0].is_active;
+    const nextDescription =
+      body.description !== undefined ? (body.description?.trim() || null) : (existing[0].description || null);
+
+    if (!nextIsActive) {
+      const activeUsingCategory = await prisma.ticket.count({
+        where: {
+          isActive: true,
+          category: {
+            equals: existing[0].name,
+            mode: 'insensitive',
+          },
+        },
+      });
+
+      if (activeUsingCategory > 0) {
+        await auditRequest(request, {
+          action: 'ticket_category.update',
+          entityType: 'TICKET_CATEGORY',
+          entityId: id,
+          status: 'FAILURE',
+          details: {
+            reason: 'active_tickets_dependency',
+            activeTickets: activeUsingCategory,
+            categoryName: existing[0].name,
+          },
+        });
+        return reply.status(409).send({
+          error: `Nao e possivel inativar. Existem ${activeUsingCategory} ingresso(s) ativo(s) nesta categoria.`,
+        });
+      }
+    }
+
+    await prisma.$queryRawUnsafe(
+      `
+      UPDATE ticket_categories
+      SET name = $2,
+          description = $3,
+          is_active = $4,
+          updated_at = NOW()
+      WHERE id = $1
+      `,
+      id,
+      nextName,
+      nextDescription,
+      nextIsActive
+    );
+
+    if (existing[0].name.toLowerCase() !== nextName.toLowerCase()) {
+      await prisma.$queryRawUnsafe(
+        `
+        UPDATE "Ticket"
+        SET category = $2
+        WHERE LOWER(COALESCE(category, '')) = LOWER($1)
+        `,
+        existing[0].name,
+        nextName
+      );
+    }
+
+    await auditRequest(request, {
+      action: 'ticket_category.update',
+      entityType: 'TICKET_CATEGORY',
+      entityId: id,
+      status: 'SUCCESS',
+      details: {
+        previous: {
+          name: existing[0].name,
+          description: existing[0].description,
+          isActive: existing[0].is_active,
+        },
+        next: {
+          name: nextName,
+          description: nextDescription,
+          isActive: nextIsActive,
+        },
+      },
+    });
+
+    return reply.status(200).send({ ok: true });
+  } catch (error) {
+    const message = (error as Error).message || '';
+    await auditRequest(request, {
+      action: 'ticket_category.update',
+      entityType: 'TICKET_CATEGORY',
+      entityId: id,
+      status: 'FAILURE',
+      details: { error: message },
+    });
+    if (message.toLowerCase().includes('unique')) {
+      return reply.status(409).send({ error: 'Ja existe uma categoria com este nome.' });
+    }
+    console.error('[TicketCategories] Erro ao atualizar categoria:', error);
+    return reply.status(400).send({ error: (error as Error).message });
+  }
+});
+
+// DELETE /tickets/categories/:id - Exclui categoria de ingresso
+server.delete('/tickets/categories/:id', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const { id } = request.params as { id: string };
+
+  try {
+    await ensureTicketCategoriesTable();
+    const existing = await prisma.$queryRawUnsafe<Array<{ id: string; name: string }>>(
+      `SELECT id, name FROM ticket_categories WHERE id = $1 LIMIT 1`,
+      id
+    );
+    if (!existing.length) {
+      await auditRequest(request, {
+        action: 'ticket_category.delete',
+        entityType: 'TICKET_CATEGORY',
+        entityId: id,
+        status: 'FAILURE',
+        details: { reason: 'not_found' },
+      });
+      return reply.status(404).send({ error: 'Categoria nao encontrada.' });
+    }
+
+    const inUse = await prisma.ticket.count({
+      where: {
+        category: {
+          equals: existing[0].name,
+          mode: 'insensitive',
+        },
+      },
+    });
+    if (inUse > 0) {
+      await auditRequest(request, {
+        action: 'ticket_category.delete',
+        entityType: 'TICKET_CATEGORY',
+        entityId: id,
+        status: 'FAILURE',
+        details: {
+          reason: 'in_use',
+          usageCount: inUse,
+          categoryName: existing[0].name,
+        },
+      });
+      return reply.status(409).send({
+        error: `Categoria em uso por ${inUse} ingresso(s). Reclassifique os ingressos antes de excluir.`,
+      });
+    }
+
+    await prisma.$queryRawUnsafe(`DELETE FROM ticket_categories WHERE id = $1`, id);
+    await auditRequest(request, {
+      action: 'ticket_category.delete',
+      entityType: 'TICKET_CATEGORY',
+      entityId: id,
+      status: 'SUCCESS',
+      details: { name: existing[0].name },
+    });
+    return reply.status(204).send();
+  } catch (error) {
+    await auditRequest(request, {
+      action: 'ticket_category.delete',
+      entityType: 'TICKET_CATEGORY',
+      entityId: id,
+      status: 'FAILURE',
+      details: { error: (error as Error).message || 'unknown_error' },
+    });
+    console.error('[TicketCategories] Erro ao excluir categoria:', error);
+    return reply.status(400).send({ error: (error as Error).message });
+  }
+});
 // GET /tickets/config - Lista todos os ingressos
 server.get('/tickets/config', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
@@ -1659,9 +8080,22 @@ server.get('/tickets/config/:id', { preHandler: [authenticateToken, requireAdmin
 server.post('/tickets/config', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const data = request.body as {
     name: string;
+    code?: string;
+    category?: string;
     description?: string;
     price: number;
+    serviceFee?: number;
+    taxRate?: number;
     stock: number;
+    minPerOrder?: number;
+    maxPerOrder?: number;
+    isActive?: boolean;
+    allowCourtesy?: boolean;
+    allowPdv?: boolean;
+    allowSite?: boolean;
+    saleStartAt?: string;
+    saleEndAt?: string;
+    sessionDate?: string;
     ticketsPerUnit?: number;
   };
 
@@ -1679,9 +8113,22 @@ server.put('/tickets/config/:id', { preHandler: [authenticateToken, requireAdmin
   const { id } = request.params as { id: string };
   const data = request.body as {
     name?: string;
+    code?: string | null;
+    category?: string | null;
     description?: string;
     price?: number;
+    serviceFee?: number;
+    taxRate?: number;
     stock?: number;
+    minPerOrder?: number;
+    maxPerOrder?: number;
+    isActive?: boolean;
+    allowCourtesy?: boolean;
+    allowPdv?: boolean;
+    allowSite?: boolean;
+    saleStartAt?: string | null;
+    saleEndAt?: string | null;
+    sessionDate?: string | null;
     ticketsPerUnit?: number;
   };
 
@@ -1690,6 +8137,72 @@ server.put('/tickets/config/:id', { preHandler: [authenticateToken, requireAdmin
     return reply.status(200).send(ticket);
   } catch (error) {
     console.error('[TicketConfig] Erro ao atualizar ingresso:', error);
+    return reply.status(400).send({ error: (error as Error).message });
+  }
+});
+
+// GET /tickets/config/:id/batches - Lista lotes de um ingresso
+server.get('/tickets/config/:id/batches', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const { id } = request.params as { id: string };
+  try {
+    const batches = await ticketConfigService.getBatchesByTicketId(id);
+    return reply.status(200).send(batches);
+  } catch (error) {
+    console.error('[TicketConfig] Erro ao listar lotes:', error);
+    return reply.status(400).send({ error: (error as Error).message });
+  }
+});
+
+// POST /tickets/config/:id/batches - Cria lote de preco para ingresso
+server.post('/tickets/config/:id/batches', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const { id } = request.params as { id: string };
+  const data = request.body as {
+    name: string;
+    salesChannel?: 'PDV' | 'SITE' | 'BOTH';
+    price: number;
+    startsAt: string;
+    endsAt?: string | null;
+    priority?: number;
+    isActive?: boolean;
+  };
+  try {
+    const batch = await ticketConfigService.createBatch(id, data);
+    return reply.status(201).send(batch);
+  } catch (error) {
+    console.error('[TicketConfig] Erro ao criar lote:', error);
+    return reply.status(400).send({ error: (error as Error).message });
+  }
+});
+
+// PUT /tickets/config/:id/batches/:batchId - Atualiza lote
+server.put('/tickets/config/:id/batches/:batchId', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const { id, batchId } = request.params as { id: string; batchId: string };
+  const data = request.body as {
+    name?: string;
+    salesChannel?: 'PDV' | 'SITE' | 'BOTH';
+    price?: number;
+    startsAt?: string;
+    endsAt?: string | null;
+    priority?: number;
+    isActive?: boolean;
+  };
+  try {
+    const batch = await ticketConfigService.updateBatch(id, batchId, data);
+    return reply.status(200).send(batch);
+  } catch (error) {
+    console.error('[TicketConfig] Erro ao atualizar lote:', error);
+    return reply.status(400).send({ error: (error as Error).message });
+  }
+});
+
+// DELETE /tickets/config/:id/batches/:batchId - Exclui lote
+server.delete('/tickets/config/:id/batches/:batchId', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const { id, batchId } = request.params as { id: string; batchId: string };
+  try {
+    await ticketConfigService.deleteBatch(id, batchId);
+    return reply.status(204).send();
+  } catch (error) {
+    console.error('[TicketConfig] Erro ao excluir lote:', error);
     return reply.status(400).send({ error: (error as Error).message });
   }
 });
@@ -1732,20 +8245,6 @@ server.post('/tickets/config/:id/duplicate', { preHandler: [authenticateToken, r
   } catch (error) {
     console.error('[TicketConfig] Erro ao duplicar ingresso:', error);
     return reply.status(400).send({ error: (error as Error).message });
-  }
-});
-
-// GET /api/public/tickets - Lista ingressos disponíveis (PÚBLICO)
-server.get('/api/public/tickets', async (request, reply) => {
-  try {
-    const tickets = await prisma.ticket.findMany({
-      where: { stock: { gt: 0 } },
-      orderBy: { name: 'asc' },
-    });
-    return reply.status(200).send(tickets);
-  } catch (error) {
-    console.error('[Public API] Erro ao listar ingressos:', error);
-    return reply.status(500).send({ error: 'Erro ao carregar ingressos' });
   }
 });
 
@@ -1855,93 +8354,7 @@ server.get('/queues/redis/info', { preHandler: [authenticateToken, requireAdmin]
 // ============================================================================
 // API PÚBLICA - E-COMMERCE (SEM AUTENTICAÇÃO JWT, USA API KEY)
 // ============================================================================
-
-// POST /api/public/tickets/purchase - Compra externa de ingressos
-server.post('/api/public/tickets/purchase', async (request, reply) => {
-  const data = request.body as {
-    apiKey: string;
-    customerName: string;
-    customerEmail: string;
-    customerPhone?: string;
-    customerDocument?: string;
-    items: Array<{ ticketId: string; quantity: number }>;
-    paymentMethod: 'PIX' | 'CREDIT' | 'DEBIT';
-    transactionId?: string;
-    metadata?: Record<string, any>;
-  };
-
-  console.log('[API Public] Requisição de compra externa recebida');
-
-  try {
-    const response = await ecommerceService.createPublicOrder(data);
-    return reply.status(201).send(response);
-  } catch (error) {
-    console.error('[API Public] Erro ao processar compra:', error);
-    return reply.status(400).send({
-      success: false,
-      error: (error as Error).message,
-    });
-  }
-});
-
-// POST /api/webhooks/payment - Webhook para confirmação de pagamento
-server.post('/api/webhooks/payment', async (request, reply) => {
-  const data = request.body as {
-    orderId: string;
-    status: 'approved' | 'rejected' | 'pending';
-    transactionId: string;
-    paymentMethod: string;
-    amount: number;
-    metadata?: Record<string, any>;
-  };
-
-  console.log('[Webhook] Confirmação de pagamento recebida:', data);
-
-  try {
-    // Buscar pedido
-    const order = await prisma.order.findUnique({
-      where: { id: data.orderId },
-    });
-
-    if (!order) {
-      return reply.status(404).send({ error: 'Pedido não encontrado' });
-    }
-
-    if (data.status === 'approved') {
-      // Atualizar status do pedido para PAID
-      await prisma.order.update({
-        where: { id: data.orderId },
-        data: { status: 'PAID' },
-      });
-
-      // Criar/atualizar transação
-      await prisma.transaction.create({
-        data: {
-          orderId: data.orderId,
-          paymentMethod: data.paymentMethod,
-          amount: data.amount,
-          status: 'approved',
-          fiscalData: data.metadata || {},
-        },
-      });
-
-      return reply.status(200).send({ success: true, message: 'Pagamento confirmado' });
-    } else if (data.status === 'rejected') {
-      // Cancelar pedido
-      await prisma.order.update({
-        where: { id: data.orderId },
-        data: { status: 'CANCELED', cancelReason: 'Pagamento rejeitado' },
-      });
-
-      return reply.status(200).send({ success: true, message: 'Pedido cancelado' });
-    }
-
-    return reply.status(200).send({ success: true, message: 'Status registrado' });
-  } catch (error) {
-    console.error('[Webhook] Erro ao processar webhook:', error);
-    return reply.status(500).send({ error: (error as Error).message });
-  }
-});
+// NOTA: Todas as rotas públicas agora estão em src/routes/public.routes.ts
 
 // ============================================================================
 // AUTENTICAÇÃO DE CLIENTES (E-COMMERCE) - TEMPORARIAMENTE DESABILITADO
@@ -2078,6 +8491,225 @@ server.put('/api/customers/profile', { preHandler: [authenticateCustomer] }, asy
 // GERENCIAMENTO DE API KEYS (SOMENTE ADMIN)
 // ============================================================================
 
+// GET /system/audit/logs - Consulta trilha de auditoria (somente ADMIN)
+server.get('/system/audit/logs', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as {
+    action?: string;
+    entityType?: string;
+    status?: 'SUCCESS' | 'FAILURE';
+    userId?: string;
+    startDate?: string;
+    endDate?: string;
+    limit?: string;
+    offset?: string;
+  };
+
+  try {
+    const logs = await AuditTrailService.list({
+      action: query.action?.trim() || undefined,
+      entityType: query.entityType?.trim() || undefined,
+      status: query.status,
+      userId: query.userId?.trim() || undefined,
+      startDate: query.startDate?.trim() || undefined,
+      endDate: query.endDate?.trim() || undefined,
+      limit: query.limit ? parseInt(query.limit, 10) : 100,
+      offset: query.offset ? parseInt(query.offset, 10) : 0,
+    });
+
+    return reply.status(200).send({ count: logs.length, logs });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao listar auditoria');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /relatorios/operador-turno - Relatorio operacional por operador e turno
+server.get('/relatorios/operador-turno', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' };
+
+  try {
+    const startDate = parseDateOnlyLocal(query.startDate);
+    startDate.setHours(0, 0, 0, 0);
+
+    const endDate = parseDateOnlyLocal(query.endDate);
+    endDate.setHours(23, 59, 59, 999);
+
+    const data = await ReportsService.getRelatorioOperadorTurno(startDate, endDate);
+
+    if (query.format === 'csv') {
+      const csv = await ExportService.exportOperadorTurnoCSV(data);
+      reply.header('Content-Type', 'text/csv; charset=utf-8');
+      reply.header('Content-Disposition', `attachment; filename=operador_turno_${query.startDate}_${query.endDate}.csv`);
+      return reply.send(csv);
+    }
+
+    return reply.status(200).send(data);
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao gerar relatorio por operador e turno');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /pdv/auditoria/resumo - Painel executivo de auditoria operacional do PDV
+server.get('/pdv/auditoria/resumo', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as {
+    startDate?: string;
+    endDate?: string;
+    userId?: string;
+    limit?: string;
+  };
+
+  const startDateRaw = query.startDate?.trim();
+  const endDateRaw = query.endDate?.trim();
+  const userId = query.userId?.trim() || undefined;
+  const limit = Math.max(10, Math.min(parseInt(query.limit || '200', 10) || 200, 500));
+
+  const actionList = [
+    'PDV_ORDER_CREATE',
+    'PDV_ORDER_CANCEL',
+    'PDV_ORDER_CANCEL_PARTIAL',
+    'PDV_ORDER_REPRINT',
+    'PDV_PAYMENT_CANCEL',
+    'CAIXA_ABRIR',
+    'CAIXA_FECHAR',
+    'CAIXA_MOVIMENTACAO_CREATE',
+  ];
+
+  try {
+    const where: string[] = [];
+    const params: any[] = [];
+    let idx = 1;
+
+    where.push(`action = ANY($${idx++})`);
+    params.push(actionList);
+
+    if (userId) {
+      where.push(`user_id = $${idx++}`);
+      params.push(userId);
+    }
+    if (startDateRaw) {
+      where.push(`created_at >= $${idx++}::timestamptz`);
+      params.push(startDateRaw);
+    }
+    if (endDateRaw) {
+      where.push(`created_at <= $${idx++}::timestamptz`);
+      params.push(endDateRaw);
+    }
+
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+
+    const totals = await prisma.$queryRawUnsafe<Array<{
+      total: number;
+      success_count: number;
+      failure_count: number;
+    }>>(
+      `
+      SELECT
+        COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE status = 'SUCCESS')::int AS success_count,
+        COUNT(*) FILTER (WHERE status = 'FAILURE')::int AS failure_count
+      FROM system_audit_logs
+      ${whereSql}
+      `,
+      ...params
+    );
+
+    const byAction = await prisma.$queryRawUnsafe<Array<{
+      action: string;
+      total: number;
+      success_count: number;
+      failure_count: number;
+      last_event_at: Date;
+    }>>(
+      `
+      SELECT
+        action,
+        COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE status = 'SUCCESS')::int AS success_count,
+        COUNT(*) FILTER (WHERE status = 'FAILURE')::int AS failure_count,
+        MAX(created_at) AS last_event_at
+      FROM system_audit_logs
+      ${whereSql}
+      GROUP BY action
+      ORDER BY total DESC, action ASC
+      `
+      ,
+      ...params
+    );
+
+    const byOperator = await prisma.$queryRawUnsafe<Array<{
+      user_id: string | null;
+      user_email: string | null;
+      user_role: string | null;
+      total: number;
+      success_count: number;
+      failure_count: number;
+      last_event_at: Date;
+    }>>(
+      `
+      SELECT
+        user_id,
+        user_email,
+        user_role,
+        COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE status = 'SUCCESS')::int AS success_count,
+        COUNT(*) FILTER (WHERE status = 'FAILURE')::int AS failure_count,
+        MAX(created_at) AS last_event_at
+      FROM system_audit_logs
+      ${whereSql}
+      GROUP BY user_id, user_email, user_role
+      ORDER BY total DESC, last_event_at DESC
+      LIMIT 100
+      `,
+      ...params
+    );
+
+    const recentEvents = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      user_id: string | null;
+      user_email: string | null;
+      user_role: string | null;
+      action: string;
+      entity_type: string;
+      entity_id: string | null;
+      status: 'SUCCESS' | 'FAILURE';
+      details: unknown;
+      created_at: Date;
+    }>>(
+      `
+      SELECT id, user_id, user_email, user_role, action, entity_type, entity_id, status, details, created_at
+      FROM system_audit_logs
+      ${whereSql}
+      ORDER BY created_at DESC
+      LIMIT $${idx}
+      `,
+      ...params,
+      limit
+    );
+
+    const totalRow = totals[0] || { total: 0, success_count: 0, failure_count: 0 };
+    return reply.status(200).send({
+      filters: {
+        startDate: startDateRaw || null,
+        endDate: endDateRaw || null,
+        userId: userId || null,
+        limit,
+      },
+      totals: {
+        total: totalRow.total,
+        success: totalRow.success_count,
+        failure: totalRow.failure_count,
+      },
+      byAction,
+      byOperator,
+      recentEvents,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao gerar resumo de auditoria do PDV');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
 // GET /api/keys - Listar todas as API Keys
 server.get('/api/keys', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
@@ -2096,8 +8728,21 @@ server.post('/api/keys', { preHandler: [authenticateToken, requireAdmin] }, asyn
 
   try {
     const key = await ecommerceService.generateApiKey(name, user.email, description);
+    await auditRequest(request, {
+      action: 'API_KEY_CREATE',
+      entityType: 'API_KEY',
+      entityId: name,
+      details: { name, description: description || null },
+    });
     return reply.status(201).send({ key, message: 'API Key criada com sucesso' });
   } catch (error) {
+    await auditRequest(request, {
+      action: 'API_KEY_CREATE',
+      entityType: 'API_KEY',
+      entityId: name || null,
+      status: 'FAILURE',
+      details: { error: (error as Error).message },
+    });
     console.error('[API Keys] Erro ao criar chave:', error);
     return reply.status(400).send({ error: (error as Error).message });
   }
@@ -2109,8 +8754,20 @@ server.patch('/api/keys/:id/revoke', { preHandler: [authenticateToken, requireAd
 
   try {
     await ecommerceService.revokeApiKey(id);
+    await auditRequest(request, {
+      action: 'API_KEY_REVOKE',
+      entityType: 'API_KEY',
+      entityId: id,
+    });
     return reply.status(200).send({ message: 'API Key revogada' });
   } catch (error) {
+    await auditRequest(request, {
+      action: 'API_KEY_REVOKE',
+      entityType: 'API_KEY',
+      entityId: id,
+      status: 'FAILURE',
+      details: { error: (error as Error).message },
+    });
     console.error('[API Keys] Erro ao revogar chave:', error);
     return reply.status(400).send({ error: (error as Error).message });
   }
@@ -2122,8 +8779,20 @@ server.patch('/api/keys/:id/activate', { preHandler: [authenticateToken, require
 
   try {
     await ecommerceService.activateApiKey(id);
+    await auditRequest(request, {
+      action: 'API_KEY_ACTIVATE',
+      entityType: 'API_KEY',
+      entityId: id,
+    });
     return reply.status(200).send({ message: 'API Key ativada' });
   } catch (error) {
+    await auditRequest(request, {
+      action: 'API_KEY_ACTIVATE',
+      entityType: 'API_KEY',
+      entityId: id,
+      status: 'FAILURE',
+      details: { error: (error as Error).message },
+    });
     console.error('[API Keys] Erro ao ativar chave:', error);
     return reply.status(400).send({ error: (error as Error).message });
   }
@@ -2136,8 +8805,21 @@ server.patch('/api/keys/:id/rate-limit', { preHandler: [authenticateToken, requi
 
   try {
     await ecommerceService.updateRateLimit(id, rateLimit);
+    await auditRequest(request, {
+      action: 'API_KEY_RATE_LIMIT_UPDATE',
+      entityType: 'API_KEY',
+      entityId: id,
+      details: { rateLimit },
+    });
     return reply.status(200).send({ message: 'Rate limit atualizado' });
   } catch (error) {
+    await auditRequest(request, {
+      action: 'API_KEY_RATE_LIMIT_UPDATE',
+      entityType: 'API_KEY',
+      entityId: id,
+      status: 'FAILURE',
+      details: { rateLimit, error: (error as Error).message },
+    });
     console.error('[API Keys] Erro ao atualizar rate limit:', error);
     return reply.status(400).send({ error: (error as Error).message });
   }
@@ -2179,6 +8861,10 @@ server.get('/debug/orders', async (request, reply) => {
 
 const start = async () => {
   try {
+    await AuditTrailService.ensureTable();
+    await ensureFinanceiroDreSnapshotsTable();
+    await ensureFinanceiroContasTable();
+    scheduleDailyDreSnapshot();
     await server.listen({ port: 3000 });
     server.log.info(`Servidor escutando na porta 3000`);
   } catch (err) {
@@ -2188,3 +8874,5 @@ const start = async () => {
 };
 
 start();
+
+

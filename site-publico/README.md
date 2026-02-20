@@ -18,18 +18,16 @@ O site estará disponível em: **http://localhost:5174**
 
 ## ⚙️ Configuração
 
-### 1. API Key
+### 1. API Key (backend)
 
-Antes de usar, você precisa gerar uma API Key no dashboard admin:
+O site público usa a chave configurada no backend via `SITE_PUBLIC_API_KEY`.
+Não é necessário (nem recomendado) hardcode no frontend.
 
-1. Acesse: **http://localhost:5173/api-keys** (login como ADMIN)
-2. Clique em **"➕ Nova API Key"**
-3. Nome: `Site Público`
-4. Copie a chave gerada
-5. Cole a chave em `src/pages/CheckoutPage.tsx` na linha 33:
+1. Gere a chave no painel admin: **http://localhost:5173/api-keys**
+2. Configure no `.env` do backend:
 
-```typescript
-apiKey: 'COLOQUE_SUA_CHAVE_AQUI', // ← Substituir aqui
+```bash
+SITE_PUBLIC_API_KEY=aqua_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
 ### 2. Email (Opcional)
@@ -96,7 +94,7 @@ site-publico/
 O site se conecta aos seguintes endpoints:
 
 - `GET /api/public/tickets` - Lista ingressos disponíveis
-- `POST /api/public/tickets/purchase` - Cria pedido (requer API Key)
+- `POST /api/public/purchase` - Cria pedido (requer autenticação do cliente)
 
 ---
 

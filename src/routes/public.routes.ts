@@ -1,7 +1,17 @@
-import { FastifyInstance } from 'fastify';
+import { FastifyInstance, FastifyRequest } from 'fastify';
+import { PrismaClient } from '@prisma/client';
 import { EcommerceService } from '../services/EcommerceService';
 import { CustomerAuthService } from '../services/CustomerAuthService';
 import { authenticateCustomer } from '../middleware/customerAuth';
+
+const prisma = new PrismaClient();
+
+// Extensões de tipo para Fastify
+declare module 'fastify' {
+  interface FastifyRequest {
+    customer?: { customerId: string; email: string };
+  }
+}
 
 /**
  * Rotas públicas da API do Site Público
@@ -66,6 +76,8 @@ export async function publicRoutes(server: FastifyInstance) {
     try {
       const { name, email, password, phone, document } = request.body;
 
+      server.log.info({ name, email, phone, document }, 'Tentativa de registro');
+
       // Validações
       if (!name || !email || !password) {
         return reply.status(400).send({ 
@@ -85,6 +97,7 @@ export async function publicRoutes(server: FastifyInstance) {
         return reply.status(400).send({ error: 'Email inválido' });
       }
 
+      server.log.info('Chamando CustomerAuthService.register');
       const result = await CustomerAuthService.register({
         name,
         email,
@@ -93,17 +106,22 @@ export async function publicRoutes(server: FastifyInstance) {
         document
       });
 
+      server.log.info({ customerId: result.customer.id }, 'Registro bem-sucedido');
+
       return reply.status(201).send(result);
     } catch (error) {
-      server.log.error(error);
+      server.log.error({ error, message: error instanceof Error ? error.message : 'Unknown', stack: error instanceof Error ? error.stack : undefined }, 'Erro ao criar conta');
       
       if (error instanceof Error) {
-        if (error.message.includes('já existe')) {
+        if (error.message.includes('já existe') || error.message.includes('já cadastrado')) {
           return reply.status(409).send({ error: error.message });
         }
       }
       
-      return reply.status(500).send({ error: 'Erro ao criar conta' });
+      return reply.status(500).send({ 
+        error: 'Erro ao criar conta',
+        message: error instanceof Error ? error.message : 'Erro desconhecido'
+      });
     }
   });
 
@@ -132,11 +150,18 @@ export async function publicRoutes(server: FastifyInstance) {
       server.log.error(error);
       
       if (error instanceof Error) {
-        if (error.message.includes('não encontrado') || error.message.includes('incorreta')) {
+        const message = error.message.toLowerCase();
+        if (
+          message.includes('invalid_credentials') ||
+          message.includes('email ou senha') ||
+          message.includes('inval') ||
+          message.includes('incorret') ||
+          message.includes('nao encontrado')
+        ) {
           return reply.status(401).send({ error: 'Email ou senha incorretos' });
         }
-        if (error.message.includes('inativa')) {
-          return reply.status(403).send({ error: error.message });
+        if (message.includes('account_inactive') || message.includes('inativ') || message.includes('desativad')) {
+          return reply.status(403).send({ error: 'Conta desativada. Entre em contato com o suporte.' });
         }
       }
       
@@ -228,6 +253,10 @@ export async function publicRoutes(server: FastifyInstance) {
     preHandler: authenticateCustomer
   }, async (request, reply) => {
     try {
+      if (!request.customer) {
+        return reply.status(401).send({ error: 'Não autenticado' });
+      }
+      
       const customerId = request.customer.customerId;
       const profile = await CustomerAuthService.getProfile(customerId);
       
@@ -252,6 +281,10 @@ export async function publicRoutes(server: FastifyInstance) {
     preHandler: authenticateCustomer
   }, async (request, reply) => {
     try {
+      if (!request.customer) {
+        return reply.status(401).send({ error: 'Não autenticado' });
+      }
+      
       const customerId = request.customer.customerId;
       const data = request.body;
 
@@ -285,8 +318,16 @@ export async function publicRoutes(server: FastifyInstance) {
     preHandler: authenticateCustomer
   }, async (request, reply) => {
     try {
+      server.log.info('=== Iniciando compra ===');
+      
+      if (!request.customer) {
+        return reply.status(401).send({ error: 'Não autenticado' });
+      }
+      
       const customerId = request.customer.customerId;
       const { tickets, paymentMethod, customerData } = request.body;
+
+      server.log.info({ customerId, tickets, paymentMethod, hasCustomerData: !!customerData }, 'Dados da compra');
 
       // Validações
       if (!tickets || tickets.length === 0) {
@@ -304,22 +345,43 @@ export async function publicRoutes(server: FastifyInstance) {
       // Buscar dados do cliente se não fornecidos
       let finalCustomerData = customerData;
       if (!customerData) {
+        server.log.info('Buscando dados do cliente...');
         const customer = await CustomerAuthService.getProfile(customerId);
+        server.log.info({ customer }, 'Cliente encontrado');
+        
         finalCustomerData = {
           name: customer.name,
           email: customer.email,
           phone: customer.phone || '',
-          document: customer.document
+          document: customer.document || undefined
         };
       }
 
-      // Criar uma API Key temporária para a compra (ou usar a do cliente)
-      const apiKey = 'customer_purchase_' + customerId;
+      if (!finalCustomerData) {
+        return reply.status(400).send({ 
+          error: 'Dados do cliente são obrigatórios' 
+        });
+      }
 
+      // Prioriza API Key enviada no header; fallback apenas por variavel de ambiente.
+      const headerApiKey = request.headers['x-api-key'];
+      const apiKey =
+        (typeof headerApiKey === 'string' ? headerApiKey.trim() : '') ||
+        process.env.SITE_PUBLIC_API_KEY?.trim() ||
+        '';
+
+      if (!apiKey) {
+        return reply.status(503).send({
+          error: 'SITE_PUBLIC_API_KEY não configurada no servidor.',
+        });
+      }
+
+      server.log.info({ apiKey, finalCustomerData }, 'Chamando EcommerceService.createPurchase');
+      
       const result = await EcommerceService.createPurchase({
         apiKey,
         tickets,
-        paymentMethod,
+        paymentMethod: paymentMethod === 'CREDIT_CARD' ? 'CREDIT' : paymentMethod,
         customerName: finalCustomerData.name,
         customerEmail: finalCustomerData.email,
         customerPhone: finalCustomerData.phone,
@@ -327,17 +389,35 @@ export async function publicRoutes(server: FastifyInstance) {
         metadata: { customerId }
       });
 
+      server.log.info({ orderId: result.orderId }, 'Compra concluída com sucesso');
+
       return reply.status(201).send(result);
     } catch (error) {
-      server.log.error(error);
+      server.log.error({ error, message: error instanceof Error ? error.message : 'Unknown', stack: error instanceof Error ? error.stack : undefined }, 'ERRO na compra');
       
       if (error instanceof Error) {
-        if (error.message.includes('estoque')) {
+        const message = error.message.toLowerCase();
+        if (
+          message.includes('estoque') ||
+          message.includes('quantidade') ||
+          message.includes('obrigator') ||
+          message.includes('nao encontrado') ||
+          message.includes('não encontrado') ||
+          message.includes('nao disponivel') ||
+          message.includes('não disponivel') ||
+          message.includes('venda') ||
+          message.includes('inativ') ||
+          message.includes('invalid') ||
+          message.includes('falha')
+        ) {
           return reply.status(400).send({ error: error.message });
         }
       }
       
-      return reply.status(500).send({ error: 'Erro ao processar compra' });
+      return reply.status(500).send({
+        error: 'Erro ao processar compra',
+        details: error instanceof Error ? error.message : 'Erro desconhecido',
+      });
     }
   });
 
@@ -349,9 +429,13 @@ export async function publicRoutes(server: FastifyInstance) {
     preHandler: authenticateCustomer
   }, async (request, reply) => {
     try {
+      if (!request.customer) {
+        return reply.status(401).send({ error: 'Não autenticado' });
+      }
+      
       const customerId = request.customer.customerId;
       
-      const orders = await server.prisma.customerOrder.findMany({
+      const orders = await prisma.customerOrder.findMany({
         where: { customerId },
         include: {
           Order: {
@@ -384,10 +468,14 @@ export async function publicRoutes(server: FastifyInstance) {
     preHandler: authenticateCustomer
   }, async (request, reply) => {
     try {
+      if (!request.customer) {
+        return reply.status(401).send({ error: 'Não autenticado' });
+      }
+      
       const customerId = request.customer.customerId;
       const { id } = request.params;
 
-      const order = await server.prisma.customerOrder.findFirst({
+      const order = await prisma.customerOrder.findFirst({
         where: { 
           orderId: id,
           customerId 
@@ -426,11 +514,15 @@ export async function publicRoutes(server: FastifyInstance) {
     preHandler: authenticateCustomer
   }, async (request, reply) => {
     try {
+      if (!request.customer) {
+        return reply.status(401).send({ error: 'Não autenticado' });
+      }
+      
       const customerId = request.customer.customerId;
       const { id } = request.params;
 
       // Verificar se o pedido pertence ao cliente
-      const order = await server.prisma.customerOrder.findFirst({
+      const order = await prisma.customerOrder.findFirst({
         where: { 
           orderId: id,
           customerId 
@@ -453,17 +545,8 @@ export async function publicRoutes(server: FastifyInstance) {
         return reply.status(404).send({ error: 'Pedido não encontrado' });
       }
 
-      // TODO: Gerar PDF com os ingressos
-      // Por enquanto, retornar dados dos ingressos
-      const tickets = order.Order.OrderItem.flatMap(item => 
-        item.TicketInstance.map(instance => ({
-          name: item.Ticket?.name,
-          qrCode: instance.qrCode,
-          status: instance.status
-        }))
-      );
-
-      return reply.send({ tickets });
+      // Retornar o pedido completo com todos os dados
+      return reply.send({ Order: order.Order });
     } catch (error) {
       server.log.error(error);
       return reply.status(500).send({ error: 'Erro ao buscar ingressos' });

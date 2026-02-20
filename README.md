@@ -52,7 +52,7 @@ Sistema ERP completo para venda de ingressos do Aquário de Ubatuba, com PDV fí
 
 ### 🔐 Autenticação de Clientes
 - ✅ Registro de novos clientes
-- ✅ Login com JWT (7 dias de validade)
+- ✅ Login com JWT (7 dias de validade para clientes)
 - ✅ Recuperação de senha com token temporário
 - ✅ Atualização de perfil
 - ✅ Histórico de pedidos
@@ -218,30 +218,29 @@ AquaTicket/
 ## 🔑 API Endpoints Principais
 
 ### Autenticação
-- `POST /auth/login` - Login de usuário interno
-- `POST /api/customers/register` - Registro de cliente
-- `POST /api/customers/login` - Login de cliente
-- `POST /api/customers/forgot-password` - Recuperar senha
-- `POST /api/customers/reset-password` - Resetar senha
+- `POST /login` - Login de usuário interno
+- `POST /api/public/auth/register` - Registro de cliente
+- `POST /api/public/auth/login` - Login de cliente
+- `POST /api/public/auth/forgot-password` - Recuperar senha
+- `POST /api/public/auth/reset-password` - Resetar senha
 
 ### Ingressos
-- `GET /tickets` - Listar ingressos
-- `POST /tickets` - Criar ingresso
-- `PUT /tickets/:id` - Atualizar ingresso
-- `DELETE /tickets/:id` - Deletar ingresso
+- `GET /tickets/config` - Listar ingressos (admin)
+- `POST /tickets/config` - Criar ingresso (admin)
+- `PUT /tickets/config/:id` - Atualizar ingresso (admin)
+- `DELETE /tickets/config/:id` - Deletar ingresso (admin)
 
 ### Vendas
 - `POST /orders` - Criar venda
 - `GET /orders/recent` - Últimas vendas
-- `POST /orders/cancel` - Cancelar venda
+- `POST /orders/:id/cancel` - Cancelar venda
 
 ### E-commerce
-- `GET /api/ecommerce/tickets` - Listar ingressos públicos
-- `POST /api/ecommerce/purchase` - Comprar ingressos
+- `GET /api/public/tickets` - Listar ingressos públicos
+- `POST /api/public/purchase` - Comprar ingressos (cliente autenticado)
 
 ### Controle de Acesso
-- `POST /access/validate` - Validar QR Code
-- `POST /access/checkin` - Registrar entrada
+- `POST /check-in` - Validar QR Code e registrar entrada
 
 ## 🔒 Segurança
 

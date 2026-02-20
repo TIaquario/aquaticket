@@ -108,24 +108,63 @@ model CustomerOrder {
 }
 
 model FechamentoCaixa {
-  id                String           @id @default(cuid())
-  userId            String
-  dataAbertura      DateTime         @default(now())
-  dataFechamento    DateTime?
-  totalDinheiro     Float            @default(0)
-  totalPix          Float            @default(0)
-  totalDebito       Float            @default(0)
-  totalCredito      Float            @default(0)
-  totalCortesias    Float            @default(0)
-  totalVendido      Float            @default(0)
-  totalCancelado    Float            @default(0)
-  quantidadeVendas  Int              @default(0)
-  quantidadeCancela Int              @default(0)
-  observacoes       String?
-  status            FechamentoStatus @default(ABERTO)
-  createdAt         DateTime         @default(now())
-  updatedAt         DateTime         @updatedAt
-  User              User             @relation(fields: [userId], references: [id])
+  id                         String                      @id @default(cuid())
+  userId                     String
+  dataAbertura               DateTime                    @default(now())
+  dataFechamento             DateTime?
+  totalDinheiro              Float                       @default(0)
+  totalPix                   Float                       @default(0)
+  totalDebito                Float                       @default(0)
+  totalCredito               Float                       @default(0)
+  totalCortesias             Float                       @default(0)
+  totalVendido               Float                       @default(0)
+  totalCancelado             Float                       @default(0)
+  quantidadeVendas           Int                         @default(0)
+  quantidadeCancela          Int                         @default(0)
+  observacoes                String?
+  status                     FechamentoStatus            @default(ABERTO)
+  createdAt                  DateTime                    @default(now())
+  updatedAt                  DateTime                    @updatedAt
+  CaixaFechamentoConferencia CaixaFechamentoConferencia?
+  CaixaMovimentacao          CaixaMovimentacao[]
+  User                       User                        @relation(fields: [userId], references: [id])
+}
+
+model CaixaMovimentacao {
+  id              String          @id
+  fechamentoId    String          @map("fechamento_id")
+  userId          String          @map("user_id")
+  tipo            String
+  valor           Decimal         @db.Decimal(14, 2)
+  descricao       String?
+  createdAt       DateTime        @default(now()) @map("created_at")
+  FechamentoCaixa FechamentoCaixa @relation(fields: [fechamentoId], references: [id], onDelete: Cascade)
+
+  @@index([fechamentoId, createdAt(sort: Desc)], map: "idx_caixa_movimentacoes_fechamento")
+  @@index([userId, createdAt(sort: Desc)], map: "idx_caixa_movimentacoes_user")
+  @@map("caixa_movimentacoes")
+}
+
+model CaixaFechamentoConferencia {
+  id                  String          @id
+  fechamentoId        String          @unique @map("fechamento_id")
+  userId              String          @map("user_id")
+  dinheiroContado     Decimal         @map("dinheiro_contado") @db.Decimal(14, 2)
+  pixContado          Decimal         @map("pix_contado") @db.Decimal(14, 2)
+  debitoContado       Decimal         @map("debito_contado") @db.Decimal(14, 2)
+  creditoContado      Decimal         @map("credito_contado") @db.Decimal(14, 2)
+  dinheiroEsperado    Decimal         @map("dinheiro_esperado") @db.Decimal(14, 2)
+  pixEsperado         Decimal         @map("pix_esperado") @db.Decimal(14, 2)
+  debitoEsperado      Decimal         @map("debito_esperado") @db.Decimal(14, 2)
+  creditoEsperado     Decimal         @map("credito_esperado") @db.Decimal(14, 2)
+  dinheiroDivergencia Decimal         @map("dinheiro_divergencia") @db.Decimal(14, 2)
+  pixDivergencia      Decimal         @map("pix_divergencia") @db.Decimal(14, 2)
+  debitoDivergencia   Decimal         @map("debito_divergencia") @db.Decimal(14, 2)
+  creditoDivergencia  Decimal         @map("credito_divergencia") @db.Decimal(14, 2)
+  createdAt           DateTime        @default(now()) @map("created_at")
+  FechamentoCaixa     FechamentoCaixa @relation(fields: [fechamentoId], references: [id], onDelete: Cascade)
+
+  @@map("caixa_fechamento_conferencia")
 }
 
 model MovimentacaoFiscal {
@@ -201,14 +240,63 @@ model Review {
 model Ticket {
   id             String         @id @default(cuid())
   name           String         @unique
+  code           String?        @unique
+  category       String?
   description    String?
   price          Float
+  serviceFee     Float          @default(0)
+  taxRate        Float          @default(0)
   stock          Int
+  minPerOrder    Int            @default(1)
+  maxPerOrder    Int            @default(10)
+  isActive       Boolean        @default(true)
+  allowCourtesy  Boolean        @default(false)
+  allowPdv       Boolean        @default(true)
+  allowSite      Boolean        @default(true)
+  saleStartAt    DateTime?
+  saleEndAt      DateTime?
+  sessionDate    DateTime?
   createdAt      DateTime       @default(now())
   updatedAt      DateTime       @updatedAt
   ticketsPerUnit Int            @default(1)
   OrderItem      OrderItem[]
+  TicketBatch    TicketBatch[]
   WishlistItem   WishlistItem[]
+
+  @@index([isActive])
+  @@index([category])
+  @@index([sessionDate])
+}
+
+model TicketCategory {
+  id          String   @id
+  name        String   @unique
+  description String?
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@index([name])
+  @@map("ticket_categories")
+}
+
+model TicketBatch {
+  id           String       @id @default(cuid())
+  ticketId     String
+  name         String
+  salesChannel SalesChannel @default(BOTH)
+  price        Float
+  startsAt     DateTime
+  endsAt       DateTime?
+  priority     Int          @default(1)
+  isActive     Boolean      @default(true)
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  Ticket       Ticket       @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@unique([ticketId, name])
+  @@index([ticketId])
+  @@index([ticketId, isActive, salesChannel, startsAt, endsAt])
 }
 
 model TicketInstance {
@@ -236,6 +324,33 @@ model Transaction {
   Order         Order    @relation(fields: [orderId], references: [id])
 }
 
+model PaymentOrchestration {
+  transactionId         String    @id @map("transaction_id")
+  orderId               String    @map("order_id")
+  method                String
+  amount                Decimal   @db.Decimal(14, 2)
+  lifecycleState        String    @map("lifecycle_state")
+  providerStatus        String    @map("provider_status")
+  providerTransactionId String?   @map("provider_transaction_id")
+  idempotencyKey        String?   @unique @map("idempotency_key")
+  authorizationCode     String?   @map("authorization_code")
+  receipt               String?
+  qrCode                String?   @map("qr_code")
+  qrCodeBase64          String?   @map("qr_code_base64")
+  expiresAt             DateTime? @map("expires_at")
+  lastMessage           String?   @map("last_message")
+  metadata              Json?
+  history               Json
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+  capturedAt            DateTime? @map("captured_at")
+
+  @@index([orderId])
+  @@index([createdAt])
+  @@index([lifecycleState])
+  @@map("payment_orchestrations")
+}
+
 model User {
   id              String            @id @default(cuid())
   email           String            @unique
@@ -260,6 +375,186 @@ model WishlistItem {
 
   @@unique([customerId, ticketId])
   @@index([customerId])
+}
+
+model CompanySettings {
+  id                String    @id @default(cuid())
+  // Dados da Empresa
+  tradeName         String // Nome Fantasia
+  legalName         String // Razão Social
+  document          String    @unique // CNPJ
+  stateRegistration String? // Inscrição Estadual
+  cityRegistration  String? // Inscrição Municipal
+  // Endereço
+  street            String
+  number            String
+  complement        String?
+  neighborhood      String
+  city              String
+  state             String
+  zipCode           String
+  // Contato
+  phone             String
+  email             String
+  website           String?
+  // Logo
+  logoUrl           String?
+  // Fiscal
+  taxRegime         TaxRegime @default(SIMPLES_NACIONAL)
+  cnaeCode          String?
+  // Status
+  isActive          Boolean   @default(true)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+}
+
+model FiscalSettings {
+  id                 String            @id @default(cuid())
+  // Configurações NF-e
+  nfeEnabled         Boolean           @default(false)
+  nfeSeries          Int               @default(1)
+  nfeNextNumber      Int               @default(1)
+  nfeCertificate     String? // Certificado A1 em Base64
+  nfeCertificatePass String? // Senha do certificado
+  nfeEnvironment     FiscalEnvironment @default(HOMOLOGACAO)
+  // Configurações NFC-e
+  nfceEnabled        Boolean           @default(false)
+  nfceSeries         Int               @default(1)
+  nfceNextNumber     Int               @default(1)
+  nfceCscId          String? // CSC ID Token
+  nfceCsc            String? // CSC Token
+  nfceEnvironment    FiscalEnvironment @default(HOMOLOGACAO)
+  // Configurações Gerais
+  defaultCfop        String            @default("5102") // CFOP padrão
+  defaultNcm         String? // NCM padrão para serviços
+  icmsRate           Float             @default(0)
+  issRate            Float             @default(0)
+  pisRate            Float             @default(0)
+  cofinsRate         Float             @default(0)
+  // Observações padrão
+  defaultObservation String?
+  // Status
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+}
+
+model IssuedInvoice {
+  id               String        @id @default(cuid())
+  invoiceType      InvoiceType // NFE ou NFCE
+  series           Int
+  number           Int
+  accessKey        String        @unique // Chave de acesso de 44 dígitos
+  authorizationAt  DateTime? // Data/hora de autorização
+  status           InvoiceStatus @default(PENDING)
+  xmlPath          String? // Caminho do XML
+  pdfPath          String? // Caminho do PDF/DANFE
+  // Dados do pedido
+  orderId          String?
+  customerId       String?
+  customerName     String
+  customerDocument String?
+  customerEmail    String?
+  // Valores
+  totalProducts    Float
+  totalDiscount    Float         @default(0)
+  totalTax         Float         @default(0)
+  totalAmount      Float
+  // Impostos
+  icmsValue        Float         @default(0)
+  issValue         Float         @default(0)
+  pisValue         Float         @default(0)
+  cofinsValue      Float         @default(0)
+  // Observações
+  observation      String?
+  // Cancelamento
+  canceledAt       DateTime?
+  cancelReason     String?
+  // Auditoria
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  createdBy        String
+
+  @@index([orderId])
+  @@index([accessKey])
+  @@index([status])
+}
+
+model OperationalSettings {
+  id                  String   @id @default(cuid())
+  openingTime         String   @default("09:00")
+  closingTime         String   @default("22:00")
+  enableTimeSlots     Boolean  @default(false)
+  slotDurationMinutes Int      @default(60)
+  slotCapacity        Int      @default(100)
+  maxOverallCapacity  Int      @default(500)
+  updatedAt           DateTime @updatedAt
+}
+
+model FinanceiroDreSnapshot {
+  id                   String   @id
+  snapshotDate         DateTime @unique @map("snapshot_date") @db.Date
+  periodStart          DateTime @map("period_start") @db.Timestamptz
+  periodEnd            DateTime @map("period_end") @db.Timestamptz
+  grossRevenue         Decimal  @map("gross_revenue") @db.Decimal(14, 2)
+  netRevenue           Decimal  @map("net_revenue") @db.Decimal(14, 2)
+  netOperationalResult Decimal  @map("net_operational_result") @db.Decimal(14, 2)
+  netMarginPct         Decimal  @map("net_margin_pct") @db.Decimal(8, 2)
+  ticketsSold          Int      @map("tickets_sold")
+  paidOrders           Int      @map("paid_orders")
+  canceledOrders       Int      @map("canceled_orders")
+  courtesyOrders       Int      @map("courtesy_orders")
+  payload              Json
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt            DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@index([snapshotDate(sort: Desc)], map: "idx_financeiro_dre_snapshots_date")
+  @@map("financeiro_dre_snapshots")
+}
+
+model FinanceiroConta {
+  id           String    @id
+  kind         String    @db.VarChar(16)
+  description  String
+  counterparty String?
+  category     String?
+  status       String    @default("ABERTO") @db.VarChar(16)
+  amount       Decimal   @db.Decimal(14, 2)
+  dueDate      DateTime  @map("due_date") @db.Date
+  paidAt       DateTime? @map("paid_at") @db.Timestamptz
+  paidAmount   Decimal?  @map("paid_amount") @db.Decimal(14, 2)
+  notes        String?
+  createdBy    String?   @map("created_by")
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@index([dueDate(sort: Desc)], map: "idx_financeiro_contas_due_date")
+  @@index([kind, status], map: "idx_financeiro_contas_kind_status")
+  @@map("financeiro_contas")
+}
+
+enum TaxRegime {
+  SIMPLES_NACIONAL
+  LUCRO_PRESUMIDO
+  LUCRO_REAL
+  MEI
+}
+
+enum FiscalEnvironment {
+  PRODUCAO
+  HOMOLOGACAO
+}
+
+enum InvoiceType {
+  NFE
+  NFCE
+}
+
+enum InvoiceStatus {
+  PENDING
+  AUTHORIZED
+  REJECTED
+  CANCELED
+  DENIED
 }
 
 enum DiscountType {
@@ -295,4 +590,10 @@ enum TicketStatus {
   VALID
   USED
   INVALID
+}
+
+enum SalesChannel {
+  PDV
+  SITE
+  BOTH
 }

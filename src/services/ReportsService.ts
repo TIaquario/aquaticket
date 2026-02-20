@@ -41,7 +41,37 @@ export interface RelatorioTributario {
   }>;
 }
 
+export interface RelatorioVendasCategoria {
+  categoria: string;
+  quantidadeVendas: number;
+  quantidadeIngressos: number;
+  totalVendido: number;
+  ticketMedio: number;
+}
+
+export interface RelatorioOperadorTurno {
+  operadorId: string;
+  operadorNome: string;
+  operadorEmail: string;
+  role: string;
+  data: string;
+  turno: 'MADRUGADA' | 'MANHA' | 'TARDE' | 'NOITE';
+  quantidadeVendas: number;
+  quantidadeCancelamentos: number;
+  quantidadeIngressos: number;
+  totalVendido: number;
+  totalCancelado: number;
+  totalLiquido: number;
+}
+
 export class ReportsService {
+  private static resolveTurno(date: Date): RelatorioOperadorTurno['turno'] {
+    const hour = date.getHours();
+    if (hour < 6) return 'MADRUGADA';
+    if (hour < 12) return 'MANHA';
+    if (hour < 18) return 'TARDE';
+    return 'NOITE';
+  }
   /**
    * Relatório de vendas por período
    */
@@ -399,5 +429,139 @@ export class ReportsService {
     return Array.from(porOperador.values()).sort(
       (a, b) => b.totalVendido - a.totalVendido
     );
+  }
+
+  static async getRelatorioOperadorTurno(
+    startDate: Date,
+    endDate: Date
+  ): Promise<RelatorioOperadorTurno[]> {
+    const orders = await prisma.order.findMany({
+      where: {
+        createdAt: { gte: startDate, lte: endDate },
+        status: { in: ['PAID', 'CANCELED'] },
+      },
+      include: {
+        User: {
+          select: { id: true, name: true, email: true, role: true },
+        },
+        OrderItem: {
+          include: {
+            TicketInstance: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    const grouped = new Map<string, RelatorioOperadorTurno>();
+
+    for (const order of orders) {
+      const createdAt = new Date(order.createdAt);
+      const data = createdAt.toISOString().slice(0, 10);
+      const turno = this.resolveTurno(createdAt);
+      const key = `${order.User.id}:${data}:${turno}`;
+
+      const ingressos = order.OrderItem.reduce(
+        (sum, item) => sum + item.TicketInstance.length,
+        0
+      );
+
+      const current =
+        grouped.get(key) ||
+        {
+          operadorId: order.User.id,
+          operadorNome: order.User.name,
+          operadorEmail: order.User.email,
+          role: order.User.role,
+          data,
+          turno,
+          quantidadeVendas: 0,
+          quantidadeCancelamentos: 0,
+          quantidadeIngressos: 0,
+          totalVendido: 0,
+          totalCancelado: 0,
+          totalLiquido: 0,
+        };
+
+      if (order.status === 'PAID') {
+        current.quantidadeVendas += 1;
+        current.quantidadeIngressos += ingressos;
+        current.totalVendido += order.total;
+      } else if (order.status === 'CANCELED') {
+        current.quantidadeCancelamentos += 1;
+        current.totalCancelado += order.total;
+      }
+      current.totalLiquido = current.totalVendido - current.totalCancelado;
+
+      grouped.set(key, current);
+    }
+
+    return Array.from(grouped.values()).sort((a, b) => {
+      if (a.data === b.data) {
+        if (a.turno === b.turno) return b.totalLiquido - a.totalLiquido;
+        return a.turno.localeCompare(b.turno);
+      }
+      return a.data.localeCompare(b.data);
+    });
+  }
+
+  static async getRelatorioVendasPorCategoria(
+    startDate: Date,
+    endDate: Date
+  ): Promise<RelatorioVendasCategoria[]> {
+    const vendas = await prisma.order.findMany({
+      where: {
+        createdAt: { gte: startDate, lte: endDate },
+        status: 'PAID',
+      },
+      include: {
+        OrderItem: {
+          include: {
+            Ticket: true,
+            TicketInstance: true,
+          },
+        },
+      },
+    });
+
+    const porCategoria = new Map<
+      string,
+      { quantidadeVendas: number; quantidadeIngressos: number; totalVendido: number }
+    >();
+
+    vendas.forEach((venda) => {
+      const porCategoriaNaVenda = new Map<string, { ingressos: number; valor: number }>();
+      venda.OrderItem.forEach((item) => {
+        const categoria = (item.Ticket?.category || 'Sem categoria').trim() || 'Sem categoria';
+        const existing = porCategoriaNaVenda.get(categoria) || { ingressos: 0, valor: 0 };
+        porCategoriaNaVenda.set(categoria, {
+          ingressos: existing.ingressos + item.TicketInstance.length,
+          valor: existing.valor + item.price * item.quantity,
+        });
+      });
+
+      porCategoriaNaVenda.forEach((categoriaVenda, categoria) => {
+        const existing = porCategoria.get(categoria) || {
+          quantidadeVendas: 0,
+          quantidadeIngressos: 0,
+          totalVendido: 0,
+        };
+        porCategoria.set(categoria, {
+          quantidadeVendas: existing.quantidadeVendas + 1,
+          quantidadeIngressos: existing.quantidadeIngressos + categoriaVenda.ingressos,
+          totalVendido: existing.totalVendido + categoriaVenda.valor,
+        });
+      });
+    });
+
+    return Array.from(porCategoria.entries())
+      .map(([categoria, data]) => ({
+        categoria,
+        quantidadeVendas: data.quantidadeVendas,
+        quantidadeIngressos: data.quantidadeIngressos,
+        totalVendido: data.totalVendido,
+        ticketMedio: data.quantidadeVendas > 0 ? data.totalVendido / data.quantidadeVendas : 0,
+      }))
+      .sort((a, b) => b.totalVendido - a.totalVendido);
   }
 }

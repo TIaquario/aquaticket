@@ -493,6 +493,31 @@ curl -X POST http://localhost:3000/users \
 
 ---
 
+## PDV - Matriz Operacional
+
+As acoes criticas do PDV agora usam matriz explicita em pdv-frontend/src/security/pdvPermissions.ts.
+
+| Acao | CASHIER | ADMIN | Observacao |
+|------|---------|-------|------------|
+| pdv.sell | Sim | Sim | Exige caixa aberto |
+| pdv.reprint | Sim | Sim | Reimpressao de ingressos |
+| pdv.cancel.order | Sim | Sim | Exige senha gerencial |
+| pdv.cancel.payment | Sim | Sim | Exige senha gerencial |
+| cash.open | Sim | Sim | Abertura com suprimento inicial |
+| cash.close | Sim | Sim | Fechamento com conferencia |
+| cash.movement | Sim | Sim | Suprimento, sangria e ajustes |
+
+Regras aplicadas no frontend:
+- App.tsx: bloqueio de venda/finalizacao sem permissao.
+- UltimasVendas.tsx: bloqueio de reimpressao e cancelamento sem permissao.
+- PaymentPixModal.tsx e PaymentTefModal.tsx: cancelamento protegido por permissao e senha gerencial.
+- FechamentoCaixa.tsx: abertura, movimentacao e fechamento protegidos por permissao.
+
+
+Auditoria operacional (backend):
+- Acoes auditadas: PDV_ORDER_CREATE, PDV_ORDER_CANCEL, PDV_ORDER_REPRINT, PDV_PAYMENT_CANCEL, CAIXA_ABRIR, CAIXA_FECHAR, CAIXA_MOVIMENTACAO_CREATE.
+- Consulta detalhada: GET /system/audit/logs (ADMIN).
+- Resumo executivo PDV: GET /pdv/auditoria/resumo (ADMIN), com totais, ranking por acao/operador e eventos recentes.
 ## 🐛 Troubleshooting
 
 ### Erro: "Token inválido ou expirado"

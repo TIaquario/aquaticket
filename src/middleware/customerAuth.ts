@@ -1,7 +1,15 @@
 import { FastifyRequest, FastifyReply } from 'fastify';
 import jwt from 'jsonwebtoken';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'sua-chave-secreta-super-segura';
+const getRequiredEnv = (name: string): string => {
+  const value = process.env[name]?.trim();
+  if (!value) {
+    throw new Error(name + ' nao configurado. Defina ' + name + ' no ambiente.');
+  }
+  return value;
+};
+
+const JWT_SECRET: string = getRequiredEnv('JWT_SECRET');
 
 export interface CustomerTokenPayload {
   customerId: string;
@@ -21,7 +29,7 @@ export function generateCustomerToken(payload: CustomerTokenPayload): string {
  */
 export function verifyCustomerToken(token: string): CustomerTokenPayload {
   try {
-    return jwt.verify(token, JWT_SECRET) as CustomerTokenPayload;
+    return jwt.verify(token, JWT_SECRET) as unknown as CustomerTokenPayload;
   } catch (error) {
     throw new Error('Token inválido ou expirado');
   }
@@ -47,3 +55,4 @@ export async function authenticateCustomer(request: FastifyRequest, reply: Fasti
     return reply.status(401).send({ error: 'Token inválido ou expirado' });
   }
 }
+

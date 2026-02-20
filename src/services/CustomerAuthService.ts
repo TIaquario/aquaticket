@@ -1,12 +1,29 @@
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcrypt';
 import crypto from 'crypto';
+import jwt from 'jsonwebtoken';
 import { EmailService } from './EmailService';
 
 const prisma = new PrismaClient();
 const emailService = new EmailService();
+const getRequiredEnv = (name: string): string => {
+  const value = process.env[name]?.trim();
+  if (!value) {
+    throw new Error(name + ' nao configurado. Defina ' + name + ' no ambiente.');
+  }
+  return value;
+};
+
+const JWT_SECRET: string = getRequiredEnv('JWT_SECRET');
 
 export class CustomerAuthService {
+  /**
+   * Gerar token JWT para cliente
+   */
+  private static generateToken(payload: { customerId: string; email: string; name: string }): string {
+    return jwt.sign(payload, JWT_SECRET, { expiresIn: '7d' });
+  }
+
   /**
    * Registrar novo cliente
    */
@@ -46,14 +63,22 @@ export class CustomerAuthService {
         document: true,
         emailVerified: true,
         loyaltyPoints: true,
+        totalSpent: true,
         createdAt: true,
       },
+    });
+
+    // Gerar token JWT
+    const token = this.generateToken({
+      customerId: customer.id,
+      email: customer.email,
+      name: customer.name,
     });
 
     // Enviar email de boas-vindas
     await this.sendWelcomeEmail(customer.email, customer.name);
 
-    return customer;
+    return { customer, token };
   }
 
   /**
@@ -65,17 +90,17 @@ export class CustomerAuthService {
     });
 
     if (!customer) {
-      throw new Error('Email ou senha inválidos');
+      throw new Error('INVALID_CREDENTIALS');
     }
 
     if (!customer.isActive) {
-      throw new Error('Conta desativada. Entre em contato com o suporte.');
+      throw new Error('ACCOUNT_INACTIVE');
     }
 
     // Verificar senha
     const validPassword = await bcrypt.compare(password, customer.passwordHash);
     if (!validPassword) {
-      throw new Error('Email ou senha inválidos');
+      throw new Error('INVALID_CREDENTIALS');
     }
 
     // Atualizar último login
@@ -84,15 +109,25 @@ export class CustomerAuthService {
       data: { lastLoginAt: new Date() },
     });
 
-    return {
-      id: customer.id,
+    // Gerar token JWT
+    const token = this.generateToken({
+      customerId: customer.id,
       email: customer.email,
       name: customer.name,
-      phone: customer.phone,
-      document: customer.document,
-      emailVerified: customer.emailVerified,
-      loyaltyPoints: customer.loyaltyPoints,
-      totalSpent: customer.totalSpent,
+    });
+
+    return {
+      customer: {
+        id: customer.id,
+        email: customer.email,
+        name: customer.name,
+        phone: customer.phone,
+        document: customer.document,
+        emailVerified: customer.emailVerified,
+        loyaltyPoints: customer.loyaltyPoints,
+        totalSpent: customer.totalSpent,
+      },
+      token,
     };
   }
 
@@ -207,10 +242,10 @@ export class CustomerAuthService {
         loyaltyPoints: true,
         totalSpent: true,
         createdAt: true,
-        addresses: true,
-        orders: {
+        CustomerAddress: true,
+        CustomerOrder: {
           include: {
-            order: {
+            Order: {
               include: {
                 OrderItem: {
                   include: {
@@ -284,3 +319,8 @@ export class CustomerAuthService {
     }
   }
 }
+
+
+
+
+

@@ -1,0 +1,3 @@
+-- AlterTable
+ALTER TABLE "TicketInstance" ADD COLUMN     "maxUses" INTEGER NOT NULL DEFAULT 1,
+ADD COLUMN     "usedCount" INTEGER NOT NULL DEFAULT 0;

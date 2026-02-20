@@ -1,0 +1,3 @@
+﻿# Modelo CNAB (retorno) - use arquivo real do banco para produção.
+# Este arquivo serve apenas para validar fluxo de upload e parser.
+# Para testes reais, carregue o .RET/.TXT fornecido pelo banco no módulo financeiro.
