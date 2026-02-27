@@ -25,18 +25,18 @@ const worker = new Worker('dbUpdateQueue', async job => {
     } 
     else if (job.data.ticketInstanceId && job.data.usedCount !== undefined) {
       const { ticketInstanceId, usedCount, maxUses } = job.data as { ticketInstanceId: string; usedCount: number; maxUses: number };
-      
-      const newStatus = usedCount >= maxUses ? 'USED' : 'VALID';
+      const boundedUsedCount = Math.min(Math.max(0, usedCount), Math.max(1, maxUses));
+      const newStatus = boundedUsedCount >= maxUses ? 'USED' : 'VALID';
       
       await prisma.ticketInstance.update({
         where: { id: ticketInstanceId },
         data: {
-          usedCount,
+          usedCount: boundedUsedCount,
           status: newStatus,
-          checkInAt: usedCount === 1 ? new Date() : undefined,
+          checkInAt: boundedUsedCount === 1 ? new Date() : undefined,
         },
       });
-      console.log(`--- [DB Worker] Ingresso ${ticketInstanceId} atualizado: ${usedCount}/${maxUses} usos.`);
+      console.log(`--- [DB Worker] Ingresso ${ticketInstanceId} atualizado: ${boundedUsedCount}/${maxUses} usos.`);
     }
   } catch (error) {
     console.error(`--- [DB Worker] Erro ao processar job ${job.id}:`, error);

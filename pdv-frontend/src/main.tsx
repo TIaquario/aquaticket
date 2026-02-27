@@ -26,8 +26,34 @@ import { FinanceiroConciliacao } from './pages/configuracoes/FinanceiroConciliac
 import { GestaoModulos } from './pages/GestaoModulos.tsx'
 import { AuditoriaSistema } from './pages/AuditoriaSistema.tsx'
 import { EstornosVendas } from './pages/EstornosVendas.tsx'
+import { API_BASE_URL, rewriteLocalhostApiUrl } from './lib/apiBase.ts'
 
 const queryClient = new QueryClient()
+
+if (typeof window !== 'undefined') {
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    if (typeof input === 'string') {
+      return nativeFetch(rewriteLocalhostApiUrl(input), init);
+    }
+
+    if (input instanceof URL) {
+      return nativeFetch(new URL(rewriteLocalhostApiUrl(input.toString())), init);
+    }
+
+    if (input instanceof Request) {
+      const rewritten = rewriteLocalhostApiUrl(input.url);
+      if (rewritten !== input.url) {
+        return nativeFetch(new Request(rewritten, input), init);
+      }
+      return nativeFetch(input, init);
+    }
+
+    return nativeFetch(input, init);
+  }) as typeof window.fetch;
+
+  (window as any).__AQUA_API_BASE_URL__ = API_BASE_URL;
+}
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

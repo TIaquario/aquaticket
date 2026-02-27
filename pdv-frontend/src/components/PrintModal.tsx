@@ -6,6 +6,7 @@ import type { TicketPrintTemplate } from './PrintableTicket';
 interface GeneratedTicket {
   name: string;
   qrToken: string;
+  maxUses?: number;
 }
 
 interface PrintModalProps {
@@ -69,7 +70,21 @@ export const PrintModal = React.forwardRef<PrintModalRef, PrintModalProps>(
             </div>
           ))}
         </div>
-        <style type="text/css">{` @media print { .page-break { page-break-after: always; } } `}</style>
+        <style type="text/css">{`
+          @media print {
+            .page-break {
+              display: block;
+              break-inside: avoid;
+              page-break-inside: avoid;
+              break-after: page;
+              page-break-after: always;
+            }
+            .page-break:last-child {
+              break-after: auto;
+              page-break-after: auto;
+            }
+          }
+        `}</style>
       </div>
     );
   }

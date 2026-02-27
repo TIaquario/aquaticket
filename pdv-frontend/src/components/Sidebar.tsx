@@ -168,22 +168,81 @@ function MenuIcon({ icon }: { icon: IconKey }) {
 export function Sidebar() {
   const { user, logout } = useAuth();
   const location = useLocation();
+  const [menuSearch, setMenuSearch] = useState('');
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 768 : false
+  );
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   const [isCollapsed, setIsCollapsed] = useState(() => {
     const saved = localStorage.getItem('sidebar-collapsed');
     return saved === 'true';
   });
 
+  useEffect(() => {
+    const onResize = () => {
+      const mobileNow = window.innerWidth <= 768;
+      setIsMobile(mobileNow);
+      if (!mobileNow) {
+        setIsMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    document.body.classList.toggle('sidebar-mobile-open', isMobile && isMobileMenuOpen);
+    return () => {
+      document.body.classList.remove('sidebar-mobile-open');
+    };
+  }, [isMobile, isMobileMenuOpen]);
+
   const filteredItems = useMemo(() => {
     if (!user) return [];
     return filterMenuByRole(menuItems, user.role);
   }, [user]);
 
+  const visibleItems = useMemo(() => {
+    const query = menuSearch
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+
+    if (!query) return filteredItems;
+
+    const match = (text: string) =>
+      text
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .includes(query);
+
+    const applySearch = (items: MenuItem[]): MenuItem[] =>
+      items
+        .map((item) => {
+          const labelMatch = match(item.label);
+          const searchedChildren = item.children ? applySearch(item.children) : undefined;
+          const hasChildAccess = !!searchedChildren && searchedChildren.length > 0;
+
+          if (!labelMatch && !hasChildAccess) return null;
+
+          return {
+            ...item,
+            children: item.children ? (labelMatch ? item.children : searchedChildren) : undefined,
+          } as MenuItem;
+        })
+        .filter((item): item is MenuItem => !!item);
+
+    return applySearch(filteredItems);
+  }, [filteredItems, menuSearch]);
+
   const [openSubmenu, setOpenSubmenu] = useState<string | null>(() => null);
 
   useEffect(() => {
     if (!user) return;
-    if (isCollapsed) {
+    if (!isMobile && isCollapsed) {
       setOpenSubmenu(null);
       return;
     }
@@ -195,15 +254,21 @@ export function Sidebar() {
   if (!user) return null;
 
   const handleToggle = () => {
+    if (isMobile) {
+      setIsMobileMenuOpen((prev) => !prev);
+      return;
+    }
     const next = !isCollapsed;
     setIsCollapsed(next);
     localStorage.setItem('sidebar-collapsed', String(next));
+    window.dispatchEvent(new CustomEvent('sidebar:toggle', { detail: { collapsed: next } }));
   };
 
   const handleSubmenuToggle = (path: string) => {
-    if (isCollapsed) {
+    if (!isMobile && isCollapsed) {
       setIsCollapsed(false);
       localStorage.setItem('sidebar-collapsed', 'false');
+      window.dispatchEvent(new CustomEvent('sidebar:toggle', { detail: { collapsed: false } }));
       setOpenSubmenu(path);
       return;
     }
@@ -220,6 +285,7 @@ export function Sidebar() {
   };
 
   const badge = getRoleBadge(user.role);
+  const showCollapsed = !isMobile && isCollapsed;
 
   const renderNavItems = (items: MenuItem[]) => {
     return items.map((item) => {
@@ -234,14 +300,14 @@ export function Sidebar() {
             <button
               onClick={() => handleSubmenuToggle(item.path)}
               className={`nav-item ${isParentActive ? 'active-parent' : ''}`}
-              title={isCollapsed ? item.label : ''}
+              title={showCollapsed ? item.label : ''}
             >
               <span className="nav-icon nav-icon-badge"><MenuIcon icon={item.icon} /></span>
-              {!isCollapsed && <span className="nav-label">{item.label}</span>}
-              {!isCollapsed && <span className={`submenu-arrow ${isSubmenuOpen ? 'open' : ''}`}>{'>'}</span>}
+              {!showCollapsed && <span className="nav-label">{item.label}</span>}
+              {!showCollapsed && <span className={`submenu-arrow ${isSubmenuOpen ? 'open' : ''}`}>{'>'}</span>}
             </button>
 
-            {!isCollapsed && isSubmenuOpen && (
+            {!showCollapsed && isSubmenuOpen && (
               <div className="submenu">
                 {item.children.map((child) => {
                   const isChildActive =
@@ -251,6 +317,9 @@ export function Sidebar() {
                       key={child.path}
                       to={child.path}
                       className={`nav-item submenu-item ${isChildActive ? 'active' : ''}`}
+                      onClick={() => {
+                        if (isMobile) setIsMobileMenuOpen(false);
+                      }}
                     >
                       <span className="nav-icon submenu-icon nav-icon-badge"><MenuIcon icon={child.icon} /></span>
                       <span className="nav-label">{child.label}</span>
@@ -270,7 +339,10 @@ export function Sidebar() {
           key={item.path}
           to={item.path}
           className={`nav-item ${isActive ? 'active' : ''}`}
-          title={isCollapsed ? item.label : ''}
+          title={showCollapsed ? item.label : ''}
+          onClick={() => {
+            if (isMobile) setIsMobileMenuOpen(false);
+          }}
         >
           <span className="nav-icon nav-icon-badge"><MenuIcon icon={item.icon} /></span>
           {!isCollapsed && <span className="nav-label">{item.label}</span>}
@@ -283,13 +355,13 @@ export function Sidebar() {
   return (
     <>
       <button className="sidebar-toggle-mobile" onClick={handleToggle}>
-        {isCollapsed ? '\u2630' : '\u2715'}
+        {isMobileMenuOpen ? '\u2715' : '\u2630'}
       </button>
 
-      <aside className={`sidebar ${isCollapsed ? 'collapsed' : ''}`}>
+      <aside className={`sidebar ${showCollapsed ? 'collapsed' : ''} ${isMobileMenuOpen ? 'mobile-open' : ''}`}>
         <div className="sidebar-header">
           <div className="sidebar-logo">
-            <span className="logo-icon">AQ</span>
+            <img className="logo-icon-img" src="/branding/logo-aquaticket.png" alt="Logo AquaTicket" />
             {!isCollapsed && <span className="logo-text">AquaTicket</span>}
           </div>
           <button
@@ -301,7 +373,7 @@ export function Sidebar() {
           </button>
         </div>
 
-        {!isCollapsed && (
+        {!showCollapsed && (
           <div className="sidebar-user">
             <div className="user-avatar">{user.name.charAt(0).toUpperCase()}</div>
             <div className="user-info">
@@ -312,26 +384,39 @@ export function Sidebar() {
           </div>
         )}
 
-        {isCollapsed && (
+        {showCollapsed && (
           <div className="sidebar-user-collapsed">
             <div className="user-avatar-small">{user.name.charAt(0).toUpperCase()}</div>
           </div>
         )}
 
         <nav className="sidebar-nav">
-          {!isCollapsed && <div className="nav-section-title">Menu</div>}
-          {renderNavItems(filteredItems)}
+          {!showCollapsed && (
+            <div className="sidebar-search-wrap">
+              <input
+                type="text"
+                value={menuSearch}
+                onChange={(e) => setMenuSearch(e.target.value)}
+                className="sidebar-search-input"
+                placeholder="Buscar no menu..."
+                aria-label="Buscar no menu"
+              />
+            </div>
+          )}
+
+          {!showCollapsed && <div className="nav-section-title">Menu</div>}
+          {renderNavItems(visibleItems)}
         </nav>
 
         <div className="sidebar-footer">
           <button onClick={logout} className="logout-btn" title={isCollapsed ? 'Sair' : ''}>
             <span className="nav-icon">{'\u23FB'}</span>
-            {!isCollapsed && <span>Sair</span>}
+            {!showCollapsed && <span>Sair</span>}
           </button>
         </div>
       </aside>
 
-      {!isCollapsed && <div className="sidebar-overlay" onClick={handleToggle} />}
+      <div className={`sidebar-overlay ${isMobile && isMobileMenuOpen ? 'active' : ''}`} onClick={handleToggle} />
     </>
   );
 }

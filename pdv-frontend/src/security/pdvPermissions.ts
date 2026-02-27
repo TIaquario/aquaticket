@@ -49,7 +49,16 @@ const LABELS: Record<PdvPermission, string> = {
   'cash.movement': 'registrar movimentacao de caixa',
 };
 
+let runtimeOverrides: Partial<Record<PdvPermission, boolean>> | null = null;
+
+export function setPdvPermissionOverrides(overrides: Partial<Record<PdvPermission, boolean>> | null) {
+  runtimeOverrides = overrides;
+}
+
 export function hasPdvPermission(role: UserRole | null | undefined, permission: PdvPermission): boolean {
+  if (runtimeOverrides && runtimeOverrides[permission] !== undefined) {
+    return runtimeOverrides[permission] === true;
+  }
   if (!role) return false;
   return MATRIX[role][permission] === true;
 }

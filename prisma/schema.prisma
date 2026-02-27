@@ -242,6 +242,8 @@ model Ticket {
   name           String         @unique
   code           String?        @unique
   category       String?
+  imageUrl       String?
+  imageFit       String?        @default("CONTAIN")
   description    String?
   price          Float
   serviceFee     Float          @default(0)
@@ -483,6 +485,15 @@ model OperationalSettings {
   id                  String   @id @default(cuid())
   openingTime         String   @default("09:00")
   closingTime         String   @default("22:00")
+  openWeekDays        Int[]    @default([0, 1, 2, 3, 4, 5, 6])
+  pdvSalesEnabled     Boolean  @default(true)
+  siteSalesEnabled    Boolean  @default(true)
+  openWeekDaysPdv     Int[]    @default([0, 1, 2, 3, 4, 5, 6])
+  openWeekDaysSite    Int[]    @default([0, 1, 2, 3, 4, 5, 6])
+  pdvStartDate        DateTime? @db.Date
+  pdvEndDate          DateTime? @db.Date
+  siteStartDate       DateTime? @db.Date
+  siteEndDate         DateTime? @db.Date
   enableTimeSlots     Boolean  @default(false)
   slotDurationMinutes Int      @default(60)
   slotCapacity        Int      @default(100)

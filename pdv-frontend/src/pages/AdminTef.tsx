@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { getBrandPrintProfile } from '../constants/brandPrint';
 
 interface PendingTransaction {
   transactionId: string;
@@ -153,9 +154,70 @@ export function AdminTef() {
       const data = await response.json();
 
       if (response.ok && data.receipt) {
+        const brand = getBrandPrintProfile();
         const printWindow = window.open('', '', 'width=300,height=600');
         if (printWindow) {
-          printWindow.document.write(`<pre>${data.receipt}</pre>`);
+          printWindow.document.write(`
+            <html>
+              <head>
+                <meta charset="utf-8" />
+                <title>Comprovante TEF</title>
+                <style>
+                  @page { size: 80mm auto; margin: 0; }
+                  html, body {
+                    margin: 0;
+                    padding: 0;
+                    width: 80mm;
+                    max-width: 80mm;
+                    background: #fff;
+                    color: #000;
+                    font-family: "Courier New", monospace;
+                    font-size: 14px;
+                    font-weight: 800;
+                    line-height: 1.3;
+                    -webkit-print-color-adjust: exact;
+                    print-color-adjust: exact;
+                  }
+                  .receipt-wrap {
+                    box-sizing: border-box;
+                    width: 80mm;
+                    max-width: 80mm;
+                    padding: 2mm;
+                  }
+                  .logo-wrap { text-align: center; margin-bottom: 6px; }
+                  .logo { width: 30mm; height: auto; }
+                  .title {
+                    text-align: center;
+                    font-size: 16px;
+                    font-weight: 900;
+                    margin: 0 0 6px 0;
+                  }
+                  .sep {
+                    border-top: 2px dashed #000;
+                    margin: 6px 0;
+                  }
+                  pre {
+                    margin: 0;
+                    white-space: pre-wrap;
+                    word-break: break-word;
+                    color: #000;
+                    font-size: 14px;
+                    font-weight: 800;
+                  }
+                </style>
+              </head>
+              <body>
+                <div class="receipt-wrap">
+                  <div class="logo-wrap"><img class="logo" src="${String(brand.logoUrl || '/branding/logo-aquaticket.png')}" alt="Logo ${String(brand.displayName || 'AquaTicket')}" /></div>
+                  <div class="title">COMPROVANTE TEF</div>
+                  <div class="sep"></div>
+                  <pre>${String((brand.displayName || 'AquaTicket').toUpperCase())}\nCNPJ: ${String(brand.cnpj || '-')}\n${String(brand.addressLine || '')}\n${String(brand.cityLine || '')}\n</pre>
+                  <div class="sep"></div>
+                  <pre>${String(data.receipt)}</pre>
+                </div>
+              </body>
+            </html>
+          `);
           printWindow.document.close();
           printWindow.print();
         }

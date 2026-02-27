@@ -1,11 +1,13 @@
-import { useState } from 'react';
+﻿import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { usePublicOperationalStatus } from '../hooks/usePublicOperationalStatus';
 
 export function LoginPage() {
   const navigate = useNavigate();
   const { login } = useAuth();
+  const { operationalStatus } = usePublicOperationalStatus();
   const [formData, setFormData] = useState({
     email: '',
     password: '',
@@ -29,86 +31,74 @@ export function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-cyan-50 flex items-center justify-center px-4 py-12">
-      <div className="max-w-md w-full">
-        {/* Logo/Header */}
-        <div className="text-center mb-8">
-          <Link to="/" className="inline-block">
-            <span className="text-6xl">🐠</span>
+    <div className="public-shell flex min-h-screen items-center justify-center px-4 py-12 text-slate-800">
+      <div className="w-full max-w-md">
+        <div className="mb-8 text-center">
+          <Link to="/" className="inline-flex items-center justify-center rounded-xl border border-cyan-300/60 bg-cyan-50 p-3">
+            <img src="/branding/logo-aquaticket.png" alt="AquaTicket" className="h-10 w-auto" />
           </Link>
-          <h1 className="text-3xl font-bold text-gray-800 mt-4">Bem-vindo de volta!</h1>
-          <p className="text-gray-600 mt-2">Entre na sua conta do Aquário de Ubatuba</p>
+          <h1 className="mt-4 text-3xl font-black text-cyan-900">Bem-vindo de volta</h1>
+          <p className="mt-2 text-slate-700">Acesse sua conta para concluir suas compras com rapidez.</p>
         </div>
 
-        {/* Card de Login */}
-        <div className="bg-white rounded-2xl shadow-xl p-8">
-          <form onSubmit={handleSubmit} className="space-y-6">
+        <div className="rounded-2xl border border-cyan-300/45 bg-white/90 p-8 shadow-2xl shadow-cyan-200/60">
+          {!operationalStatus.isOpen && (
+            <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-800">
+              <p className="text-xs font-bold uppercase tracking-wide">Venda online pausada</p>
+              <p className="mt-1 text-sm">{operationalStatus.message}</p>
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-5">
             {error && (
-              <div className="bg-red-50 border-2 border-red-200 rounded-lg p-4">
-                <p className="text-red-800 text-sm font-medium">❌ {error}</p>
+              <div className="rounded-xl border border-rose-300/50 bg-rose-50 p-3 text-sm font-semibold text-rose-800">
+                {error}
               </div>
             )}
 
             <div>
-              <label className="block text-sm font-semibold text-gray-700 mb-2">
-                Email
-              </label>
+              <label className="mb-2 block text-sm font-semibold text-cyan-900">E-mail</label>
               <input
                 type="email"
                 value={formData.email}
                 onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 outline-none transition-colors"
+                className="w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
                 placeholder="seu@email.com"
                 required
               />
             </div>
 
             <div>
-              <label className="block text-sm font-semibold text-gray-700 mb-2">
-                Senha
-              </label>
+              <label className="mb-2 block text-sm font-semibold text-cyan-900">Senha</label>
               <input
                 type="password"
                 value={formData.password}
                 onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 outline-none transition-colors"
-                placeholder="••••••••"
+                className="w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
+                placeholder="Digite sua senha"
                 required
               />
-            </div>
-
-            <div className="flex items-center justify-between text-sm">
-              <label className="flex items-center cursor-pointer">
-                <input type="checkbox" className="mr-2" />
-                <span className="text-gray-600">Lembrar-me</span>
-              </label>
-              <Link to="/recuperar-senha" className="text-blue-600 hover:text-blue-700 font-semibold">
-                Esqueceu a senha?
-              </Link>
             </div>
 
             <button
               type="submit"
               disabled={loading}
-              className="w-full bg-gradient-to-r from-blue-600 to-cyan-600 text-white py-4 rounded-lg font-bold text-lg hover:from-blue-700 hover:to-cyan-700 transition-all shadow-lg hover:shadow-xl disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full rounded-xl bg-cyan-400 py-4 text-lg font-black text-slate-950 transition hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {loading ? 'Entrando...' : 'Entrar'}
             </button>
           </form>
 
-          <div className="mt-6 text-center">
-            <p className="text-gray-600">
-              Não tem uma conta?{' '}
-              <Link to="/registrar" className="text-blue-600 hover:text-blue-700 font-bold">
-                Criar conta grátis
-              </Link>
-            </p>
+          <div className="mt-6 text-center text-sm text-slate-600">
+            Nao tem uma conta?{' '}
+            <Link to="/registrar" className="font-bold text-cyan-700 hover:text-cyan-900">
+              Criar conta gratis
+            </Link>
           </div>
         </div>
 
-        {/* Voltar para home */}
         <div className="mt-6 text-center">
-          <Link to="/" className="text-gray-600 hover:text-gray-800 text-sm">
+          <Link to="/" className="text-sm font-semibold text-cyan-900/80 hover:text-cyan-900">
             ← Voltar para a loja
           </Link>
         </div>

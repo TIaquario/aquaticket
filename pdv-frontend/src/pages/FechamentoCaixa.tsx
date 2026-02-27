@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { hasPdvPermission, pdvPermissionDeniedMessage } from '../security/pdvPermissions';
+import { getBrandPrintProfile } from '../constants/brandPrint';
 import '../styles/FechamentoCaixaPrint.css';
 
 type MovimentacaoTipo = 'SUPRIMENTO' | 'SANGRIA' | 'AJUSTE_POSITIVO' | 'AJUSTE_NEGATIVO';
@@ -78,6 +79,7 @@ const money = (value: number) => `R$ ${toNumber(value).toFixed(2)}`;
 
 export default function FechamentoCaixa() {
   const { token, user, logout } = useAuth();
+  const brand = getBrandPrintProfile();
   const canOpenCash = hasPdvPermission(user?.role ?? null, 'cash.open');
   const canCloseCash = hasPdvPermission(user?.role ?? null, 'cash.close');
   const canMoveCash = hasPdvPermission(user?.role ?? null, 'cash.movement');
@@ -163,6 +165,26 @@ export default function FechamentoCaixa() {
     setCaixaAberto(true);
   };
 
+  const loadStatus = async (): Promise<boolean> => {
+    if (!authHeaders) return false;
+    const response = await fetch('http://localhost:3000/caixa/status', {
+      headers: authHeaders,
+    });
+
+    if (response.status === 401) {
+      setSessionExpired(true);
+      logout();
+      return false;
+    }
+
+    if (!response.ok) throw new Error('Erro ao carregar status do caixa');
+
+    const data = (await response.json()) as { isOpen?: boolean };
+    const isOpen = Boolean(data?.isOpen);
+    setCaixaAberto(isOpen);
+    return isOpen;
+  };
+
   const loadMovimentacoes = async () => {
     if (!authHeaders) return;
     const response = await fetch('http://localhost:3000/caixa/movimentacoes?limit=200', {
@@ -201,6 +223,12 @@ export default function FechamentoCaixa() {
 
     setLoading(true);
     try {
+      const isOpen = await loadStatus();
+      if (!isOpen) {
+        setResumo(null);
+        setMovimentacoes([]);
+        return;
+      }
       await loadResumo();
       await loadMovimentacoes();
     } catch (error) {
@@ -229,7 +257,7 @@ export default function FechamentoCaixa() {
     }
 
     if (!authHeaders) {
-      notify('error', 'Sessao expirada. Faça login novamente.');
+      notify('error', 'Sessao expirada. FaÃ§a login novamente.');
       return;
     }
 
@@ -293,7 +321,7 @@ export default function FechamentoCaixa() {
     }
 
     if (!authHeaders) {
-      notify('error', 'Sessao expirada. Faça login novamente.');
+      notify('error', 'Sessao expirada. FaÃ§a login novamente.');
       return;
     }
 
@@ -357,7 +385,7 @@ export default function FechamentoCaixa() {
     }
 
     if (!authHeaders) {
-      notify('error', 'Sessao expirada. Faça login novamente.');
+      notify('error', 'Sessao expirada. FaÃ§a login novamente.');
       return;
     }
 
@@ -465,7 +493,7 @@ export default function FechamentoCaixa() {
     return (
       <div className="p-6">
         <div className={card}>
-          <p className="text-red-700 font-semibold">Sessao expirada. Faça login novamente.</p>
+          <p className="text-red-700 font-semibold">Sessao expirada. FaÃ§a login novamente.</p>
           <button
             onClick={() => (window.location.href = '/login')}
             className="mt-3 px-3 py-2 rounded border border-red-300 bg-red-50 text-red-800"
@@ -549,6 +577,7 @@ export default function FechamentoCaixa() {
 
   return (
     <div className="p-6 space-y-6">
+      <div className="fechamento-screen space-y-6">
       <section className={card}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -819,11 +848,15 @@ export default function FechamentoCaixa() {
           </button>
         </aside>
       </section>
+      </div>
 
       <section className="cashier-print-receipt">
         {printMode === 'ABERTURA' && aberturaRecibo ? (
           <>
-            <div className="receipt-title">AQUATICKET - ABERTURA DE CAIXA</div>
+            <div className="receipt-logo-wrap">
+              <img className="receipt-logo" src={brand.logoUrl || '/branding/logo-aquaticket.png'} alt={`Logo ${brand.displayName}`} />
+            </div>
+            <div className="receipt-title">{`${(brand.displayName || 'AQUATICKET').toUpperCase()} - ABERTURA DE CAIXA`}</div>
             <div className="receipt-sub">{`Operador: ${aberturaRecibo.operador}`}</div>
             <div className="receipt-sub">{`Data/Hora: ${aberturaRecibo.dataHora}`}</div>
             <div className="receipt-sep" />
@@ -839,13 +872,23 @@ export default function FechamentoCaixa() {
               </>
             )}
             <div className="receipt-sep" />
+            <div className="receipt-sub">{brand.addressLine}</div>
+            <div className="receipt-sub">{brand.cityLine}</div>
+            <div className="receipt-sub">{`CNPJ: ${brand.cnpj}`}</div>
+            <div className="receipt-sep" />
             <div className="receipt-center">CAIXA ABERTO</div>
           </>
         ) : (
           <>
-            <div className="receipt-title">AQUATICKET - FECHAMENTO DE CAIXA</div>
+            <div className="receipt-logo-wrap">
+              <img className="receipt-logo" src={brand.logoUrl || '/branding/logo-aquaticket.png'} alt={`Logo ${brand.displayName}`} />
+            </div>
+            <div className="receipt-title">{`${(brand.displayName || 'AQUATICKET').toUpperCase()} - FECHAMENTO DE CAIXA`}</div>
             <div className="receipt-sub">{`Operador: ${user?.name || '-'}`}</div>
             <div className="receipt-sub">{`Emitido em: ${printedAt}`}</div>
+            <div className="receipt-sub">{brand.addressLine}</div>
+            <div className="receipt-sub">{brand.cityLine}</div>
+            <div className="receipt-sub">{`CNPJ: ${brand.cnpj}`}</div>
             <div className="receipt-sep" />
 
             <div className="receipt-row">

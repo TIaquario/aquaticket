@@ -30,9 +30,16 @@ export function Layout({ children }: LayoutProps) {
     const handleStorageChange = () => {
       setIsSidebarCollapsed(localStorage.getItem('sidebar-collapsed') === 'true');
     };
+    const handleSidebarToggle = () => {
+      setIsSidebarCollapsed(localStorage.getItem('sidebar-collapsed') === 'true');
+    };
 
     window.addEventListener('storage', handleStorageChange);
-    return () => window.removeEventListener('storage', handleStorageChange);
+    window.addEventListener('sidebar:toggle', handleSidebarToggle as EventListener);
+    return () => {
+      window.removeEventListener('storage', handleStorageChange);
+      window.removeEventListener('sidebar:toggle', handleSidebarToggle as EventListener);
+    };
   }, []);
 
   return (

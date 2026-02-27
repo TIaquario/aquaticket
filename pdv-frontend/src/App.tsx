@@ -14,13 +14,15 @@ import { PaymentTefModal } from './components/PaymentTefModal';
 import { hasPdvPermission, pdvPermissionDeniedMessage } from './security/pdvPermissions';
 
 interface CartItem extends Ticket { quantity: number; }
-type PdvView = 'venda' | 'operacao';
+type PdvView = 'venda' | 'catalogo' | 'operacao';
 const card = 'bg-white rounded-xl border border-slate-200 shadow-sm p-5';
 const input = 'w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none';
 const label = 'block text-sm font-medium text-slate-700 mb-1';
 
 function App() {
   const { token, user, logout } = useAuth();
+  const isCashier = user?.role === 'CASHIER';
+  const canReprint = hasPdvPermission(user?.role ?? null, 'pdv.reprint');
   const [cart, setCart] = useState<CartItem[]>([]);
   const [printData, setPrintData] = useState<{ tickets: GeneratedTicket[]; orderId: string } | null>(null);
   const [vendasPausadas, setVendasPausadas] = useState(false);
@@ -30,13 +32,18 @@ function App() {
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [pendingOrderId, setPendingOrderId] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<string>('TODAS');
+  const [ticketCodeInput, setTicketCodeInput] = useState('');
+  const [ticketCodeFeedback, setTicketCodeFeedback] = useState<string | null>(null);
   const [criticalNotice, setCriticalNotice] = useState<string | null>(null);
   const [criticalHot, setCriticalHot] = useState(false);
   const [pdvAlerted, setPdvAlerted] = useState<Record<string, boolean>>({});
   const [sessionExpired, setSessionExpired] = useState(false);
   const [activeView, setActiveView] = useState<PdvView>('venda');
+  const [operatorCompactMode, setOperatorCompactMode] = useState(false);
+  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const pdvAlertedRef = useRef<Record<string, boolean>>({});
   const printModalRef = useRef<PrintModalRef>(null);
+  const ticketCodeInputRef = useRef<HTMLInputElement | null>(null);
   const checkoutInFlightRef = useRef(false);
   const paymentFinalizeInFlightRef = useRef(false);
   const handledPaymentTransactionsRef = useRef<Set<string>>(new Set());
@@ -112,35 +119,36 @@ function App() {
   useEffect(() => {
     const checkVendasStatus = async () => {
       try {
-        const response = await fetch('http://localhost:3000/dashboard/metrics', {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        });
-        if (response.ok) {
-          const data = await response.json();
-          setVendasPausadas(data.vendasPausadas);
-        } else if (response.status === 401) {
-          setSessionExpired(true);
-          logout();
-          return;
+        if (!isCashier) {
+          const response = await fetch('http://localhost:3000/dashboard/metrics', {
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+          });
+          if (response.ok) {
+            const data = await response.json();
+            setVendasPausadas(!!data.vendasPausadas);
+          } else if (response.status === 401) {
+            setSessionExpired(true);
+            logout();
+            return;
+          } else {
+            setVendasPausadas(false);
+          }
         } else {
-          triggerCriticalNotice('dashboard_unavailable', 'Nao foi possivel validar status do dashboard.');
+          // Caixa não consulta endpoint administrativo para evitar 403/404 no console
+          setVendasPausadas(false);
         }
 
-        const caixaResponse = await fetch('http://localhost:3000/caixa/resumo', {
+        const caixaResponse = await fetch('http://localhost:3000/caixa/status', {
           headers: {
             Authorization: `Bearer ${token}`,
           },
         });
 
         if (caixaResponse.ok) {
-          setCaixaAberto(true);
-          return;
-        }
-
-        if (caixaResponse.status === 409) {
-          setCaixaAberto(false);
+          const caixaData = await caixaResponse.json();
+          setCaixaAberto(!!caixaData?.isOpen);
           return;
         }
 
@@ -164,7 +172,7 @@ function App() {
       const interval = setInterval(checkVendasStatus, 5000);
       return () => clearInterval(interval);
     }
-  }, [token, triggerCriticalNotice, logout]);
+  }, [token, triggerCriticalNotice, logout, isCashier]);
 
   const total = cart.reduce((acc, item) => acc + item.price * item.quantity, 0);
   const totalEntradas = cart.reduce((acc, item) => acc + item.quantity * item.ticketsPerUnit, 0);
@@ -185,26 +193,36 @@ function App() {
       }),
     [availableTickets, selectedCategory]
   );
+  const lowStockCount = useMemo(
+    () => (filteredTickets || []).filter((ticket) => (ticket.stock || 0) <= 10).length,
+    [filteredTickets]
+  );
+  const selectedTicket = useMemo(() => {
+    if (!selectedTicketId) return null;
+    return (availableTickets || []).find((ticket) => ticket.id === selectedTicketId) || null;
+  }, [availableTickets, selectedTicketId]);
+  const ticketByCode = useMemo(() => {
+    const map = new Map<string, Ticket>();
+    (availableTickets || []).forEach((ticket) => {
+      const code = String(ticket.code || '').trim().toUpperCase();
+      if (code) map.set(code, ticket);
+    });
+    return map;
+  }, [availableTickets]);
   const canSell = hasPdvPermission(user?.role ?? null, 'pdv.sell');
+  const effectiveCompactMode = isCashier ? true : operatorCompactMode;
   const paymentSelectDisabled =
     cart.length === 0 ||
     createOrderMutation.isPending ||
     checkoutInFlightRef.current ||
-    paymentFinalizeInFlightRef.current ||
-    vendasPausadas ||
-    !caixaAberto ||
-    !canSell;
-  const paymentSelectDisabledReason = !caixaAberto
-    ? 'Caixa fechado. Abra o caixa para selecionar o pagamento.'
-    : !canSell
-      ? pdvPermissionDeniedMessage('pdv.sell')
-    : vendasPausadas
-      ? 'Vendas pausadas. Pagamento temporariamente bloqueado.'
-      : createOrderMutation.isPending || checkoutInFlightRef.current || paymentFinalizeInFlightRef.current
+    paymentFinalizeInFlightRef.current;
+  const paymentSelectDisabledReason =
+    createOrderMutation.isPending || checkoutInFlightRef.current || paymentFinalizeInFlightRef.current
         ? 'Processando venda. Aguarde para alterar o pagamento.'
         : cart.length === 0
           ? 'Adicione itens ao carrinho para escolher o pagamento.'
           : null;
+  const canChangePaymentByShortcut = !paymentSelectDisabled && activeView === 'venda' && !showPaymentModal;
   const finalizeDisabled =
     cart.length === 0 ||
     createOrderMutation.isPending ||
@@ -225,7 +243,19 @@ function App() {
           ? 'Carrinho vazio. Adicione ingressos para finalizar.'
           : null;
 
+  const focusTicketCodeInput = useCallback(() => {
+    if (!isCashier) return;
+    if (activeView !== 'venda') return;
+    if (showPaymentModal) return;
+    const input = ticketCodeInputRef.current;
+    if (!input) return;
+    window.requestAnimationFrame(() => {
+      input.focus();
+    });
+  }, [isCashier, activeView, showPaymentModal]);
+
   const addToCart = useCallback((ticket: Ticket) => {
+    setSelectedTicketId(ticket.id);
     setCart((currentCart) => {
       const existingItem = currentCart.find((item) => item.id === ticket.id);
       const maxPerOrder = ticket.maxPerOrder || Number.MAX_SAFE_INTEGER;
@@ -241,6 +271,130 @@ function App() {
     });
   }, []);
 
+  const playFeedbackTone = useCallback((type: 'ok' | 'error') => {
+    try {
+      const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const gain = audioCtx.createGain();
+      gain.connect(audioCtx.destination);
+      gain.gain.value = 0.03;
+
+      const createTone = (freq: number, start: number, duration: number) => {
+        const osc = audioCtx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        osc.connect(gain);
+        osc.start(audioCtx.currentTime + start);
+        osc.stop(audioCtx.currentTime + start + duration);
+      };
+
+      if (type === 'ok') {
+        createTone(940, 0, 0.06);
+      } else {
+        createTone(420, 0, 0.05);
+        createTone(320, 0.06, 0.07);
+      }
+    } catch {
+      // browser can block autoplay sound
+    }
+  }, []);
+
+  const parseTicketCodeInput = useCallback((raw: string): { code: string; quantity: number } | null => {
+    const value = raw.trim().toUpperCase();
+    if (!value) return null;
+
+    const parts = value.split('*').map((p) => p.trim()).filter(Boolean);
+    if (parts.length === 1) return { code: parts[0], quantity: 1 };
+    if (parts.length !== 2) return null;
+
+    const maybeQtyFirst = Number(parts[0]);
+    const maybeQtyLast = Number(parts[1]);
+    if (Number.isInteger(maybeQtyLast) && maybeQtyLast > 0) {
+      return { code: parts[0], quantity: maybeQtyLast };
+    }
+    if (Number.isInteger(maybeQtyFirst) && maybeQtyFirst > 0) {
+      return { code: parts[1], quantity: maybeQtyFirst };
+    }
+    return null;
+  }, []);
+
+  const clearCurrentSale = useCallback((feedback?: string) => {
+    setCart([]);
+    setSelectedTicketId(null);
+    setTicketCodeInput('');
+    if (feedback) {
+      setTicketCodeFeedback(feedback);
+    } else {
+      setTicketCodeFeedback(null);
+    }
+    focusTicketCodeInput();
+  }, [focusTicketCodeInput]);
+
+  const addByTicketCode = useCallback(() => {
+    const parsed = parseTicketCodeInput(ticketCodeInput);
+    if (!parsed) {
+      setTicketCodeFeedback('Formato invalido. Use CODIGO ou CODIGO*QTD (ex: 8163*3).');
+      playFeedbackTone('error');
+      return false;
+    }
+
+    const { code, quantity } = parsed;
+    const found = ticketByCode.get(code);
+    if (!found) {
+      setTicketCodeFeedback(`Codigo "${code}" nao encontrado.`);
+      playFeedbackTone('error');
+      return false;
+    }
+
+    if (vendasPausadas) {
+      setTicketCodeFeedback('Vendas pausadas no momento.');
+      playFeedbackTone('error');
+      return false;
+    }
+
+    if (!caixaAberto) {
+      setTicketCodeFeedback('Caixa fechado. Abra o caixa para vender.');
+      playFeedbackTone('error');
+      return false;
+    }
+
+    if (!canSell) {
+      setTicketCodeFeedback(pdvPermissionDeniedMessage('pdv.sell'));
+      playFeedbackTone('error');
+      return false;
+    }
+
+    const inCart = cart.find((item) => item.id === found.id);
+    const maxPerOrder = found.maxPerOrder || Number.MAX_SAFE_INTEGER;
+    const currentQty = inCart?.quantity || 0;
+    const availableToAdd = Math.max(0, maxPerOrder - currentQty);
+    if (availableToAdd <= 0) {
+      setTicketCodeFeedback(`Limite por pedido atingido para ${found.name}.`);
+      playFeedbackTone('error');
+      return false;
+    }
+
+    const qtyToAdd = Math.min(quantity, availableToAdd);
+    setCart((currentCart) => {
+      const existingItem = currentCart.find((item) => item.id === found.id);
+      if (existingItem) {
+        return currentCart.map((item) =>
+          item.id === found.id ? { ...item, quantity: item.quantity + qtyToAdd } : item
+        );
+      }
+      return [...currentCart, { ...found, quantity: qtyToAdd }];
+    });
+    setSelectedTicketId(found.id);
+    setTicketCodeInput('');
+    setTicketCodeFeedback(
+      qtyToAdd < quantity
+        ? `${found.name}: adicionados ${qtyToAdd}. Limite por pedido atingido.`
+        : `${found.name}: ${qtyToAdd} ingresso(s) adicionado(s).`
+    );
+    playFeedbackTone('ok');
+    focusTicketCodeInput();
+    return true;
+  }, [ticketCodeInput, ticketByCode, vendasPausadas, caixaAberto, canSell, cart, focusTicketCodeInput, parseTicketCodeInput, playFeedbackTone]);
+
   const removeFromCart = useCallback((ticketId: string) => {
     setCart((currentCart) => {
       const existingItem = currentCart.find((item) => item.id === ticketId);
@@ -255,6 +409,7 @@ function App() {
 
   const handleCheckout = useCallback(() => {
     if (
+      showPaymentModal ||
       cart.length === 0 ||
       createOrderMutation.isPending ||
       checkoutInFlightRef.current ||
@@ -266,12 +421,14 @@ function App() {
     checkoutInFlightRef.current = true;
     if (!hasPdvPermission(user.role, 'pdv.sell')) {
       alert(pdvPermissionDeniedMessage('pdv.sell'));
+      checkoutInFlightRef.current = false;
       return;
     }
     if (!caixaAberto) {
       triggerCriticalNotice('caixa_fechado', 'Caixa fechado detectado no PDV.');
       alert('Caixa fechado. Abra o caixa em "Fechamento de Caixa" antes de vender.');
       window.location.href = '/fechamento-caixa';
+      checkoutInFlightRef.current = false;
       return;
     }
 
@@ -288,11 +445,13 @@ function App() {
         onSuccess: (data) => {
           console.log('Venda criada (DINHEIRO), acionando impressao:', data);
           setPrintData({ tickets: data.tickets, orderId: data.orderId });
-          setCart([]);
+          clearCurrentSale('Venda finalizada com sucesso.');
+          playFeedbackTone('ok');
           checkoutInFlightRef.current = false;
         },
         onError: (error: any) => {
           console.error('Falha ao criar venda:', error);
+          playFeedbackTone('error');
           if (error.response?.status === 403) {
             triggerCriticalNotice('vendas_pausadas', 'Vendas pausadas no servidor. Operacao bloqueada para o caixa.');
             alert('VENDAS PAUSADAS\n\nAs vendas estao temporariamente pausadas. Contate o gerente ou acesse o Dashboard para retomar as vendas.');
@@ -317,7 +476,7 @@ function App() {
     checkoutInFlightRef.current = false;
 
     console.log(`[PDV] Abrindo modal de pagamento - Metodo: ${paymentMethod}, OrderID: ${tempOrderId}`);
-  }, [cart, createOrderMutation, user, paymentMethod, token, caixaAberto, triggerCriticalNotice]);
+  }, [cart, createOrderMutation, user, paymentMethod, token, caixaAberto, triggerCriticalNotice, showPaymentModal, clearCurrentSale, playFeedbackTone]);
 
   // Callback quando pagamento e aprovado
   const handlePaymentSuccess = useCallback((transactionId: string) => {
@@ -329,6 +488,7 @@ function App() {
 
     if (!user) {
       paymentFinalizeInFlightRef.current = false;
+      focusTicketCodeInput();
       return;
     }
     if (!hasPdvPermission(user.role, 'pdv.sell')) {
@@ -358,14 +518,16 @@ function App() {
       onSuccess: (data) => {
         console.log('Venda criada apos pagamento aprovado:', data);
         setPrintData({ tickets: data.tickets, orderId: data.orderId });
-        setCart([]);
+        clearCurrentSale('Venda finalizada com sucesso.');
         setShowPaymentModal(false);
         setPendingOrderId('');
+        playFeedbackTone('ok');
         paymentFinalizeInFlightRef.current = false;
       },
       onError: (error: any) => {
         console.error('Falha ao criar venda apos pagamento:', error);
         setShowPaymentModal(false);
+        playFeedbackTone('error');
         if (error.response?.status === 409 && `${error.response?.data?.error || ''}`.toLowerCase().includes('caixa')) {
           triggerCriticalNotice('caixa_fechado', 'Caixa fechado detectado no PDV.');
           alert('Caixa fechado. Abra o caixa em "Fechar Caixa" antes de realizar vendas.');
@@ -378,60 +540,141 @@ function App() {
         alert(`Erro ao finalizar venda:\n${error.response?.data?.error || error.message}`);
       },
     });
-  }, [cart, user, paymentMethod, token, createOrderMutation, triggerCriticalNotice, caixaAberto]);
+  }, [cart, user, paymentMethod, token, createOrderMutation, triggerCriticalNotice, caixaAberto, clearCurrentSale, playFeedbackTone]);
 
   // Callback quando pagamento e cancelado
   const handlePaymentCancel = useCallback(() => {
     setShowPaymentModal(false);
     setPendingOrderId('');
     paymentFinalizeInFlightRef.current = false;
-  }, []);
+    focusTicketCodeInput();
+  }, [focusTicketCodeInput]);
+
+  const handleCancelSaleBeforePayment = useCallback(() => {
+    if (cart.length === 0) return;
+    const confirmed = window.confirm('Cancelar a venda atual e limpar o carrinho?');
+    if (!confirmed) return;
+    clearCurrentSale('Venda cancelada antes do pagamento.');
+    playFeedbackTone('error');
+  }, [cart.length, clearCurrentSale, playFeedbackTone]);
+
+  useEffect(() => {
+    focusTicketCodeInput();
+  }, [focusTicketCodeInput, cart.length, selectedCategory, paymentMethod]);
+
+  useEffect(() => {
+    if (cart.length === 0 && selectedTicketId) {
+      setSelectedTicketId(null);
+    }
+  }, [cart.length, selectedTicketId]);
+
+  useEffect(() => {
+    if (isCashier && activeView === 'operacao') {
+      setActiveView('venda');
+    }
+  }, [isCashier, activeView]);
+
+  useEffect(() => {
+    if (isCashier && !operatorCompactMode) {
+      setOperatorCompactMode(true);
+    }
+  }, [isCashier, operatorCompactMode]);
 
   useHotkeys('f1', () => filteredTickets && filteredTickets[0] && addToCart(filteredTickets[0]), { preventDefault: true, enabled: !!filteredTickets && !!filteredTickets[0] && !checkoutInFlightRef.current && !paymentFinalizeInFlightRef.current }, [addToCart, filteredTickets]);
   useHotkeys('f2', () => filteredTickets && filteredTickets[1] && addToCart(filteredTickets[1]), { preventDefault: true, enabled: !!filteredTickets && !!filteredTickets[1] && !checkoutInFlightRef.current && !paymentFinalizeInFlightRef.current }, [addToCart, filteredTickets]);
   useHotkeys('f3', () => filteredTickets && filteredTickets[2] && addToCart(filteredTickets[2]), { preventDefault: true, enabled: !!filteredTickets && !!filteredTickets[2] && !checkoutInFlightRef.current && !paymentFinalizeInFlightRef.current }, [addToCart, filteredTickets]);
   useHotkeys('f4', () => filteredTickets && filteredTickets[3] && addToCart(filteredTickets[3]), { preventDefault: true, enabled: !!filteredTickets && !!filteredTickets[3] && !checkoutInFlightRef.current && !paymentFinalizeInFlightRef.current }, [addToCart, filteredTickets]);
-  useHotkeys('f8', handleCheckout, { preventDefault: true, enabled: cart.length > 0 && !createOrderMutation.isPending && !checkoutInFlightRef.current && !paymentFinalizeInFlightRef.current && caixaAberto && canSell }, [handleCheckout, cart.length, createOrderMutation.isPending, caixaAberto, canSell]);
+  useHotkeys(
+    'alt+1,ctrl+1,f9',
+    () => setPaymentMethod('PIX'),
+    { preventDefault: true, enabled: canChangePaymentByShortcut, enableOnFormTags: true },
+    [canChangePaymentByShortcut]
+  );
+  useHotkeys(
+    'alt+2,ctrl+2,f10',
+    () => setPaymentMethod('DINHEIRO'),
+    { preventDefault: true, enabled: canChangePaymentByShortcut, enableOnFormTags: true },
+    [canChangePaymentByShortcut]
+  );
+  useHotkeys(
+    'alt+3,ctrl+3,f11',
+    () => setPaymentMethod('CREDITO'),
+    { preventDefault: true, enabled: canChangePaymentByShortcut, enableOnFormTags: true },
+    [canChangePaymentByShortcut]
+  );
+  useHotkeys(
+    'alt+4,ctrl+4,f12',
+    () => setPaymentMethod('DEBITO'),
+    { preventDefault: true, enabled: canChangePaymentByShortcut, enableOnFormTags: true },
+    [canChangePaymentByShortcut]
+  );
+  useHotkeys(
+    'f8,ctrl+enter',
+    handleCheckout,
+    {
+      preventDefault: true,
+      enableOnFormTags: true,
+      enabled:
+        cart.length > 0 &&
+        !createOrderMutation.isPending &&
+        !checkoutInFlightRef.current &&
+        !paymentFinalizeInFlightRef.current &&
+        !showPaymentModal &&
+        caixaAberto &&
+        canSell,
+    },
+    [handleCheckout, cart.length, createOrderMutation.isPending, caixaAberto, canSell, showPaymentModal]
+  );
+  useHotkeys(
+    'esc',
+    () => {
+      if (showPaymentModal || cart.length === 0) return;
+      const targetTicketId = selectedTicketId || cart[cart.length - 1]?.id;
+      if (!targetTicketId) return;
+      removeFromCart(targetTicketId);
+      setTicketCodeFeedback('Item removido da venda.');
+      playFeedbackTone('error');
+      focusTicketCodeInput();
+    },
+    {
+      preventDefault: true,
+      enableOnFormTags: true,
+      enabled:
+        activeView === 'venda' &&
+        cart.length > 0 &&
+        !createOrderMutation.isPending &&
+        !checkoutInFlightRef.current &&
+        !paymentFinalizeInFlightRef.current,
+    },
+    [activeView, cart, selectedTicketId, createOrderMutation.isPending, showPaymentModal, removeFromCart, playFeedbackTone, focusTicketCodeInput]
+  );
+  useHotkeys(
+    'ctrl+backspace',
+    () => {
+      if (showPaymentModal || cart.length === 0) return;
+      clearCurrentSale('Venda limpa por atalho.');
+      playFeedbackTone('error');
+    },
+    {
+      preventDefault: true,
+      enableOnFormTags: true,
+      enabled:
+        activeView === 'venda' &&
+        cart.length > 0 &&
+        !createOrderMutation.isPending &&
+        !checkoutInFlightRef.current &&
+        !paymentFinalizeInFlightRef.current,
+    },
+    [activeView, cart.length, createOrderMutation.isPending, showPaymentModal, clearCurrentSale, playFeedbackTone]
+  );
 
   return (
-    <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
+    <div className="min-h-screen bg-slate-50 p-3 md:p-4 space-y-3">
       {sessionExpired && (
         <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-800">
           Sessao expirada. Faca login novamente.
         </div>
       )}
-      <div className={card}>
-        <div className="max-w-7xl mx-auto flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-          <div className="flex items-center gap-3">
-            <span className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-blue-50 text-blue-700 text-xl">P</span>
-            <div>
-              <h1 className="text-xl font-bold text-slate-900">PDV Bilheteria</h1>
-              <p className="text-sm text-slate-600">Venda presencial com controle de caixa</p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => setShowUltimasVendas(true)}
-              className="px-4 py-2 rounded-lg text-sm font-semibold border bg-slate-800 text-white border-slate-800 hover:bg-slate-700"
-            >
-              Ultimas Vendas
-            </button>
-
-            {vendasPausadas && (
-                <span className="text-xs px-2 py-1 rounded border border-red-300 bg-red-100 text-red-800 font-semibold">
-                  Vendas pausadas
-                </span>
-              )}
-            {!caixaAberto && (
-              <span className="text-xs px-2 py-1 rounded border border-amber-300 bg-amber-100 text-amber-800 font-semibold">
-                Caixa fechado
-              </span>
-            )}
-          </div>
-        </div>
-      </div>
-
       {criticalNotice && (
         <div
           className={`rounded-lg border px-4 py-2 text-sm font-semibold transition-all ${
@@ -444,16 +687,23 @@ function App() {
         </div>
       )}
 
-      <section className={card}>
-        <div className="flex flex-wrap gap-2">
+      <section className="max-w-7xl mx-auto">
+        <div className="mb-1">
+          <h1 className="text-base font-bold tracking-wide text-slate-800">PDV Bilheteria</h1>
+          {!effectiveCompactMode && <p className="text-[11px] text-slate-500">Operacao rapida de caixa</p>}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
           {[
             { id: 'venda', label: 'Operacao de Venda' },
+            { id: 'catalogo', label: 'Catalogo' },
             { id: 'operacao', label: 'Monitor Operacional' },
-          ].map((view) => (
+          ]
+            .filter((view) => !(isCashier && view.id === 'operacao'))
+            .map((view) => (
             <button
               key={view.id}
               onClick={() => setActiveView(view.id as PdvView)}
-              className={`px-4 py-2 rounded-lg text-sm font-semibold border transition-all ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
                 activeView === view.id
                   ? 'bg-slate-800 text-white border-slate-800'
                   : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
@@ -462,30 +712,202 @@ function App() {
               {view.label}
             </button>
           ))}
+          {canReprint && (
+            <button
+              onClick={() => setShowUltimasVendas(true)}
+              className="ml-auto px-3 py-1.5 rounded-lg text-xs font-semibold border bg-slate-800 text-white border-slate-800 hover:bg-slate-700"
+            >
+              Ultimas Vendas
+            </button>
+          )}
+          {!isCashier && (
+            <button
+              type="button"
+              onClick={() => setOperatorCompactMode((v) => !v)}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold border bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+              title="Alternar visual compacto para operador"
+            >
+              {operatorCompactMode ? 'Modo compacto: ON' : 'Modo compacto: OFF'}
+            </button>
+          )}
+          {vendasPausadas && (
+            <span className="text-xs px-2 py-1 rounded border border-red-300 bg-red-100 text-red-800 font-semibold">
+              Vendas pausadas
+            </span>
+          )}
+          {!caixaAberto && (
+            <span className="text-xs px-2 py-1 rounded border border-amber-300 bg-amber-100 text-amber-800 font-semibold">
+              Caixa fechado
+            </span>
+          )}
         </div>
       </section>
 
       {activeView === 'venda' && (
       <main className="max-w-7xl mx-auto">
-        <div className="max-w-7xl mx-auto grid grid-cols-1 xl:grid-cols-3 gap-6">
-          <div className={`${card} xl:col-span-2`}>
+        <div className="max-w-7xl mx-auto grid grid-cols-1 xl:grid-cols-3 gap-3">
+          <div className={`${card} !p-3 xl:col-span-2`}>
             <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-lg font-semibold text-slate-900">Catalogo de ingressos</h2>
-              <div className="flex items-center gap-2">
-                <select
-                  className="border border-slate-300 rounded-lg px-2 py-1 text-xs font-semibold text-slate-700 bg-white"
-                  value={selectedCategory}
-                  onChange={(e) => setSelectedCategory(e.target.value)}
+              <h2 className="text-base font-semibold text-slate-900">Venda rapida por codigo</h2>
+            </div>
+            <div className="mb-3 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+              <div className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_auto]">
+                <input
+                  ref={ticketCodeInputRef}
+                  type="text"
+                  value={ticketCodeInput}
+                  onChange={(e) => {
+                    setTicketCodeInput(e.target.value);
+                    if (ticketCodeFeedback) setTicketCodeFeedback(null);
+                  }}
+                  onBlur={() => {
+                    window.setTimeout(() => {
+                      const active = document.activeElement as HTMLElement | null;
+                      if (!active || active === document.body) {
+                        focusTicketCodeInput();
+                      }
+                    }, 60);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter') return;
+                    e.preventDefault();
+                    if (ticketCodeInput.trim()) {
+                      addByTicketCode();
+                      return;
+                    }
+                    if (!finalizeDisabled) handleCheckout();
+                  }}
+                  placeholder="Digite o codigo do ingresso e pressione Enter"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                <button
+                  type="button"
+                  onClick={addByTicketCode}
+                  className="rounded-lg border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100"
                 >
-                  {ticketCategories.map((category) => (
-                    <option key={category} value={category}>
-                      {category === 'TODAS' ? 'Todas categorias' : category}
-                    </option>
-                  ))}
-                </select>
-                <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-700">
-                  Atalhos F1-F4
-                </span>
+                  Adicionar por codigo
+                </button>
+              </div>
+              <p className="mt-1.5 text-xs text-slate-600">
+                Enter com codigo: adiciona ingresso. Enter com campo vazio: finaliza venda.
+              </p>
+              {ticketCodeFeedback && (
+                <p className="mt-1 text-xs font-semibold text-slate-800">{ticketCodeFeedback}</p>
+              )}
+            </div>
+            <div className="mb-2 grid grid-cols-1 gap-2 lg:grid-cols-3">
+              {cart.length > 0 && !effectiveCompactMode && (
+              <div className="rounded-xl border border-slate-200 bg-white p-2.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Selecionado</p>
+                {!selectedTicket ? (
+                  <p className="mt-2 text-sm text-slate-500">Digite o codigo para selecionar.</p>
+                ) : (
+                  <div className="mt-1.5 flex items-start gap-2">
+                    <div className="h-14 w-20 overflow-hidden rounded border border-slate-200 bg-slate-50">
+                      {selectedTicket.imageUrl ? (
+                        <img
+                          src={selectedTicket.imageUrl}
+                          alt={selectedTicket.name}
+                          className={`h-full w-full ${selectedTicket.imageFit === 'COVER' ? 'object-cover' : 'object-contain'}`}
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center text-[10px] font-semibold text-slate-400">
+                          Sem imagem
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-bold text-slate-900">{selectedTicket.name}</p>
+                      <p className="mt-0.5 text-xs font-semibold text-slate-700">
+                        {selectedTicket.code || '-'} | R$ {selectedTicket.price.toFixed(2)}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-slate-600">
+                        Categoria: {(selectedTicket.category || 'Sem categoria').trim() || 'Sem categoria'}
+                      </p>
+                      <div className="mt-1.5 flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => removeFromCart(selectedTicket.id)}
+                          className="rounded border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700"
+                          disabled={createOrderMutation.isPending || vendasPausadas}
+                        >
+                          -1
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => addToCart(selectedTicket)}
+                          className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700"
+                          disabled={createOrderMutation.isPending || vendasPausadas || !caixaAberto || !canSell}
+                        >
+                          +1
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+              )}
+
+              <div className={`rounded-xl border border-slate-200 bg-white p-2.5 ${cart.length > 0 && !effectiveCompactMode ? 'lg:col-span-2' : 'lg:col-span-3'}`}>
+                <div className="mb-2 flex items-center justify-between">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Ingressos adicionados</p>
+                  <span className="text-xs font-semibold text-slate-600">{cart.length} item(ns)</span>
+                </div>
+                {cart.length === 0 ? (
+                  <p className="text-sm text-slate-500">Carrinho vazio.</p>
+                ) : (
+                  <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
+                    {cart.map((item) => (
+                      <div key={item.id} className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5">
+                        <div className="min-w-0 pr-2">
+                          <div className="flex items-start gap-2">
+                            <div className="h-12 w-16 shrink-0 overflow-hidden rounded border border-slate-200 bg-white">
+                              {item.imageUrl ? (
+                                <img
+                                  src={item.imageUrl}
+                                  alt={item.name}
+                                  className={`h-full w-full ${item.imageFit === 'COVER' ? 'object-cover' : 'object-contain'}`}
+                                />
+                              ) : (
+                                <div className="flex h-full w-full items-center justify-center text-[9px] font-semibold text-slate-400">
+                                  Sem img
+                                </div>
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-semibold text-slate-900">{item.name}</p>
+                              <p className="text-[11px] text-slate-600">
+                                Cod: {item.code || '-'} | Cat: {(item.category || 'Sem categoria').trim() || 'Sem categoria'}
+                              </p>
+                              <p className="text-[11px] text-slate-600">
+                                R$ {item.price.toFixed(2)} | Subtotal R$ {(item.price * item.quantity).toFixed(2)}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => removeFromCart(item.id)}
+                            className="rounded border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700"
+                            disabled={createOrderMutation.isPending || vendasPausadas}
+                          >
+                            -
+                          </button>
+                          <span className="w-8 text-center text-xs font-bold text-slate-900">{item.quantity}x</span>
+                          <button
+                            type="button"
+                            onClick={() => addToCart(item)}
+                            className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700"
+                            disabled={createOrderMutation.isPending || vendasPausadas || !caixaAberto || !canSell}
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
             {vendasPausadas && (
@@ -508,131 +930,27 @@ function App() {
                 </button>
               </div>
             )}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {isLoadingTickets && <p className="text-center text-slate-500">Carregando ingressos...</p>}
-              {ticketsError && <p className="text-red-500 text-center">Erro ao carregar ingressos: {ticketsError.message}</p>}
-              {filteredTickets?.map((ticket, index) => {
-                const currentInCart = cart.find((item) => item.id === ticket.id)?.quantity || 0;
-                const maxPerOrder = ticket.maxPerOrder || Number.MAX_SAFE_INTEGER;
-                const reachedMax = currentInCart >= maxPerOrder;
-                const hasBatchPrice =
-                  typeof ticket.basePrice === 'number' &&
-                  ticket.basePrice > 0 &&
-                  ticket.basePrice !== ticket.price &&
-                  !!ticket.activeBatchName;
-
-                return (
-                  <div key={ticket.id} className="relative group">
-                    <button
-                      onClick={() => addToCart(ticket)}
-                      className="w-full rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-blue-300 hover:bg-blue-50 transition-colors flex flex-col gap-2 disabled:opacity-60 disabled:cursor-not-allowed shadow-sm"
-                      disabled={createOrderMutation.isPending || vendasPausadas || reachedMax || !caixaAberto || !canSell}
-                    >
-                      <div className="flex justify-between items-center w-full">
-                        <span className="font-semibold text-slate-900">{ticket.name} - R$ {ticket.price.toFixed(2)}</span>
-                        <span className="text-xs bg-slate-800 text-white font-bold px-2 py-1 rounded">F{index + 1}</span>
-                      </div>
-                      <span className="text-xs bg-slate-100 text-slate-700 px-2 py-1 rounded self-start font-semibold">
-                        {(ticket.category || 'Sem categoria').trim() || 'Sem categoria'}
-                      </span>
-                      {hasBatchPrice && (
-                        <span className="text-xs bg-amber-100 text-amber-900 px-2 py-1 rounded self-start font-semibold">
-                          Lote ativo: {ticket.activeBatchName} (de R$ {Number(ticket.basePrice).toFixed(2)})
-                        </span>
-                      )}
-                      {ticket.ticketsPerUnit > 1 && (
-                        <span className="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded self-start font-semibold">
-                          {ticket.ticketsPerUnit} entradas por venda
-                        </span>
-                      )}
-                      {ticket.maxPerOrder && ticket.maxPerOrder < 9999 && (
-                        <span className="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded self-start font-semibold">
-                          Limite por pedido: {ticket.maxPerOrder}
-                        </span>
-                      )}
-                    </button>
-                    {reachedMax && (
-                      <span className="pointer-events-none absolute -top-8 left-0 z-10 whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-[11px] font-semibold text-white opacity-0 transition-opacity group-hover:opacity-100">
-                        Limite maximo por pedido: {maxPerOrder}
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
-              {!isLoadingTickets && !ticketsError && filteredTickets?.length === 0 && (
-                <p className="col-span-2 text-center text-slate-500">Nenhum ingresso disponivel para a categoria selecionada.</p>
-              )}
-            </div>
           </div>
 
-          <aside className={`${card} flex flex-col`}>
-            <h2 className="text-lg font-semibold mb-4 text-slate-800">Resumo da venda</h2>
-            <div className="flex-grow space-y-2 overflow-y-auto">
-              {cart.length === 0 ? (
-                <p className="text-slate-500 text-center mt-4">Carrinho vazio</p>
-              ) : (
-                cart.map((item) => {
-                  const totalTickets = item.quantity * item.ticketsPerUnit;
-                  const maxPerOrder = item.maxPerOrder || Number.MAX_SAFE_INTEGER;
-                  const reachedMax = item.quantity >= maxPerOrder;
-                  return (
-                    <div key={item.id} className="flex justify-between items-center bg-slate-50 border border-slate-200 p-3 rounded-lg">
-                      <div>
-                        <p className="font-semibold">{item.name}</p>
-                        <p className="text-sm text-slate-600">R$ {item.price.toFixed(2)}</p>
-                        {item.ticketsPerUnit > 1 && (
-                          <p className="text-xs text-blue-600 font-semibold">
-                            {totalTickets} entrada{totalTickets > 1 ? 's' : ''}
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <div className="relative group">
-                          <button
-                            onClick={() => addToCart(item)}
-                            className="px-2 py-1 rounded border border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 disabled:cursor-not-allowed"
-                            disabled={createOrderMutation.isPending || vendasPausadas || !caixaAberto || reachedMax || !canSell}
-                            aria-label="Adicionar unidade"
-                          >
-                            +
-                          </button>
-                          {reachedMax && (
-                            <span className="pointer-events-none absolute -top-8 left-1/2 -translate-x-1/2 z-10 whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-[11px] font-semibold text-white opacity-0 transition-opacity group-hover:opacity-100">
-                              Limite maximo: {maxPerOrder}
-                            </span>
-                          )}
-                        </div>
-                        <p className="font-semibold">{item.quantity}x</p>
-                        <button
-                          onClick={() => removeFromCart(item.id)}
-                          className="px-2 py-1 rounded border border-red-300 bg-red-50 text-red-700 hover:bg-red-100"
-                          disabled={createOrderMutation.isPending || vendasPausadas}
-                        >
-                          -
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-            <div className="border-t border-slate-200 pt-4 mt-4">
-              <div className="mb-3 grid grid-cols-2 gap-2">
-                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+          <aside className={`${card} !p-3 xl:sticky xl:top-3 self-start`}>
+            <div className="rounded-xl border border-slate-200 bg-white p-2">
+              <div className="mb-2 grid grid-cols-2 gap-2 md:grid-cols-4">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
                   <p className="text-[11px] uppercase tracking-wide text-slate-500">Itens</p>
                   <p className="text-sm font-bold text-slate-900">{cart.length}</p>
                 </div>
-                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
                   <p className="text-[11px] uppercase tracking-wide text-slate-500">Entradas</p>
                   <p className="text-sm font-bold text-slate-900">{totalEntradas}</p>
                 </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 md:col-span-2">
+                  <div className="flex items-center justify-between">
+                    <p className="text-[11px] uppercase tracking-wide text-slate-500">Total</p>
+                    <p className="text-2xl font-bold text-slate-900">R$ {total.toFixed(2)}</p>
+                  </div>
+                </div>
               </div>
-              <div className="flex justify-between items-center text-2xl font-bold text-slate-900">
-                <span>Total:</span>
-                <span>R$ {total.toFixed(2)}</span>
-              </div>
-
-              <div className="mt-4">
+              <div className="mt-2">
                 <label className={label}>Forma de Pagamento</label>
                 <div className="relative group">
                   <select
@@ -654,11 +972,11 @@ function App() {
                 </div>
               </div>
 
-              <div className="relative group">
+              <div className="relative mt-2">
                 <button
                   onClick={handleCheckout}
                   disabled={finalizeDisabled}
-                  className="mt-4 w-full bg-emerald-600 text-white font-semibold py-3 rounded-lg hover:bg-emerald-700 transition-colors duration-200 disabled:opacity-60 disabled:cursor-not-allowed"
+                  className="w-full bg-emerald-600 text-white font-semibold py-1.5 text-sm rounded-lg hover:bg-emerald-700 transition-colors duration-200 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   {createOrderMutation.isPending ? 'Processando...' : !caixaAberto ? 'Caixa fechado' : vendasPausadas ? 'Vendas pausadas' : 'Finalizar venda'}
                 </button>
@@ -668,6 +986,14 @@ function App() {
                   </span>
                 )}
               </div>
+              <button
+                type="button"
+                onClick={handleCancelSaleBeforePayment}
+                disabled={cart.length === 0 || createOrderMutation.isPending || checkoutInFlightRef.current || paymentFinalizeInFlightRef.current}
+                className="mt-2 w-full rounded-lg border border-rose-300 bg-rose-50 py-1.5 text-sm font-semibold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                Cancelar venda
+              </button>
               {vendasPausadas && (
                 <p className="text-red-600 text-sm mt-2 text-center font-semibold">
                   As vendas estao pausadas. Acesse o Dashboard para retomar.
@@ -681,6 +1007,125 @@ function App() {
             </div>
           </aside>
         </div>
+      </main>
+      )}
+
+      {activeView === 'catalogo' && (
+      <main className="max-w-7xl mx-auto">
+        <section className={card}>
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="text-lg font-semibold text-slate-900">Catalogo de ingressos</h2>
+            <div className="flex items-center gap-2">
+              <select
+                className="border border-slate-300 rounded-lg px-2 py-1 text-xs font-semibold text-slate-700 bg-white"
+                value={selectedCategory}
+                onChange={(e) => setSelectedCategory(e.target.value)}
+              >
+                {ticketCategories.map((category) => (
+                  <option key={category} value={category}>
+                    {category === 'TODAS' ? 'Todas categorias' : category}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setActiveView('venda')}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Voltar para venda
+              </button>
+            </div>
+          </div>
+
+          <div className="mb-4 grid grid-cols-2 gap-2 md:grid-cols-3">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <p className="text-[11px] uppercase tracking-wide text-slate-500">Itens visiveis</p>
+              <p className="text-base font-bold text-slate-900">{filteredTickets?.length || 0}</p>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <p className="text-[11px] uppercase tracking-wide text-slate-500">Baixo estoque</p>
+              <p className="text-base font-bold text-amber-700">{lowStockCount}</p>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+              <p className="text-[11px] uppercase tracking-wide text-slate-500">Categoria ativa</p>
+              <p className="text-sm font-bold text-slate-900">
+                {selectedCategory === 'TODAS' ? 'Todas' : selectedCategory}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {isLoadingTickets && <p className="text-center text-slate-500">Carregando ingressos...</p>}
+            {ticketsError && <p className="text-red-500 text-center">Erro ao carregar ingressos: {ticketsError.message}</p>}
+            {filteredTickets?.map((ticket, index) => {
+              const currentInCart = cart.find((item) => item.id === ticket.id)?.quantity || 0;
+              const maxPerOrder = ticket.maxPerOrder || Number.MAX_SAFE_INTEGER;
+              const reachedMax = currentInCart >= maxPerOrder;
+              const hasBatchPrice =
+                typeof ticket.basePrice === 'number' &&
+                ticket.basePrice > 0 &&
+                ticket.basePrice !== ticket.price &&
+                !!ticket.activeBatchName;
+
+              return (
+                <div key={ticket.id} className="relative group">
+                  <button
+                    onClick={() => {
+                      addToCart(ticket);
+                      setActiveView('venda');
+                    }}
+                    className="w-full rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-blue-300 hover:bg-blue-50 transition-colors flex flex-col gap-2 disabled:opacity-60 disabled:cursor-not-allowed shadow-sm"
+                    disabled={createOrderMutation.isPending || vendasPausadas || reachedMax || !caixaAberto || !canSell}
+                  >
+                    <div className="h-20 w-full overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
+                      {ticket.imageUrl ? (
+                        <img
+                          src={ticket.imageUrl}
+                          alt={ticket.name}
+                          className={`h-full w-full ${ticket.imageFit === 'COVER' ? 'object-cover' : 'object-contain'}`}
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center text-xs font-semibold text-slate-400">
+                          Sem imagem
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex justify-between items-center w-full">
+                      <span className="font-semibold text-slate-900">{ticket.name} - R$ {ticket.price.toFixed(2)}</span>
+                      <span className="text-xs bg-slate-800 text-white font-bold px-2 py-1 rounded">F{index + 1}</span>
+                    </div>
+                    {ticket.code && (
+                      <span className="text-xs bg-indigo-100 text-indigo-800 px-2 py-1 rounded self-start font-semibold">
+                        Codigo: {ticket.code}
+                      </span>
+                    )}
+                    <span className="text-xs bg-slate-100 text-slate-700 px-2 py-1 rounded self-start font-semibold">
+                      {(ticket.category || 'Sem categoria').trim() || 'Sem categoria'}
+                    </span>
+                    {hasBatchPrice && (
+                      <span className="text-xs bg-amber-100 text-amber-900 px-2 py-1 rounded self-start font-semibold">
+                        Lote ativo: {ticket.activeBatchName} (de R$ {Number(ticket.basePrice).toFixed(2)})
+                      </span>
+                    )}
+                    {ticket.maxPerOrder && ticket.maxPerOrder < 9999 && (
+                      <span className="text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded self-start font-semibold">
+                        Limite por pedido: {ticket.maxPerOrder}
+                      </span>
+                    )}
+                  </button>
+                  {reachedMax && (
+                    <span className="pointer-events-none absolute -top-8 left-0 z-10 whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-[11px] font-semibold text-white opacity-0 transition-opacity group-hover:opacity-100">
+                      Limite maximo por pedido: {maxPerOrder}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+            {!isLoadingTickets && !ticketsError && filteredTickets?.length === 0 && (
+              <p className="col-span-2 text-center text-slate-500">Nenhum ingresso disponivel para a categoria selecionada.</p>
+            )}
+          </div>
+        </section>
       </main>
       )}
 

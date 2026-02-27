@@ -1,11 +1,13 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 
-interface User {
+type Role = 'ADMIN' | 'CASHIER' | 'GATE';
+
+interface UserRow {
   id: string;
   email: string;
   name: string;
-  role: 'ADMIN' | 'CASHIER' | 'GATE';
+  role: Role;
   isActive: boolean;
   lastLoginAt: string | null;
   createdAt: string;
@@ -15,8 +17,41 @@ interface CreateUserForm {
   email: string;
   name: string;
   password: string;
-  role: 'ADMIN' | 'CASHIER' | 'GATE';
+  role: Role;
 }
+
+interface EditUserForm {
+  name: string;
+  email: string;
+  role: Role;
+}
+
+interface PermissionMatrix {
+  pdv: {
+    sell: boolean;
+    reprint: boolean;
+    cancelOrder: boolean;
+    cancelPayment: boolean;
+  };
+  cash: {
+    open: boolean;
+    close: boolean;
+    movement: boolean;
+  };
+  requirements: {
+    managerPasswordForCancelOrder: boolean;
+    managerPasswordForCancelPayment: boolean;
+  };
+}
+
+const defaultPermissions: PermissionMatrix = {
+  pdv: { sell: false, reprint: false, cancelOrder: false, cancelPayment: false },
+  cash: { open: false, close: false, movement: false },
+  requirements: {
+    managerPasswordForCancelOrder: false,
+    managerPasswordForCancelPayment: false,
+  },
+};
 
 const card = 'bg-white rounded-xl border border-gray-200 shadow-sm p-5';
 const input =
@@ -24,49 +59,150 @@ const input =
 const label = 'block text-sm font-semibold text-slate-700 mb-1';
 
 export function Users() {
-  const { token } = useAuth();
-  const [users, setUsers] = useState<User[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [showModal, setShowModal] = useState(false);
-  const [formData, setFormData] = useState<CreateUserForm>({
+  const { token, user: currentUser } = useAuth();
+  const [users, setUsers] = useState<UserRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [globalError, setGlobalError] = useState('');
+  const [search, setSearch] = useState('');
+
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [createError, setCreateError] = useState('');
+  const [createForm, setCreateForm] = useState<CreateUserForm>({
     email: '',
     name: '',
     password: '',
     role: 'CASHIER',
   });
-  const [error, setError] = useState('');
+
+  const [editingUser, setEditingUser] = useState<UserRow | null>(null);
+  const [editError, setEditError] = useState('');
+  const [editForm, setEditForm] = useState<EditUserForm>({
+    name: '',
+    email: '',
+    role: 'CASHIER',
+  });
+
+  const [passwordUser, setPasswordUser] = useState<UserRow | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [passwordError, setPasswordError] = useState('');
+
+  const [permissionUser, setPermissionUser] = useState<UserRow | null>(null);
+  const [permissions, setPermissions] = useState<PermissionMatrix>(defaultPermissions);
+  const [permissionsError, setPermissionsError] = useState('');
+  const [permissionsLoading, setPermissionsLoading] = useState(false);
 
   const fetchUsers = async () => {
+    if (!token) return;
+    setLoading(true);
+    setGlobalError('');
     try {
       const response = await fetch('http://localhost:3000/users', {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
+        headers: { Authorization: `Bearer ${token}` },
       });
-
-      if (!response.ok) throw new Error('Erro ao buscar usuarios');
-      const data = await response.json();
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => null);
+        throw new Error(errorData?.error || 'Erro ao carregar usuarios');
+      }
+      const data = (await response.json()) as UserRow[];
       setUsers(data);
-    } catch (fetchError) {
-      console.error('Erro ao buscar usuarios:', fetchError);
+    } catch (error: any) {
+      setGlobalError(error.message || 'Falha ao carregar usuarios');
     } finally {
-      setIsLoading(false);
+      setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchUsers();
-  }, []);
+    fetchUsers().catch(() => undefined);
+  }, [token]);
 
-  const resetForm = () => {
-    setFormData({ email: '', name: '', password: '', role: 'CASHIER' });
-    setError('');
+  const filteredUsers = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    if (!query) return users;
+    return users.filter((item) => {
+      return (
+        item.name.toLowerCase().includes(query) ||
+        item.email.toLowerCase().includes(query) ||
+        item.role.toLowerCase().includes(query)
+      );
+    });
+  }, [users, search]);
+
+  const getRoleBadge = (role: Role) => {
+    const styles: Record<Role, string> = {
+      ADMIN: 'bg-violet-100 text-violet-800 border border-violet-200',
+      CASHIER: 'bg-emerald-100 text-emerald-800 border border-emerald-200',
+      GATE: 'bg-blue-100 text-blue-800 border border-blue-200',
+    };
+    const labels: Record<Role, string> = {
+      ADMIN: 'Administrador',
+      CASHIER: 'Caixa',
+      GATE: 'Portaria',
+    };
+    return { style: styles[role], label: labels[role] };
+  };
+
+  const openEditModal = (target: UserRow) => {
+    setEditingUser(target);
+    setEditError('');
+    setEditForm({
+      name: target.name,
+      email: target.email,
+      role: target.role,
+    });
+  };
+
+  const openPasswordModal = (target: UserRow) => {
+    setPasswordUser(target);
+    setNewPassword('');
+    setPasswordError('');
+  };
+
+  const openPermissionsModal = async (target: UserRow) => {
+    if (!token) return;
+    setPermissionUser(target);
+    setPermissionsError('');
+    setPermissionsLoading(true);
+    try {
+      const response = await fetch(`http://localhost:3000/users/${target.id}/access`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (response.status === 404) {
+        throw new Error('Backend desatualizado: reinicie o servidor para habilitar permissões por usuário.');
+      }
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => null);
+        throw new Error(errorData?.error || 'Erro ao carregar permissoes');
+      }
+      const data = await response.json();
+      setPermissions({
+        pdv: {
+          sell: data?.effectivePermissions?.pdv?.sell === true,
+          reprint: data?.effectivePermissions?.pdv?.reprint === true,
+          cancelOrder: data?.effectivePermissions?.pdv?.cancelOrder === true,
+          cancelPayment: data?.effectivePermissions?.pdv?.cancelPayment === true,
+        },
+        cash: {
+          open: data?.effectivePermissions?.cash?.open === true,
+          close: data?.effectivePermissions?.cash?.close === true,
+          movement: data?.effectivePermissions?.cash?.movement === true,
+        },
+        requirements: {
+          managerPasswordForCancelOrder: data?.effectivePermissions?.requirements?.managerPasswordForCancelOrder === true,
+          managerPasswordForCancelPayment: data?.effectivePermissions?.requirements?.managerPasswordForCancelPayment === true,
+        },
+      });
+    } catch (error: any) {
+      setPermissionsError(error.message || 'Falha ao carregar permissoes');
+    } finally {
+      setPermissionsLoading(false);
+    }
   };
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-
+    if (!token) return;
+    setCreateError('');
     try {
       const response = await fetch('http://localhost:3000/users', {
         method: 'POST',
@@ -74,85 +210,237 @@ export function Users() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify(formData),
+        body: JSON.stringify(createForm),
       });
-
       if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || 'Erro ao criar usuario');
+        const errorData = await response.json().catch(() => null);
+        throw new Error(errorData?.error || 'Erro ao criar usuario');
       }
-
+      setShowCreateModal(false);
+      setCreateForm({ email: '', name: '', password: '', role: 'CASHIER' });
       await fetchUsers();
-      setShowModal(false);
-      resetForm();
-      alert('Usuario criado com sucesso!');
-    } catch (createError: any) {
-      setError(createError.message);
+    } catch (error: any) {
+      setCreateError(error.message || 'Falha ao criar usuario');
     }
   };
 
-  const handleToggleActive = async (userId: string, currentActive: boolean) => {
+  const handleUpdateProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !editingUser) return;
+    setEditError('');
     try {
-      const response = await fetch(`http://localhost:3000/users/${userId}/status`, {
+      const response = await fetch(`http://localhost:3000/users/${editingUser.id}/profile`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ isActive: !currentActive }),
+        body: JSON.stringify(editForm),
       });
-
-      if (!response.ok) throw new Error('Erro ao atualizar usuario');
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => null);
+        throw new Error(errorData?.error || 'Erro ao atualizar perfil');
+      }
+      setEditingUser(null);
       await fetchUsers();
-    } catch (toggleError) {
-      console.error('Erro ao atualizar usuario:', toggleError);
-      alert('Erro ao atualizar usuario');
+    } catch (error: any) {
+      setEditError(error.message || 'Falha ao atualizar perfil');
     }
   };
 
-  const getRoleBadge = (role: string) => {
-    const styles = {
-      ADMIN: 'bg-violet-100 text-violet-800 border border-violet-200',
-      CASHIER: 'bg-emerald-100 text-emerald-800 border border-emerald-200',
-      GATE: 'bg-blue-100 text-blue-800 border border-blue-200',
-    };
-
-    const labels = {
-      ADMIN: 'Administrador',
-      CASHIER: 'Caixa',
-      GATE: 'Portaria',
-    };
-
-    return { style: styles[role as keyof typeof styles], label: labels[role as keyof typeof labels] };
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !passwordUser) return;
+    setPasswordError('');
+    try {
+      const response = await fetch(`http://localhost:3000/users/${passwordUser.id}/reset-password`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ newPassword }),
+      });
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => null);
+        throw new Error(errorData?.error || 'Erro ao redefinir senha');
+      }
+      setPasswordUser(null);
+      setNewPassword('');
+      await fetchUsers();
+    } catch (error: any) {
+      setPasswordError(error.message || 'Falha ao redefinir senha');
+    }
   };
 
-  if (isLoading) {
+  const handleSavePermissions = async () => {
+    if (!token || !permissionUser) return;
+    setPermissionsError('');
+    setPermissionsLoading(true);
+    try {
+      const response = await fetch(`http://localhost:3000/users/${permissionUser.id}/access`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ permissions }),
+      });
+      if (response.status === 404) {
+        throw new Error('Backend desatualizado: reinicie o servidor para habilitar permissões por usuário.');
+      }
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => null);
+        throw new Error(errorData?.error || 'Erro ao salvar permissoes');
+      }
+      setPermissionUser(null);
+      await fetchUsers();
+    } catch (error: any) {
+      setPermissionsError(error.message || 'Falha ao salvar permissoes');
+    } finally {
+      setPermissionsLoading(false);
+    }
+  };
+
+  const handleToggleActive = async (target: UserRow) => {
+    if (!token) return;
+    if (target.id === currentUser?.id && target.isActive) {
+      alert('Nao e permitido desativar o proprio usuario logado.');
+      return;
+    }
+    try {
+      const response = await fetch(`http://localhost:3000/users/${target.id}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ isActive: !target.isActive }),
+      });
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => null);
+        throw new Error(errorData?.error || 'Erro ao alterar status');
+      }
+      await fetchUsers();
+    } catch (error: any) {
+      alert(error.message || 'Falha ao atualizar status');
+    }
+  };
+
+  const togglePermission = (
+    section: keyof PermissionMatrix,
+    key: string
+  ) => {
+    setPermissions((prev) => ({
+      ...prev,
+      [section]: {
+        ...(prev[section] as Record<string, boolean>),
+        [key]: !(prev[section] as Record<string, boolean>)[key],
+      },
+    }));
+  };
+
+  if (loading) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <p className="text-xl text-slate-600">Carregando...</p>
+        <p className="text-xl text-slate-600">Carregando usuarios...</p>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
+    <div className="min-h-screen bg-slate-50 p-3 sm:p-4 md:p-6 space-y-4">
       <header className={card}>
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h1 className="text-2xl font-bold text-slate-900">Usuarios</h1>
-            <p className="text-sm text-slate-600">Controle de acesso e permissoes do sistema.</p>
+            <p className="text-sm text-slate-600">
+              Controle total de perfil, senha e permissoes operacionais.
+            </p>
           </div>
-          <button
-            onClick={() => setShowModal(true)}
-            className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
-          >
-            Novo usuario
-          </button>
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full lg:w-auto">
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm w-full sm:w-72"
+              placeholder="Buscar por nome, email ou perfil"
+            />
+            <button
+              onClick={() => setShowCreateModal(true)}
+              className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 w-full sm:w-auto"
+            >
+              Novo usuario
+            </button>
+          </div>
         </div>
+        {globalError && (
+          <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+            {globalError}
+          </div>
+        )}
       </header>
 
       <main className={card}>
-        <div className="overflow-x-auto rounded-lg border border-slate-200">
+        <div className="space-y-3 md:hidden">
+          {filteredUsers.map((item) => {
+            const badge = getRoleBadge(item.role);
+            return (
+              <article key={item.id} className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-slate-900">{item.name}</p>
+                    <p className="text-sm text-slate-600 break-all">{item.email}</p>
+                  </div>
+                  <span className={`px-2 py-1 rounded-md text-xs font-semibold ${badge.style}`}>{badge.label}</span>
+                </div>
+                <div className="text-xs text-slate-600">
+                  Ultimo login: {item.lastLoginAt ? new Date(item.lastLoginAt).toLocaleString('pt-BR') : 'Nunca'}
+                </div>
+                <div>
+                  <span
+                    className={`px-2 py-1 rounded-md text-xs font-semibold ${
+                      item.isActive
+                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                        : 'bg-rose-100 text-rose-800 border border-rose-200'
+                    }`}
+                  >
+                    {item.isActive ? 'Ativo' : 'Inativo'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    onClick={() => openEditModal(item)}
+                    className="rounded-md px-3 py-1.5 text-xs font-semibold border border-slate-300 text-slate-700 hover:bg-slate-100"
+                  >
+                    Perfil
+                  </button>
+                  <button
+                    onClick={() => openPasswordModal(item)}
+                    className="rounded-md px-3 py-1.5 text-xs font-semibold border border-amber-300 text-amber-800 bg-amber-50 hover:bg-amber-100"
+                  >
+                    Senha
+                  </button>
+                  <button
+                    onClick={() => openPermissionsModal(item)}
+                    className="rounded-md px-3 py-1.5 text-xs font-semibold border border-blue-300 text-blue-800 bg-blue-50 hover:bg-blue-100"
+                  >
+                    Permissoes
+                  </button>
+                  <button
+                    onClick={() => handleToggleActive(item)}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold text-white ${
+                      item.isActive ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                    }`}
+                  >
+                    {item.isActive ? 'Desativar' : 'Ativar'}
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto rounded-lg border border-slate-200">
           <table className="min-w-full text-sm">
             <thead className="bg-slate-100">
               <tr>
@@ -165,38 +453,58 @@ export function Users() {
               </tr>
             </thead>
             <tbody>
-              {users.map((user) => {
-                const badge = getRoleBadge(user.role);
+              {filteredUsers.map((item) => {
+                const badge = getRoleBadge(item.role);
                 return (
-                  <tr key={user.id} className="border-t border-slate-200 hover:bg-slate-50">
-                    <td className="px-3 py-2 text-slate-900">{user.name}</td>
-                    <td className="px-3 py-2 text-slate-700">{user.email}</td>
+                  <tr key={item.id} className="border-t border-slate-200 hover:bg-slate-50">
+                    <td className="px-3 py-2 text-slate-900">{item.name}</td>
+                    <td className="px-3 py-2 text-slate-700">{item.email}</td>
                     <td className="px-3 py-2">
                       <span className={`px-2 py-1 rounded-md text-xs font-semibold ${badge.style}`}>{badge.label}</span>
                     </td>
                     <td className="px-3 py-2 text-slate-600">
-                      {user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString('pt-BR') : 'Nunca'}
+                      {item.lastLoginAt ? new Date(item.lastLoginAt).toLocaleString('pt-BR') : 'Nunca'}
                     </td>
                     <td className="px-3 py-2">
                       <span
                         className={`px-2 py-1 rounded-md text-xs font-semibold ${
-                          user.isActive
+                          item.isActive
                             ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                             : 'bg-rose-100 text-rose-800 border border-rose-200'
                         }`}
                       >
-                        {user.isActive ? 'Ativo' : 'Inativo'}
+                        {item.isActive ? 'Ativo' : 'Inativo'}
                       </span>
                     </td>
                     <td className="px-3 py-2">
-                      <button
-                        onClick={() => handleToggleActive(user.id, user.isActive)}
-                        className={`rounded-md px-3 py-1.5 text-xs font-semibold text-white ${
-                          user.isActive ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'
-                        }`}
-                      >
-                        {user.isActive ? 'Desativar' : 'Ativar'}
-                      </button>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          onClick={() => openEditModal(item)}
+                          className="rounded-md px-3 py-1.5 text-xs font-semibold border border-slate-300 text-slate-700 hover:bg-slate-100"
+                        >
+                          Perfil
+                        </button>
+                        <button
+                          onClick={() => openPasswordModal(item)}
+                          className="rounded-md px-3 py-1.5 text-xs font-semibold border border-amber-300 text-amber-800 bg-amber-50 hover:bg-amber-100"
+                        >
+                          Senha
+                        </button>
+                        <button
+                          onClick={() => openPermissionsModal(item)}
+                          className="rounded-md px-3 py-1.5 text-xs font-semibold border border-blue-300 text-blue-800 bg-blue-50 hover:bg-blue-100"
+                        >
+                          Permissoes
+                        </button>
+                        <button
+                          onClick={() => handleToggleActive(item)}
+                          className={`rounded-md px-3 py-1.5 text-xs font-semibold text-white ${
+                            item.isActive ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                          }`}
+                        >
+                          {item.isActive ? 'Desativar' : 'Ativar'}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -206,85 +514,171 @@ export function Users() {
         </div>
       </main>
 
-      {showModal && (
+      {showCreateModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
           <div className="w-full max-w-md rounded-xl bg-white shadow-2xl border border-slate-200">
             <div className="p-5 border-b border-slate-200">
               <h3 className="text-xl font-bold text-slate-900">Novo usuario</h3>
             </div>
-
             <form onSubmit={handleCreateUser} className="space-y-4 p-5">
               <div>
                 <label className={label}>Nome completo</label>
-                <input
-                  type="text"
-                  value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  required
-                  className={input}
-                  placeholder="Joao Silva"
-                />
+                <input value={createForm.name} onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })} className={input} required />
               </div>
-
               <div>
                 <label className={label}>Email</label>
-                <input
-                  type="email"
-                  value={formData.email}
-                  onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                  required
-                  className={input}
-                  placeholder="joao@aquario.com"
-                />
+                <input type="email" value={createForm.email} onChange={(e) => setCreateForm({ ...createForm, email: e.target.value })} className={input} required />
               </div>
-
               <div>
                 <label className={label}>Senha</label>
-                <input
-                  type="password"
-                  value={formData.password}
-                  onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                  required
-                  minLength={6}
-                  className={input}
-                  placeholder="********"
-                />
+                <input type="password" minLength={6} value={createForm.password} onChange={(e) => setCreateForm({ ...createForm, password: e.target.value })} className={input} required />
               </div>
-
               <div>
                 <label className={label}>Perfil</label>
-                <select
-                  value={formData.role}
-                  onChange={(e) => setFormData({ ...formData, role: e.target.value as 'ADMIN' | 'CASHIER' | 'GATE' })}
-                  className={input}
-                >
+                <select value={createForm.role} onChange={(e) => setCreateForm({ ...createForm, role: e.target.value as Role })} className={input}>
                   <option value="CASHIER">Caixa</option>
                   <option value="GATE">Portaria</option>
                   <option value="ADMIN">Administrador</option>
                 </select>
               </div>
-
-              {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}
-
-              <div className="flex gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowModal(false);
-                    resetForm();
-                  }}
-                  className="flex-1 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
-                >
-                  Criar usuario
-                </button>
+              {createError && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{createError}</div>}
+              <div className="flex gap-3">
+                <button type="button" onClick={() => setShowCreateModal(false)} className="flex-1 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancelar</button>
+                <button type="submit" className="flex-1 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700">Criar usuario</button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {editingUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
+          <div className="w-full max-w-md rounded-xl bg-white shadow-2xl border border-slate-200">
+            <div className="p-5 border-b border-slate-200">
+              <h3 className="text-xl font-bold text-slate-900">Editar perfil</h3>
+            </div>
+            <form onSubmit={handleUpdateProfile} className="space-y-4 p-5">
+              <div>
+                <label className={label}>Nome completo</label>
+                <input value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} className={input} required />
+              </div>
+              <div>
+                <label className={label}>Email</label>
+                <input type="email" value={editForm.email} onChange={(e) => setEditForm({ ...editForm, email: e.target.value })} className={input} required />
+              </div>
+              <div>
+                <label className={label}>Perfil</label>
+                <select value={editForm.role} onChange={(e) => setEditForm({ ...editForm, role: e.target.value as Role })} className={input}>
+                  <option value="CASHIER">Caixa</option>
+                  <option value="GATE">Portaria</option>
+                  <option value="ADMIN">Administrador</option>
+                </select>
+              </div>
+              {editError && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{editError}</div>}
+              <div className="flex gap-3">
+                <button type="button" onClick={() => setEditingUser(null)} className="flex-1 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancelar</button>
+                <button type="submit" className="flex-1 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700">Salvar perfil</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {passwordUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
+          <div className="w-full max-w-md rounded-xl bg-white shadow-2xl border border-slate-200">
+            <div className="p-5 border-b border-slate-200">
+              <h3 className="text-xl font-bold text-slate-900">Redefinir senha</h3>
+              <p className="mt-1 text-sm text-slate-600">{passwordUser.name}</p>
+            </div>
+            <form onSubmit={handleResetPassword} className="space-y-4 p-5">
+              <div>
+                <label className={label}>Nova senha</label>
+                <input type="password" minLength={6} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className={input} required />
+              </div>
+              {passwordError && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{passwordError}</div>}
+              <div className="flex gap-3">
+                <button type="button" onClick={() => setPasswordUser(null)} className="flex-1 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancelar</button>
+                <button type="submit" className="flex-1 rounded-lg bg-amber-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-amber-700">Salvar senha</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {permissionUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
+          <div className="w-full max-w-2xl rounded-xl bg-white shadow-2xl border border-slate-200">
+            <div className="p-5 border-b border-slate-200">
+              <h3 className="text-xl font-bold text-slate-900">Permissoes operacionais</h3>
+              <p className="mt-1 text-sm text-slate-600">{permissionUser.name} ({permissionUser.role})</p>
+            </div>
+            <div className="space-y-5 p-5">
+              {permissionsLoading ? (
+                <p className="text-sm text-slate-600">Carregando permissoes...</p>
+              ) : (
+                <>
+                  <section className="rounded-lg border border-slate-200 p-4">
+                    <h4 className="font-bold text-slate-800 mb-3">PDV</h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      {[
+                        ['sell', 'Realizar venda'],
+                        ['reprint', 'Reimprimir ingresso'],
+                        ['cancelOrder', 'Cancelar venda'],
+                        ['cancelPayment', 'Cancelar pagamento'],
+                      ].map(([key, text]) => (
+                        <label key={key} className="flex items-center gap-2 text-sm text-slate-700">
+                          <input type="checkbox" checked={(permissions.pdv as any)[key]} onChange={() => togglePermission('pdv', key)} />
+                          <span>{text}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </section>
+
+                  <section className="rounded-lg border border-slate-200 p-4">
+                    <h4 className="font-bold text-slate-800 mb-3">Caixa</h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      {[
+                        ['open', 'Abrir caixa'],
+                        ['close', 'Fechar caixa'],
+                        ['movement', 'Movimentacoes de caixa'],
+                      ].map(([key, text]) => (
+                        <label key={key} className="flex items-center gap-2 text-sm text-slate-700">
+                          <input type="checkbox" checked={(permissions.cash as any)[key]} onChange={() => togglePermission('cash', key)} />
+                          <span>{text}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </section>
+
+                  <section className="rounded-lg border border-slate-200 p-4">
+                    <h4 className="font-bold text-slate-800 mb-3">Requisitos</h4>
+                    <div className="grid grid-cols-1 gap-2">
+                      {[
+                        ['managerPasswordForCancelOrder', 'Exigir senha gerencial para cancelar venda'],
+                        ['managerPasswordForCancelPayment', 'Exigir senha gerencial para cancelar pagamento'],
+                      ].map(([key, text]) => (
+                        <label key={key} className="flex items-center gap-2 text-sm text-slate-700">
+                          <input type="checkbox" checked={(permissions.requirements as any)[key]} onChange={() => togglePermission('requirements', key)} />
+                          <span>{text}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </section>
+                </>
+              )}
+
+              {permissionsError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+                  {permissionsError}
+                </div>
+              )}
+
+              <div className="flex gap-3">
+                <button type="button" onClick={() => setPermissionUser(null)} className="flex-1 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancelar</button>
+                <button type="button" onClick={handleSavePermissions} disabled={permissionsLoading} className="flex-1 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">Salvar permissoes</button>
+              </div>
+            </div>
           </div>
         </div>
       )}

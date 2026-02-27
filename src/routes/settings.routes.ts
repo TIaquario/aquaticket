@@ -2,6 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { authenticateToken, requireAdmin } from '../middleware/auth';
 import { SettingsService } from '../services/SettingsService';
 import { AuditTrailService } from '../services/AuditTrailService';
+import { PublicSiteThemeService } from '../services/PublicSiteThemeService';
 
 export async function settingsRoutes(server: FastifyInstance) {
   const getUserAgent = (request: any): string | null => {
@@ -140,6 +141,59 @@ export async function settingsRoutes(server: FastifyInstance) {
       await audit(request, 'SETTINGS_OPERATIONAL_SAVE', 'FAILURE', { error: (error as Error).message });
       server.log.error(error);
       return reply.status(500).send({ error: 'Erro ao salvar configuracoes operacionais' });
+    }
+  });
+
+  server.get('/api/settings/company/print', {
+    preHandler: [authenticateToken],
+  }, async (_request, reply) => {
+    try {
+      const settings = await SettingsService.getCompanySettings();
+      if (!settings) {
+        return reply.send({});
+      }
+      return reply.send({
+        tradeName: settings.tradeName || null,
+        legalName: settings.legalName || null,
+        document: settings.document || null,
+        logoUrl: settings.logoUrl || null,
+        street: settings.street || null,
+        number: settings.number || null,
+        neighborhood: settings.neighborhood || null,
+        city: settings.city || null,
+        state: settings.state || null,
+        phone: settings.phone || null,
+        email: settings.email || null,
+      });
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({ error: 'Erro ao buscar configuracoes para impressao' });
+    }
+  });
+
+  server.get('/api/settings/public-site-theme', {
+    preHandler: [authenticateToken, requireAdmin],
+  }, async (_request, reply) => {
+    try {
+      const theme = await PublicSiteThemeService.getTheme();
+      return reply.send(theme);
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({ error: 'Erro ao buscar tema do site publico' });
+    }
+  });
+
+  server.post('/api/settings/public-site-theme', {
+    preHandler: [authenticateToken, requireAdmin],
+  }, async (request, reply) => {
+    try {
+      const theme = await PublicSiteThemeService.saveTheme(request.body as any);
+      await audit(request, 'SETTINGS_PUBLIC_SITE_THEME_SAVE', 'SUCCESS');
+      return reply.send(theme);
+    } catch (error) {
+      await audit(request, 'SETTINGS_PUBLIC_SITE_THEME_SAVE', 'FAILURE', { error: (error as Error).message });
+      server.log.error(error);
+      return reply.status(500).send({ error: 'Erro ao salvar tema do site publico' });
     }
   });
 }

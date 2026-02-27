@@ -46,6 +46,114 @@ export interface CaixaConferenciaValores {
 }
 
 export class FechamentoCaixaService {
+  private static operationalTablesChecked = false;
+
+  private static async ensureOperationalTables() {
+    if (this.operationalTablesChecked) return;
+
+    const existing = await prisma.$queryRawUnsafe<
+      Array<{
+        movimentacoes: string | null;
+        conferencia: string | null;
+      }>
+    >(`
+      SELECT
+        to_regclass('public.caixa_movimentacoes')::text AS movimentacoes,
+        to_regclass('public.caixa_fechamento_conferencia')::text AS conferencia
+    `);
+
+    if (existing[0]?.movimentacoes && existing[0]?.conferencia) {
+      this.operationalTablesChecked = true;
+      return;
+    }
+
+    try {
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS "caixa_movimentacoes" (
+          "id" TEXT NOT NULL,
+          "fechamento_id" TEXT NOT NULL,
+          "user_id" TEXT NOT NULL,
+          "tipo" TEXT NOT NULL,
+          "valor" DECIMAL(12,2) NOT NULL,
+          "descricao" TEXT,
+          "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          CONSTRAINT "caixa_movimentacoes_pkey" PRIMARY KEY ("id")
+        )
+      `);
+
+      await prisma.$executeRawUnsafe(`
+        CREATE INDEX IF NOT EXISTS "idx_caixa_movimentacoes_fechamento"
+        ON "caixa_movimentacoes" ("fechamento_id", "created_at" DESC)
+      `);
+
+      await prisma.$executeRawUnsafe(`
+        CREATE INDEX IF NOT EXISTS "idx_caixa_movimentacoes_user"
+        ON "caixa_movimentacoes" ("user_id", "created_at" DESC)
+      `);
+
+      await prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS "caixa_fechamento_conferencia" (
+          "id" TEXT NOT NULL,
+          "fechamento_id" TEXT NOT NULL,
+          "user_id" TEXT NOT NULL,
+          "dinheiro_contado" DECIMAL(12,2) NOT NULL,
+          "pix_contado" DECIMAL(12,2) NOT NULL,
+          "debito_contado" DECIMAL(12,2) NOT NULL,
+          "credito_contado" DECIMAL(12,2) NOT NULL,
+          "dinheiro_esperado" DECIMAL(12,2) NOT NULL,
+          "pix_esperado" DECIMAL(12,2) NOT NULL,
+          "debito_esperado" DECIMAL(12,2) NOT NULL,
+          "credito_esperado" DECIMAL(12,2) NOT NULL,
+          "dinheiro_divergencia" DECIMAL(12,2) NOT NULL,
+          "pix_divergencia" DECIMAL(12,2) NOT NULL,
+          "debito_divergencia" DECIMAL(12,2) NOT NULL,
+          "credito_divergencia" DECIMAL(12,2) NOT NULL,
+          "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          CONSTRAINT "caixa_fechamento_conferencia_pkey" PRIMARY KEY ("id")
+        )
+      `);
+
+      await prisma.$executeRawUnsafe(`
+        CREATE UNIQUE INDEX IF NOT EXISTS "caixa_fechamento_conferencia_fechamento_id_key"
+        ON "caixa_fechamento_conferencia" ("fechamento_id")
+      `);
+
+      await prisma.$executeRawUnsafe(`
+        DO $$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint WHERE conname = 'caixa_movimentacoes_fechamento_id_fkey'
+          ) THEN
+            ALTER TABLE "caixa_movimentacoes"
+              ADD CONSTRAINT "caixa_movimentacoes_fechamento_id_fkey"
+              FOREIGN KEY ("fechamento_id") REFERENCES "FechamentoCaixa"("id")
+              ON DELETE CASCADE ON UPDATE CASCADE;
+          END IF;
+        END $$;
+      `);
+
+      await prisma.$executeRawUnsafe(`
+        DO $$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint WHERE conname = 'caixa_fechamento_conferencia_fechamento_id_fkey'
+          ) THEN
+            ALTER TABLE "caixa_fechamento_conferencia"
+              ADD CONSTRAINT "caixa_fechamento_conferencia_fechamento_id_fkey"
+              FOREIGN KEY ("fechamento_id") REFERENCES "FechamentoCaixa"("id")
+              ON DELETE CASCADE ON UPDATE CASCADE;
+          END IF;
+        END $$;
+      `);
+    } catch (error) {
+      throw new Error(
+        `[Caixa] Estrutura operacional ausente e não foi possível criar automaticamente. Execute "npx prisma migrate deploy". Detalhe: ${(error as Error).message}`
+      );
+    }
+
+    this.operationalTablesChecked = true;
+  }
+
   private static generateMovementId() {
     return `cxm_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
   }
@@ -55,6 +163,7 @@ export class FechamentoCaixaService {
   }
 
   private static async getMovimentacoesByFechamento(fechamentoId: string): Promise<CaixaMovimentacao[]> {
+    await this.ensureOperationalTables();
     const rows = await prisma.$queryRawUnsafe<
       Array<{
         id: string;
@@ -107,6 +216,7 @@ export class FechamentoCaixaService {
   }
 
   static async abrirCaixa(userId: string, observacoes?: string, suprimentoAbertura: number = 0) {
+    await this.ensureOperationalTables();
     const caixaAberto = await this.getCaixaAberto(userId);
     if (caixaAberto) {
       throw new Error('CAIXA_JA_ABERTO');
@@ -258,6 +368,7 @@ export class FechamentoCaixaService {
     valor: number,
     descricao?: string
   ) {
+    await this.ensureOperationalTables();
     if (!Number.isFinite(valor) || valor <= 0) {
       throw new Error('VALOR_INVALIDO');
     }
@@ -295,6 +406,7 @@ export class FechamentoCaixaService {
   }
 
   static async listarMovimentacoes(userId: string, limit = 100) {
+    await this.ensureOperationalTables();
     const caixa = await this.ensureCaixaAberto(userId);
     const all = await this.getMovimentacoesByFechamento(caixa.id);
     return {
@@ -329,6 +441,7 @@ export class FechamentoCaixaService {
    * Fecha o caixa do turno atual
    */
   static async fecharCaixa(userId: string, observacoes?: string, conferencia?: CaixaConferenciaValores) {
+    await this.ensureOperationalTables();
     const caixa = await this.ensureCaixaAberto(userId);
     const resumo = await this.getResumoTurno(userId);
 

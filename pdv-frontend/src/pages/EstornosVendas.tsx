@@ -5,6 +5,7 @@ import {
   normalizePaymentMethod,
   type PaymentMethodCanonical,
 } from '../utils/paymentMethod';
+import { apiUrl } from '../lib/apiBase';
 
 interface TicketInstance {
   id: string;
@@ -44,6 +45,10 @@ interface Order {
 
 const card = 'bg-white rounded-xl border border-slate-200 shadow-sm p-5';
 const input = 'w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none';
+const toNumber = (value: unknown): number => {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+};
 
 export function EstornosVendas() {
   const { token, user, logout } = useAuth();
@@ -67,6 +72,7 @@ export function EstornosVendas() {
 
   const normalizeOrder = (raw: any): Order => ({
     ...raw,
+    total: toNumber(raw?.total),
     items: raw.OrderItem || raw.items || [],
     transactions: raw.Transaction || raw.transactions || [],
     user: raw.User || raw.user || null,
@@ -77,7 +83,7 @@ export function EstornosVendas() {
     setLoading(true);
     try {
       const query = user?.role === 'ADMIN' ? '?limit=180&all=true' : '?limit=180';
-      const response = await fetch(`http://localhost:3000/orders/recent${query}`, {
+      const response = await fetch(apiUrl(`/orders/recent${query}`), {
         headers: { Authorization: `Bearer ${token}` },
       });
 
@@ -157,7 +163,9 @@ export function EstornosVendas() {
   const filteredPaidOrders = useMemo(
     () =>
       paidOrders.filter((order) => {
-        const byOperator = operatorFilter === 'TODOS' || (order.user?.name || '') === operatorFilter;
+        const byOperator =
+          operatorFilter === 'TODOS' ||
+          (order.user?.name || '').trim().toLowerCase() === operatorFilter.trim().toLowerCase();
         const byPayment =
           paymentFilter === 'TODOS' || getOrderPaymentMethods(order).includes(paymentFilter);
         return byOperator && byPayment;
@@ -168,7 +176,9 @@ export function EstornosVendas() {
   const filteredCanceledOrders = useMemo(
     () =>
       canceledOrders.filter((order) => {
-        const byOperator = operatorFilter === 'TODOS' || (order.user?.name || '') === operatorFilter;
+        const byOperator =
+          operatorFilter === 'TODOS' ||
+          (order.user?.name || '').trim().toLowerCase() === operatorFilter.trim().toLowerCase();
         const byPayment =
           paymentFilter === 'TODOS' || getOrderPaymentMethods(order).includes(paymentFilter);
         return byOperator && byPayment;
@@ -197,7 +207,7 @@ export function EstornosVendas() {
         createdAt: order.createdAt,
         canceledAt: order.canceledAt || order.createdAt,
         reason: order.cancelReason || '-',
-        amount: Number(order.total || 0),
+        amount: toNumber(order.total),
         operator: order.user?.name || '-',
         paymentMethods: getOrderPaymentMethods(order),
       });
@@ -226,7 +236,7 @@ export function EstornosVendas() {
           createdAt: order.createdAt,
           canceledAt: at || order.createdAt,
           reason: String(event?.reason || '-'),
-          amount: Number(event?.amount || 0),
+          amount: toNumber(event?.amount),
           operator: order.user?.name || '-',
           paymentMethods: getOrderPaymentMethods(order),
         });
@@ -237,8 +247,8 @@ export function EstornosVendas() {
   }, [filteredCanceledOrders, filteredPaidOrders, startDate, endDate]);
 
   const kpis = useMemo(() => {
-    const vendido = filteredPaidOrders.reduce((sum, o) => sum + Number(o.total || 0), 0);
-    const cancelado = filteredCanceledOrders.reduce((sum, o) => sum + Number(o.total || 0), 0);
+    const vendido = filteredPaidOrders.reduce((sum, o) => sum + toNumber(o.total), 0);
+    const cancelado = filteredCanceledOrders.reduce((sum, o) => sum + toNumber(o.total), 0);
     return {
       paidCount: filteredPaidOrders.length,
       canceledCount: filteredCanceledOrders.length,
@@ -295,7 +305,7 @@ export function EstornosVendas() {
           order.user?.name || '',
           order.user?.email || '',
           getOrderPaymentMethods(order).map((method) => PAYMENT_METHOD_LABEL[method]).join(' | '),
-          order.total.toFixed(2),
+          toNumber(order.total).toFixed(2),
           '',
         ]
           .map((v) => `"${String(v).replace(/"/g, '""')}"`)
@@ -314,7 +324,7 @@ export function EstornosVendas() {
           order.user?.name || '',
           order.user?.email || '',
           getOrderPaymentMethods(order).map((method) => PAYMENT_METHOD_LABEL[method]).join(' | '),
-          order.total.toFixed(2),
+          toNumber(order.total).toFixed(2),
           order.cancelReason || '',
         ]
           .map((v) => `"${String(v).replace(/"/g, '""')}"`)
@@ -347,7 +357,7 @@ export function EstornosVendas() {
 
     setProcessing(true);
     try {
-      const response = await fetch(`http://localhost:3000/orders/${selected.id}/cancel`, {
+      const response = await fetch(apiUrl(`/orders/${selected.id}/cancel`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -392,7 +402,7 @@ export function EstornosVendas() {
 
     setProcessing(true);
     try {
-      const response = await fetch(`http://localhost:3000/orders/${selected.id}/cancel-items`, {
+      const response = await fetch(apiUrl(`/orders/${selected.id}/cancel-items`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -553,7 +563,7 @@ export function EstornosVendas() {
                   <td className="px-3 py-2 text-slate-600">
                     {getOrderPaymentMethodsLabel(order)}
                   </td>
-                  <td className="px-3 py-2 text-right font-semibold text-slate-800">R$ {order.total.toFixed(2)}</td>
+                  <td className="px-3 py-2 text-right font-semibold text-slate-800">R$ {toNumber(order.total).toFixed(2)}</td>
                   <td className="px-3 py-2 text-right">
                     <button
                       onClick={() => openModal(order)}
@@ -610,7 +620,7 @@ export function EstornosVendas() {
                     </span>
                   </td>
                   <td className="px-3 py-2 text-slate-600">{entry.reason || '-'}</td>
-                  <td className="px-3 py-2 text-right font-semibold text-rose-700">R$ {entry.amount.toFixed(2)}</td>
+                  <td className="px-3 py-2 text-right font-semibold text-rose-700">R$ {toNumber(entry.amount).toFixed(2)}</td>
                 </tr>
               ))}
               {cancellationHistory.length === 0 && (

@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect } from 'react';
 import type { ReactNode } from 'react';
 import axios from 'axios';
+import { API_BASE_URL } from '../lib/apiBase';
 
 interface Customer {
   id: string;
@@ -34,7 +35,7 @@ interface RegisterData {
 
 const AuthContext = createContext<AuthContextData>({} as AuthContextData);
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
+const API_URL = API_BASE_URL;
 const API_KEY = import.meta.env.VITE_API_KEY;
 
 export function AuthProvider({ children }: { children: ReactNode }) {

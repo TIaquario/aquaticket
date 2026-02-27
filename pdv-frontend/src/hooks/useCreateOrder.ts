@@ -1,5 +1,6 @@
 import { useMutation } from '@tanstack/react-query';
 import axios from 'axios';
+import { apiUrl } from '../lib/apiBase';
 
 // --- Tipos de Dados ---
 // Define a estrutura do que enviamos para a API
@@ -19,6 +20,7 @@ interface CreateOrderPayload {
 export interface GeneratedTicket {
   name: string;
   qrToken: string;
+  maxUses?: number;
 }
 interface CreateOrderResponse {
   orderId: string;
@@ -26,7 +28,7 @@ interface CreateOrderResponse {
 }
 
 // URL da nossa API backend
-const API_URL = 'http://localhost:3000/orders';
+const API_URL = apiUrl('/orders');
 
 // --- Lógica da API ---
 const createOrder = async (payload: CreateOrderPayload): Promise<CreateOrderResponse> => {

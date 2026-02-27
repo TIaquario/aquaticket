@@ -1,0 +1,57 @@
+.aq-card {
+  background: linear-gradient(180deg, #ffffff 0%, #fbfdff 100%);
+  border: 1px solid #dbe7f6;
+  border-radius: 14px;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.9) inset,
+    0 8px 22px rgba(15, 23, 42, 0.06);
+}
+
+.aq-card-soft {
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.92) inset,
+    0 6px 16px rgba(15, 23, 42, 0.05);
+}
+
+.aq-card:hover {
+  border-color: #c4d9f3;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.95) inset,
+    0 10px 26px rgba(37, 99, 235, 0.09);
+}
+
+.aq-btn {
+  border-radius: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1px;
+  transition: all 0.18s ease;
+}
+
+.aq-btn:focus-visible {
+  outline: 2px solid rgba(96, 165, 250, 0.9);
+  outline-offset: 2px;
+}
+
+.aq-btn-primary {
+  color: #fff;
+  background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%);
+  border: 1px solid #2f6fdb;
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.2);
+}
+
+.aq-btn-primary:hover {
+  transform: translateY(-1px);
+  background: linear-gradient(135deg, #4b93ff 0%, #2f6fdb 100%);
+}
+
+.aq-btn-neutral {
+  color: #1f2d44;
+  background: linear-gradient(180deg, #ffffff 0%, #f5f8fd 100%);
+  border: 1px solid #d1def0;
+}
+
+.aq-btn-neutral:hover {
+  transform: translateY(-1px);
+  background: linear-gradient(180deg, #ffffff 0%, #edf4ff 100%);
+  border-color: #b8cdea;
+}

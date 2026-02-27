@@ -61,7 +61,7 @@ type Notice = { type: 'success' | 'error'; text: string } | null;
 type PagamentosTab = 'monitoramento' | 'tefAdmin' | 'conciliacao';
 
 const card =
-  'bg-white rounded-xl shadow-md border border-gray-100 p-6 space-y-5';
+  'bg-white rounded-xl shadow-md border border-gray-100 p-4 md:p-6 space-y-5';
 const input =
   'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none';
 const label = 'block text-sm font-medium text-gray-700 mb-1';
@@ -265,7 +265,7 @@ export function Pagamentos() {
   };
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="p-3 sm:p-4 md:p-6 space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-gray-800">Configurações de Pagamentos</h1>
         <p className="text-sm text-gray-500 mt-1">
@@ -286,7 +286,8 @@ export function Pagamentos() {
       )}
 
       <section className={card}>
-        <div className="flex flex-wrap gap-2">
+        <div className="overflow-x-auto pb-1">
+          <div className="flex w-max min-w-full gap-2">
           {[
             { id: 'monitoramento', label: 'Monitoramento PinPad' },
             { id: 'tefAdmin', label: 'Ações TEF' },
@@ -304,6 +305,7 @@ export function Pagamentos() {
               {tab.label}
             </button>
           ))}
+          </div>
         </div>
       </section>
 
@@ -313,11 +315,11 @@ export function Pagamentos() {
         <p className="text-sm text-gray-600">
           O modo TEF/PIX (mock ou real) e credenciais sao definidos por variaveis de ambiente do backend (`.env`).
         </p>
-        <div className="flex gap-2">
-          <button onClick={checkPinpad} disabled={loadingStatus} className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-60 text-sm font-semibold">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button onClick={checkPinpad} disabled={loadingStatus} className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-60 text-sm font-semibold w-full">
             {loadingStatus ? 'Consultando...' : 'Status do PinPad'}
           </button>
-          <button onClick={fetchPending} disabled={loadingPending} className="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 disabled:opacity-60 text-sm font-semibold">
+          <button onClick={fetchPending} disabled={loadingPending} className="bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 disabled:opacity-60 text-sm font-semibold w-full">
             {loadingPending ? 'Consultando...' : 'Transacoes pendentes'}
           </button>
         </div>
@@ -379,7 +381,7 @@ export function Pagamentos() {
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-2">
           <button disabled={!txId.trim() || processing} onClick={() => postAction('/payment/tef/approve', { transactionId: txId.trim() })} className="bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 disabled:opacity-60 text-sm font-semibold">
             Aprovar
           </button>
@@ -405,20 +407,20 @@ export function Pagamentos() {
 
       {activeTab === 'conciliacao' && (
       <section className={card}>
-        <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <h2 className="text-lg font-semibold text-gray-800">Conciliação financeira</h2>
-          <div className="flex gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full md:w-auto">
             <button
               onClick={fetchReconciliation}
               disabled={reconciliationLoading}
-              className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-60 text-sm font-semibold"
+              className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-60 text-sm font-semibold w-full"
             >
               {reconciliationLoading ? 'Carregando...' : 'Consultar'}
             </button>
             <button
               onClick={exportReconciliationCsv}
               disabled={reconciliationLoading}
-              className="bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 disabled:opacity-60 text-sm font-semibold"
+              className="bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 disabled:opacity-60 text-sm font-semibold w-full"
             >
               Exportar CSV
             </button>

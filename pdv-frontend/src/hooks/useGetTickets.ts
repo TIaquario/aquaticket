@@ -1,10 +1,14 @@
 import { useQuery } from '@tanstack/react-query';
 import axios from 'axios';
+import { apiUrl } from '../lib/apiBase';
 
 export interface Ticket {
   id: string;
+  code?: string | null;
   name: string;
   category?: string | null;
+  imageUrl?: string | null;
+  imageFit?: 'CONTAIN' | 'COVER' | null;
   description: string | null;
   price: number;
   basePrice?: number;
@@ -18,7 +22,7 @@ export interface Ticket {
   updatedAt: string;
 }
 
-const API_URL = 'http://localhost:3000/ticket-categories';
+const API_URL = apiUrl('/ticket-categories');
 
 const getTickets = async (token?: string): Promise<Ticket[]> => {
   const { data } = await axios.get(API_URL, {

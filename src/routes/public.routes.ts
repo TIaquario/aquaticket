@@ -3,6 +3,7 @@ import { PrismaClient } from '@prisma/client';
 import { EcommerceService } from '../services/EcommerceService';
 import { CustomerAuthService } from '../services/CustomerAuthService';
 import { authenticateCustomer } from '../middleware/customerAuth';
+import { PublicSiteThemeService } from '../services/PublicSiteThemeService';
 
 const prisma = new PrismaClient();
 
@@ -18,6 +19,37 @@ declare module 'fastify' {
  * Prefixo: /api/public
  */
 export async function publicRoutes(server: FastifyInstance) {
+  server.get('/api/public/site-theme', async (_request, reply) => {
+    try {
+      const theme = await PublicSiteThemeService.getTheme();
+      return reply.send(theme);
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({ error: 'Erro ao carregar tema do site publico' });
+    }
+  });
+
+  server.get<{ Querystring: { date?: string } }>('/api/public/operational-status', async (request, reply) => {
+    try {
+      const queryDate = request.query?.date;
+      let status;
+      if (queryDate) {
+        const [year, month, day] = String(queryDate).split('-').map((v) => Number(v));
+        const at = year && month && day ? new Date(year, month - 1, day, 12, 0, 0, 0) : new Date();
+        status = await EcommerceService.getPublicOperationalStatus(at);
+      } else {
+        status = await EcommerceService.getPublicSalesStatusNow();
+      }
+      return reply.send(status);
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({
+        isOpen: false,
+        reason: 'SITE_DISABLED',
+        message: 'Nao foi possivel verificar disponibilidade de vendas online.',
+      });
+    }
+  });
   
   // ==================== INGRESSOS ====================
   
@@ -306,7 +338,8 @@ export async function publicRoutes(server: FastifyInstance) {
   server.post<{
     Body: {
       tickets: Array<{ ticketId: string; quantity: number }>;
-      paymentMethod: 'PIX' | 'CREDIT_CARD';
+      paymentMethod: 'PIX' | 'CREDIT' | 'DEBIT' | 'CREDITO' | 'DEBITO' | 'CREDIT_CARD';
+      visitDate?: string;
       customerData?: {
         name: string;
         email: string;
@@ -325,7 +358,7 @@ export async function publicRoutes(server: FastifyInstance) {
       }
       
       const customerId = request.customer.customerId;
-      const { tickets, paymentMethod, customerData } = request.body;
+      const { tickets, paymentMethod, customerData, visitDate } = request.body;
 
       server.log.info({ customerId, tickets, paymentMethod, hasCustomerData: !!customerData }, 'Dados da compra');
 
@@ -363,6 +396,8 @@ export async function publicRoutes(server: FastifyInstance) {
         });
       }
 
+      await EcommerceService.assertVisitDateOrThrow(visitDate || null);
+
       // Prioriza API Key enviada no header; fallback apenas por variavel de ambiente.
       const headerApiKey = request.headers['x-api-key'];
       const apiKey =
@@ -378,15 +413,27 @@ export async function publicRoutes(server: FastifyInstance) {
 
       server.log.info({ apiKey, finalCustomerData }, 'Chamando EcommerceService.createPurchase');
       
+      const rawMethod = String(paymentMethod || '').trim().toUpperCase();
+      const allowed = ['PIX', 'CREDIT', 'CREDITO', 'CREDIT_CARD', 'DEBIT', 'DEBITO'];
+      if (!allowed.includes(rawMethod)) {
+        return reply.status(400).send({ error: 'Metodo de pagamento invalido. Use PIX, CREDIT ou DEBIT.' });
+      }
+      const normalizedPaymentMethod =
+        rawMethod === 'CREDIT_CARD' || rawMethod === 'CREDIT' || rawMethod === 'CREDITO'
+          ? 'CREDIT'
+          : rawMethod === 'DEBIT' || rawMethod === 'DEBITO'
+          ? 'DEBIT'
+          : 'PIX';
+
       const result = await EcommerceService.createPurchase({
         apiKey,
         tickets,
-        paymentMethod: paymentMethod === 'CREDIT_CARD' ? 'CREDIT' : paymentMethod,
+        paymentMethod: normalizedPaymentMethod,
         customerName: finalCustomerData.name,
         customerEmail: finalCustomerData.email,
         customerPhone: finalCustomerData.phone,
         customerDocument: finalCustomerData.document,
-        metadata: { customerId }
+        metadata: { customerId, visitDate: visitDate || null }
       });
 
       server.log.info({ orderId: result.orderId }, 'Compra concluída com sucesso');

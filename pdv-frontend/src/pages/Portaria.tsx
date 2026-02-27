@@ -1,6 +1,9 @@
-import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+﻿import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { io, Socket } from 'socket.io-client';
+import jsQR from 'jsqr';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { API_BASE_URL } from '../lib/apiBase';
 
 interface CheckInResponse {
   success: boolean;
@@ -14,28 +17,113 @@ interface CheckInResponse {
   timestamp?: string;
 }
 type PortariaTab = 'operacao' | 'checkin' | 'monitoramento';
+type ScanResultType = 'ACEITO' | 'ERRO';
+
+interface ScanResultEvent {
+  id: string;
+  at: string;
+  type: ScanResultType;
+  message: string;
+}
+
+interface CatracaMonitorEvent {
+  id: string;
+  receivedAt: string;
+  raw: string;
+  token: string | null;
+  remoteAddress: string | null;
+  remotePort: number | null;
+  success: boolean;
+  message: string;
+}
 
 const card = 'bg-white rounded-xl border border-gray-200 shadow-sm p-5';
 const inputBase = 'w-full border border-gray-300 rounded-lg px-3 py-3 text-sm focus:ring-2 focus:ring-blue-500 outline-none';
 
 export function Portaria() {
   const { token } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [qrCode, setQrCode] = useState('');
   const [status, setStatus] = useState<'idle' | 'success' | 'error'>('idle');
   const [message, setMessage] = useState('');
   const [lastCheckIn, setLastCheckIn] = useState<CheckInResponse | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [activeTab, setActiveTab] = useState<PortariaTab>('operacao');
+  const [activeTab, setActiveTab] = useState<PortariaTab>(() => {
+    const tab = (searchParams.get('tab') || 'operacao').toLowerCase();
+    if (tab === 'checkin' || tab === 'monitoramento' || tab === 'operacao') return tab;
+    return 'operacao';
+  });
   const [criticalNotice, setCriticalNotice] = useState<string | null>(null);
   const [criticalHot, setCriticalHot] = useState(false);
   const [gateAlerted, setGateAlerted] = useState<Record<string, boolean>>({});
   const gateAlertedRef = useRef<Record<string, boolean>>({});
   const inputRef = useRef<HTMLInputElement>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const scanRafRef = useRef<number | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const socketRef = useRef<Socket | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraBusy, setCameraBusy] = useState(false);
+  const [approvedCount, setApprovedCount] = useState(0);
+  const [errorCount, setErrorCount] = useState(0);
+  const [lastResult, setLastResult] = useState<ScanResultEvent | null>(null);
+  const [scanHistory, setScanHistory] = useState<ScanResultEvent[]>([]);
+  const [catracaEvents, setCatracaEvents] = useState<CatracaMonitorEvent[]>([]);
+  const [catracaMonitorState, setCatracaMonitorState] = useState<{
+    enabled: boolean;
+    started: boolean;
+    host: string;
+    port: number;
+  } | null>(null);
+  const [catracaMonitorError, setCatracaMonitorError] = useState<string | null>(null);
   const gateAlertStorageKey = useMemo(() => {
     const today = new Date().toISOString().slice(0, 10);
     return `portaria_critical_alerted_${today}`;
+  }, []);
+  const scanSessionStorageKey = useMemo(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    return `portaria_scan_session_${today}`;
+  }, []);
+
+  const tabs: Array<{ id: PortariaTab; label: string }> = [
+    { id: 'operacao', label: 'Operacao' },
+    { id: 'checkin', label: 'Ultimo Check-in' },
+    { id: 'monitoramento', label: 'Monitoramento' },
+  ];
+
+  useEffect(() => {
+    const tab = (searchParams.get('tab') || 'operacao').toLowerCase();
+    if (tab === 'checkin' || tab === 'monitoramento' || tab === 'operacao') {
+      setActiveTab(tab);
+      return;
+    }
+    setActiveTab('operacao');
+  }, [searchParams]);
+
+  const handleTabChange = useCallback((tab: PortariaTab) => {
+    setActiveTab(tab);
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', tab);
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
+
+  const pushScanResult = useCallback((type: ScanResultType, rawMessage: string) => {
+    const event: ScanResultEvent = {
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      at: new Date().toISOString(),
+      type,
+      message: rawMessage.trim() || (type === 'ACEITO' ? 'Leitura aceita.' : 'Leitura com erro.'),
+    };
+    setLastResult(event);
+    setScanHistory((prev) => [event, ...prev].slice(0, 8));
+    if (type === 'ACEITO') {
+      setApprovedCount((prev) => prev + 1);
+    } else {
+      setErrorCount((prev) => prev + 1);
+    }
   }, []);
 
   const playSoftCriticalAlert = useCallback(() => {
@@ -82,6 +170,27 @@ export function Portaria() {
   }, [gateAlertStorageKey]);
 
   useEffect(() => {
+    try {
+      const raw = localStorage.getItem(scanSessionStorageKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as {
+        approvedCount?: number;
+        errorCount?: number;
+        lastResult?: ScanResultEvent | null;
+        scanHistory?: ScanResultEvent[];
+        lastCheckIn?: CheckInResponse | null;
+      };
+      if (typeof parsed.approvedCount === 'number') setApprovedCount(parsed.approvedCount);
+      if (typeof parsed.errorCount === 'number') setErrorCount(parsed.errorCount);
+      if (parsed.lastResult) setLastResult(parsed.lastResult);
+      if (Array.isArray(parsed.scanHistory)) setScanHistory(parsed.scanHistory.slice(0, 8));
+      if (parsed.lastCheckIn) setLastCheckIn(parsed.lastCheckIn);
+    } catch {
+      // ignore storage parse issues
+    }
+  }, [scanSessionStorageKey]);
+
+  useEffect(() => {
     gateAlertedRef.current = gateAlerted;
   }, [gateAlerted]);
 
@@ -94,10 +203,30 @@ export function Portaria() {
   }, [gateAlerted, gateAlertStorageKey]);
 
   useEffect(() => {
-    audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
+    try {
+      localStorage.setItem(
+        scanSessionStorageKey,
+        JSON.stringify({
+          approvedCount,
+          errorCount,
+          lastResult,
+          scanHistory,
+          lastCheckIn,
+        })
+      );
+    } catch {
+      // ignore
+    }
+  }, [approvedCount, errorCount, lastResult, scanHistory, lastCheckIn, scanSessionStorageKey]);
 
-    socketRef.current = io('http://localhost:3000', {
-      transports: ['websocket', 'polling'],
+  useEffect(() => {
+    audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
+    const socketBaseUrl = API_BASE_URL.startsWith('/api') ? window.location.origin : API_BASE_URL;
+    const useProxyMode = API_BASE_URL.startsWith('/api');
+
+    socketRef.current = io(socketBaseUrl, {
+      transports: useProxyMode ? ['polling'] : ['websocket', 'polling'],
+      upgrade: !useProxyMode,
     });
 
     socketRef.current.on('disconnect', () => {
@@ -109,30 +238,21 @@ export function Portaria() {
     });
 
     socketRef.current.on('check-in', (data: CheckInResponse) => {
-      if (data.success) {
-        setStatus('success');
-        setMessage(
-          data.ticketName
-            ? `${data.ticketName} - acesso liberado${data.remainingUses && data.remainingUses > 0 ? ` | restam ${data.remainingUses}` : ''}`
-            : 'Check-in realizado com sucesso'
-        );
-        setLastCheckIn(data);
-        playBeep('success');
-      } else {
-        setStatus('error');
-        setMessage(data.message || 'Acesso negado');
-        playBeep('error');
-      }
-
-      setTimeout(() => {
-        setStatus('idle');
-        setMessage('');
-      }, 3000);
+      // Sincroniza status em tempo real entre terminais sem duplicar contadores locais.
+      setLastCheckIn(data);
     });
 
     inputRef.current?.focus();
 
     return () => {
+      if (scanRafRef.current) {
+        cancelAnimationFrame(scanRafRef.current);
+        scanRafRef.current = null;
+      }
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
+      }
       audioContextRef.current?.close();
       socketRef.current?.disconnect();
     };
@@ -148,6 +268,53 @@ export function Portaria() {
       return () => clearTimeout(timer);
     }
   }, [status]);
+
+  useEffect(() => {
+    if (!token) return;
+
+    let active = true;
+    let timer: number | null = null;
+
+    const loadMonitor = async () => {
+      try {
+        const response = await fetch(`${API_BASE_URL}/catraca/monitor/events?limit=25`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!response.ok) {
+          throw new Error(`HTTP_${response.status}`);
+        }
+
+        const data = await response.json() as {
+          monitor?: { enabled?: boolean; started?: boolean; host?: string; port?: number };
+          events?: CatracaMonitorEvent[];
+        };
+
+        if (!active) return;
+        setCatracaMonitorState({
+          enabled: Boolean(data?.monitor?.enabled),
+          started: Boolean(data?.monitor?.started),
+          host: String(data?.monitor?.host || '-'),
+          port: Number(data?.monitor?.port || 0),
+        });
+        setCatracaEvents(Array.isArray(data?.events) ? data.events : []);
+        setCatracaMonitorError(null);
+      } catch (error) {
+        if (!active) return;
+        setCatracaMonitorError('Falha ao carregar eventos da catraca.');
+        console.error('[Portaria] Falha monitor catraca', error);
+      } finally {
+        if (active) {
+          timer = window.setTimeout(loadMonitor, 2000);
+        }
+      }
+    };
+
+    loadMonitor();
+    return () => {
+      active = false;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [token]);
 
   const playBeep = (type: 'success' | 'error') => {
     const ctx = audioContextRef.current;
@@ -183,7 +350,7 @@ export function Portaria() {
     setStatus('idle');
 
     try {
-      const response = await fetch('http://localhost:3000/check-in', {
+      const response = await fetch(`${API_BASE_URL}/check-in`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -196,17 +363,20 @@ export function Portaria() {
 
       if (response.ok && data.success) {
         setStatus('success');
-        setMessage(data.message);
+        setMessage(`ACEITO: ${data.message} | deu baixa no ingresso e somou visitante atual.`);
         setLastCheckIn(data);
+        pushScanResult('ACEITO', data.message || 'Ingresso validado.');
         playBeep('success');
       } else {
         setStatus('error');
         setMessage(data.message || 'Erro ao processar check-in');
+        pushScanResult('ERRO', data.message || 'Erro ao processar check-in.');
         playBeep('error');
       }
     } catch (error) {
       setStatus('error');
       setMessage('Erro de conexao. Verifique a rede.');
+      pushScanResult('ERRO', 'Erro de conexao. Verifique a rede.');
       playBeep('error');
       triggerCriticalNotice('checkin_http_error', 'Falha de conexao no endpoint de check-in.');
       console.error('Erro no check-in:', error);
@@ -216,6 +386,141 @@ export function Portaria() {
     }
   };
 
+  const stopCameraScan = useCallback(() => {
+    if (scanRafRef.current) {
+      cancelAnimationFrame(scanRafRef.current);
+      scanRafRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraBusy(false);
+    setCameraOpen(false);
+  }, []);
+
+  const startCameraScan = useCallback(async () => {
+    setCameraError(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError('Camera nao suportada neste navegador/dispositivo.');
+      return;
+    }
+
+    const BarcodeDetectorCtor = (window as any).BarcodeDetector;
+
+    try {
+      setCameraBusy(true);
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: 'environment' },
+        },
+        audio: false,
+      });
+
+      mediaStreamRef.current = stream;
+      setCameraOpen(true);
+      setCameraBusy(false);
+
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play();
+      }
+
+      const detector = BarcodeDetectorCtor ? new BarcodeDetectorCtor({ formats: ['qr_code'] }) : null;
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      if (!context) {
+        setCameraError('Falha ao inicializar leitura da camera.');
+        stopCameraScan();
+        return;
+      }
+
+      const scanFrame = async () => {
+        if (!videoRef.current || !mediaStreamRef.current) return;
+        try {
+          let raw = '';
+          if (detector) {
+            const barcodes = await detector.detect(videoRef.current);
+            if (Array.isArray(barcodes) && barcodes.length > 0) {
+              raw = String(barcodes[0]?.rawValue || '').trim();
+            }
+          }
+
+          if (!raw && videoRef.current.videoWidth > 0 && videoRef.current.videoHeight > 0) {
+            canvas.width = videoRef.current.videoWidth;
+            canvas.height = videoRef.current.videoHeight;
+            context.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
+            const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
+            const qr = jsQR(imageData.data, imageData.width, imageData.height, { inversionAttempts: 'attemptBoth' });
+            raw = String(qr?.data || '').trim();
+          }
+
+          if (raw) {
+            stopCameraScan();
+            setQrCode(raw);
+            handleCheckIn(raw);
+            return;
+          }
+        } catch {
+          // ignore frame errors
+        }
+        scanRafRef.current = requestAnimationFrame(scanFrame);
+      };
+
+      scanRafRef.current = requestAnimationFrame(scanFrame);
+    } catch (error) {
+      setCameraBusy(false);
+      setCameraError('Nao foi possivel abrir a camera. Verifique permissao no navegador.');
+      console.error('Erro ao iniciar camera:', error);
+      stopCameraScan();
+    }
+  }, [handleCheckIn, stopCameraScan]);
+
+  const handlePhotoScan = useCallback(async (file: File | null) => {
+    if (!file) return;
+    setCameraError(null);
+
+    const BarcodeDetectorCtor = (window as any).BarcodeDetector;
+
+    try {
+      const imageBitmap = await createImageBitmap(file);
+      let raw = '';
+      if (BarcodeDetectorCtor) {
+        const detector = new BarcodeDetectorCtor({ formats: ['qr_code'] });
+        const barcodes = await detector.detect(imageBitmap);
+        raw = String(barcodes?.[0]?.rawValue || '').trim();
+      }
+
+      if (!raw) {
+        const canvas = document.createElement('canvas');
+        const context = canvas.getContext('2d', { willReadFrequently: true });
+        if (!context) {
+          setCameraError('Falha ao processar imagem para leitura de QR.');
+          return;
+        }
+        canvas.width = imageBitmap.width;
+        canvas.height = imageBitmap.height;
+        context.drawImage(imageBitmap, 0, 0);
+        const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
+        const qr = jsQR(imageData.data, imageData.width, imageData.height, { inversionAttempts: 'attemptBoth' });
+        raw = String(qr?.data || '').trim();
+      }
+
+      if (!raw) {
+        setCameraError('QR Code nao identificado na imagem. Tente outra foto mais nitida.');
+        return;
+      }
+
+      setQrCode(raw);
+      handleCheckIn(raw);
+    } catch (error) {
+      console.error('Erro ao ler QR por foto:', error);
+      setCameraError('Falha ao processar imagem do QR Code.');
+    }
+  }, [handleCheckIn]);
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value;
     setQrCode(value);
@@ -260,14 +565,11 @@ export function Portaria() {
       <main className="max-w-6xl mx-auto space-y-4">
         <section className={card}>
           <div className="flex flex-wrap gap-2">
-            {[
-              { id: 'operacao', label: 'Operacao' },
-              { id: 'checkin', label: 'Ultimo Check-in' },
-              { id: 'monitoramento', label: 'Monitoramento' },
-            ].map((tab) => (
+            {tabs.map((tab) => (
               <button
                 key={tab.id}
-                onClick={() => setActiveTab(tab.id as PortariaTab)}
+                type="button"
+                onClick={() => handleTabChange(tab.id)}
                 className={`px-4 py-2 rounded-lg text-sm font-semibold border transition-all ${
                   activeTab === tab.id
                     ? 'bg-slate-800 text-white border-slate-800'
@@ -296,7 +598,109 @@ export function Portaria() {
             </section>
 
             <section className={card}>
-              <label className="block text-sm font-semibold text-slate-700 mb-2">Leitor QR</label>
+              <h3 className="text-sm font-semibold text-slate-900 mb-3">Resultado da leitura</h3>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+                  <p className="text-xs uppercase text-emerald-700 font-semibold">Visitantes validados (sessao)</p>
+                  <p className="text-2xl font-extrabold text-emerald-800">{approvedCount}</p>
+                </div>
+                <div className="rounded-lg border border-rose-200 bg-rose-50 p-3">
+                  <p className="text-xs uppercase text-rose-700 font-semibold">Erros de leitura (sessao)</p>
+                  <p className="text-2xl font-extrabold text-rose-800">{errorCount}</p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-xs uppercase text-slate-600 font-semibold">Ultima leitura</p>
+                  <p className="text-sm font-bold text-slate-900">
+                    {lastResult ? `${lastResult.type} - ${new Date(lastResult.at).toLocaleTimeString('pt-BR')}` : 'Sem leitura'}
+                  </p>
+                  <p className="text-xs text-slate-600 mt-1 line-clamp-2">{lastResult?.message || '-'}</p>
+                </div>
+              </div>
+              <div className="mt-3 rounded-lg border border-slate-200 bg-white p-2">
+                {scanHistory.length === 0 && <p className="text-xs text-slate-500">Nenhuma leitura nesta sessao.</p>}
+                {scanHistory.length > 0 && (
+                  <ul className="space-y-1">
+                    {scanHistory.map((item) => (
+                      <li key={item.id} className="flex items-center justify-between gap-3 text-xs">
+                        <span className={`font-semibold ${item.type === 'ACEITO' ? 'text-emerald-700' : 'text-rose-700'}`}>
+                          {item.type}
+                        </span>
+                        <span className="text-slate-600 flex-1 truncate">{item.message}</span>
+                        <span className="text-slate-500">{new Date(item.at).toLocaleTimeString('pt-BR')}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </section>
+
+            <section className={card}>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-sm font-semibold text-slate-700">Leitor QR</label>
+                <div className="flex items-center gap-2">
+                  {!cameraOpen ? (
+                    <button
+                      type="button"
+                      onClick={startCameraScan}
+                      disabled={cameraBusy}
+                      className="rounded-lg border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-60"
+                    >
+                      {cameraBusy ? 'Abrindo cÃ¢mera...' : 'Usar cÃ¢mera'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={stopCameraScan}
+                      className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                    >
+                      Fechar cÃ¢mera
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => photoInputRef.current?.click()}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Ler QR por foto
+                  </button>
+                  <input
+                    ref={photoInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handlePhotoScan(e.target.files?.[0] ?? null);
+                      e.currentTarget.value = '';
+                    }}
+                  />
+                </div>
+              </div>
+
+              {!window.isSecureContext && (
+                <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+                  Em HTTP, a cÃƒÂ¢mera ao vivo pode ser bloqueada. Use HTTPS ou o botÃƒÂ£o "Ler QR por foto".
+                </div>
+              )}
+
+              {cameraError && (
+                <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+                  {cameraError}
+                </div>
+              )}
+
+              {cameraOpen && (
+                <div className="mb-3 rounded-lg border border-slate-200 bg-slate-900 p-2">
+                  <video
+                    ref={videoRef}
+                    className="h-64 w-full rounded object-cover"
+                    playsInline
+                    muted
+                  />
+                  <p className="mt-2 text-xs text-slate-200">Aponte a cÃ¢mera para o QR Code do ingresso.</p>
+                </div>
+              )}
+
               <div className="relative group">
                 <input
                   ref={inputRef}
@@ -371,6 +775,57 @@ export function Portaria() {
                 <p className="font-bold text-slate-900">{isProcessing ? 'Processando leitura' : 'Pronto'}</p>
               </div>
             </div>
+            <div className="mt-3 grid grid-cols-1 md:grid-cols-3 gap-3 text-sm">
+              <div className="rounded-lg border border-cyan-200 bg-cyan-50 p-3">
+                <p className="text-slate-500">Monitor Catraca</p>
+                <p className="font-bold text-slate-900">
+                  {catracaMonitorState?.enabled ? (catracaMonitorState.started ? 'Ativo' : 'Parado') : 'Desativado'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-cyan-200 bg-cyan-50 p-3">
+                <p className="text-slate-500">Escuta TCP</p>
+                <p className="font-bold text-slate-900">
+                  {catracaMonitorState ? `${catracaMonitorState.host}:${catracaMonitorState.port}` : '-'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-cyan-200 bg-cyan-50 p-3">
+                <p className="text-slate-500">Eventos recentes</p>
+                <p className="font-bold text-slate-900">{catracaEvents.length}</p>
+              </div>
+            </div>
+            {catracaMonitorError && (
+              <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">
+                {catracaMonitorError}
+              </div>
+            )}
+            <div className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
+              <h3 className="text-sm font-semibold text-slate-800 mb-2">Comunicacao da catraca (tempo real)</h3>
+              {catracaEvents.length === 0 ? (
+                <p className="text-sm text-slate-500">Sem eventos recebidos pelo monitor.</p>
+              ) : (
+                <div className="space-y-1 max-h-72 overflow-auto">
+                  {catracaEvents.map((ev) => (
+                    <div
+                      key={ev.id}
+                      className={`rounded border px-2 py-1 text-xs ${
+                        ev.success ? 'border-emerald-200 bg-emerald-50' : 'border-rose-200 bg-rose-50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`font-semibold ${ev.success ? 'text-emerald-700' : 'text-rose-700'}`}>
+                          {ev.success ? 'OK' : 'ERRO'}
+                        </span>
+                        <span className="text-slate-500">{new Date(ev.receivedAt).toLocaleTimeString('pt-BR')}</span>
+                      </div>
+                      <p className="text-slate-800 mt-0.5 break-all">Token: {ev.token || '-'}</p>
+                      <p className="text-slate-600 break-all">Raw: {ev.raw}</p>
+                      <p className="text-slate-600">Origem: {ev.remoteAddress || '-'}:{ev.remotePort || '-'}</p>
+                      <p className="text-slate-700">Resultado: {ev.message}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
             <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
               <p className="font-semibold">Boas praticas operacionais</p>
               <p className="mt-1">Mantenha o foco no campo de leitura e rede estavel para evitar fila na entrada.</p>
@@ -381,3 +836,8 @@ export function Portaria() {
     </div>
   );
 }
+
+
+
+
+

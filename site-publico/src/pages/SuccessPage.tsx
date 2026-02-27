@@ -1,21 +1,22 @@
-import { useEffect, useState } from 'react';
+﻿import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import axios from 'axios';
 import QRCode from 'qrcode';
 import { PublicHeader } from '../components/PublicHeader';
+import { getCurrentPublicTheme, resolvePublicTicketImage } from '../utils/publicTheme';
+import { API_BASE_URL } from '../lib/apiBase';
 
 interface TicketInstance {
   id: string;
   qrCode: string;
-  status: string;
 }
 
 interface OrderItem {
-  quantity: number;
   Ticket: {
     name: string;
     category?: string | null;
+    description?: string | null;
   };
   TicketInstance: TicketInstance[];
 }
@@ -23,7 +24,6 @@ interface OrderItem {
 interface Order {
   id: string;
   total: number;
-  status: string;
   createdAt: string;
   OrderItem: OrderItem[];
 }
@@ -35,47 +35,40 @@ export function SuccessPage() {
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
   const [qrImages, setQrImages] = useState<Record<string, string>>({});
+  const [bannerErrors, setBannerErrors] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    if (orderId) {
-      loadOrder();
-    }
+    if (orderId) loadOrder();
   }, [orderId]);
 
   const loadOrder = async () => {
     try {
-      const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
       const API_KEY = import.meta.env.VITE_API_KEY;
       const token = localStorage.getItem('@AquaTicket:token');
 
-      const response = await axios.get(`${API_URL}/api/public/orders/${orderId}/tickets`, {
+      const response = await axios.get(`${API_BASE_URL}/api/public/orders/${orderId}/tickets`, {
         headers: {
           'x-api-key': API_KEY,
-          'Authorization': `Bearer ${token}`
-        }
+          Authorization: `Bearer ${token}`,
+        },
       });
 
       const orderData = response.data.Order || response.data;
       setOrder(orderData);
 
-      // Gerar QR Codes
       const allTickets = (orderData.OrderItem || []).flatMap((item: OrderItem) => item.TicketInstance || []);
       const images: Record<string, string> = {};
 
       for (const ticket of allTickets) {
-        try {
-          const qrDataUrl = await QRCode.toDataURL(ticket.qrCode, {
-            width: 300,
-            margin: 2,
-            color: {
-              dark: '#000000',
-              light: '#FFFFFF'
-            }
-          });
-          images[ticket.id] = qrDataUrl;
-        } catch (error) {
-          console.error('Erro ao gerar QR Code:', error);
-        }
+        const qrDataUrl = await QRCode.toDataURL(ticket.qrCode, {
+          width: 240,
+          margin: 2,
+          color: {
+            dark: '#001428',
+            light: '#FFFFFF',
+          },
+        });
+        images[ticket.id] = qrDataUrl;
       }
 
       setQrImages(images);
@@ -86,16 +79,12 @@ export function SuccessPage() {
     }
   };
 
-  const handlePrint = () => {
-    window.print();
-  };
-
-  if (loading) {
+    if (loading) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
+      <div className="public-shell flex min-h-screen items-center justify-center text-slate-800">
         <div className="text-center">
-          <div className="inline-block animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mb-4"></div>
-          <p className="text-gray-600">Carregando seus ingressos...</p>
+          <div className="inline-block h-12 w-12 animate-spin rounded-full border-b-2 border-cyan-300" />
+          <p className="mt-4 text-cyan-900/80">Carregando seus ingressos...</p>
         </div>
       </div>
     );
@@ -103,275 +92,138 @@ export function SuccessPage() {
 
   if (!order) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <div className="bg-white rounded-xl shadow-lg p-12 text-center">
-          <span className="text-6xl block mb-4">❌</span>
-          <h2 className="text-2xl font-bold text-gray-800 mb-4">Pedido não encontrado</h2>
-          <button
-            onClick={() => navigate('/')}
-            className="bg-blue-600 text-white px-6 py-3 rounded-lg hover:bg-blue-700 font-semibold"
-          >
-            Voltar ao Início
+      <div className="public-shell flex min-h-screen items-center justify-center px-4 text-slate-800">
+        <div className="w-full max-w-xl rounded-2xl border border-cyan-300/45 bg-white/90 p-10 text-center shadow-2xl shadow-cyan-200/60">
+          <h2 className="text-2xl font-black text-cyan-900">Pedido não encontrado</h2>
+          <button onClick={() => navigate('/')} className="mt-5 rounded-xl bg-cyan-400 px-6 py-3 font-bold text-slate-950 transition hover:bg-cyan-300">
+            Voltar ao início
           </button>
         </div>
       </div>
     );
   }
 
-  const allTickets = (order.OrderItem || []).flatMap(item => 
-    (item.TicketInstance || []).map(instance => ({
+  const allTickets = (order.OrderItem || []).flatMap((item) =>
+    (item.TicketInstance || []).map((instance) => ({
       ...instance,
       ticketType: item.Ticket?.name || 'Ingresso',
-      ticketCategory: item.Ticket?.category || 'Sem categoria',
+      ticketCategory: (item.Ticket?.category || 'Sem categoria').trim() || 'Sem categoria',
+      ticketDescription: item.Ticket?.description || null,
     }))
   );
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-green-50 to-blue-50">
+    <div className="public-shell min-h-screen text-slate-800">
       <PublicHeader
-        title="Compra Realizada"
-        subtitle="Seus ingressos estao prontos"
+        title="Compra realizada"
+        subtitle="Seus ingressos já estão prontos"
         printHidden
-        rightContent={(
+        rightContent={
           <button
-            onClick={handlePrint}
-            className="bg-green-600 text-white px-5 py-2.5 rounded-lg hover:bg-green-700 font-semibold"
+            onClick={() => window.print()}
+            className="rounded-xl bg-emerald-400 px-5 py-2.5 text-sm font-black uppercase tracking-wide text-emerald-950 transition hover:bg-emerald-300"
           >
-            Imprimir Ingressos
+            Imprimir ingressos
           </button>
-        )}
+        }
       />
 
       <div className="container mx-auto px-4 py-8 print:p-0">
-        {/* Success Banner - Ocultar na impressão */}
-        <div className="max-w-4xl mx-auto bg-gradient-to-r from-green-500 to-green-600 text-white rounded-2xl p-8 text-center mb-8 print:hidden">
-          <div className="text-6xl mb-4">✅</div>
-          <h2 className="text-3xl font-bold mb-2">Pagamento Confirmado!</h2>
-          <p className="text-lg opacity-90">
-            Pedido #{order.id.slice(0, 8)} • R$ {order.total.toFixed(2)}
+        <section className="mx-auto mb-8 max-w-4xl rounded-2xl border border-emerald-300/35 bg-emerald-50/85 p-6 text-center print:hidden">
+          <h2 className="text-3xl font-black text-emerald-800">Pagamento confirmado</h2>
+          <p className="mt-2 text-emerald-700">
+            Pedido #{order.id.slice(0, 8)} | R$ {order.total.toFixed(2)}
           </p>
-          <p className="text-md opacity-90 mt-2">
-            {allTickets.length} ingresso(s) • {customer?.name}
-          </p>
-        </div>
+          <p className="mt-1 text-sm text-emerald-700">{allTickets.length} ingresso(s) para {customer?.name}</p>
+        </section>
 
-        {/* Ingressos */}
         <div className="space-y-6 print:space-y-0">
           {allTickets.map((ticket, index) => (
-            <div
+            <article
               key={ticket.id}
-              className="max-w-4xl mx-auto bg-white rounded-xl shadow-2xl overflow-hidden print:break-inside-avoid print:mb-8 print:max-w-full print:shadow-none print:rounded-none"
+              className="mx-auto max-w-4xl overflow-hidden rounded-2xl border border-cyan-300/45 bg-white/95 shadow-2xl shadow-cyan-200/60 print:mb-6 print:max-w-full print:break-inside-avoid print:rounded-none print:shadow-none"
             >
-              {/* Cabeçalho */}
-              <div className="bg-gradient-to-r from-blue-600 to-cyan-600 text-white p-6 text-center">
-                <div className="text-5xl mb-2">🐠</div>
-                <h3 className="text-3xl font-bold">Aquário de Ubatuba</h3>
-                <p className="text-sm opacity-90 mt-1">Rua Guarani, 859 - Itaguá • (12) 3832-1382</p>
+              {resolvePublicTicketImage(ticket.ticketType, ticket.ticketCategory) && !bannerErrors[ticket.id] ? (
+                <div className="border-b border-cyan-300/35 bg-cyan-50 p-2">
+                  <img
+                    src={resolvePublicTicketImage(ticket.ticketType, ticket.ticketCategory) || ''}
+                    alt={`Imagem ${ticket.ticketType}`}
+                    className="h-28 w-full rounded-lg object-cover"
+                    loading="lazy"
+                    onError={() => setBannerErrors((prev) => ({ ...prev, [ticket.id]: true }))}
+                  />
+                </div>
+              ) : null}
+              <div className="border-b border-cyan-300/40 bg-gradient-to-r from-cyan-100 to-sky-100 p-5 text-center">
+                <img src={getCurrentPublicTheme().logoUrl || '/branding/logo-aquaticket.png'} alt="AquaTicket" className="mx-auto h-10 w-auto" />
+                <p className="mt-2 text-lg font-black text-cyan-900">Aquário de Ubatuba</p>
+                <p className="text-xs text-cyan-900/70">Rua Guarani, 859 - Itaguá</p>
               </div>
 
-              {/* Corpo do Ingresso */}
-              <div className="p-8">
-                {/* Tipo de Ingresso */}
-                <div className="text-center mb-6">
-                  <div className="inline-block bg-blue-100 text-blue-800 px-8 py-3 rounded-full font-bold text-2xl">
+              <div className="p-6">
+                <div className="mb-4 text-center">
+                  <span className="rounded-full border border-cyan-300/50 bg-cyan-100/10 px-6 py-2 text-sm font-bold text-cyan-900">
                     {ticket.ticketType}
-                  </div>
-                  <div className="mt-2">
-                    <span className="inline-block bg-slate-100 text-slate-700 px-3 py-1 rounded-full font-semibold text-xs">
-                      {ticket.ticketCategory}
-                    </span>
-                  </div>
-                  <div className="text-gray-600 mt-2">
-                    Ingresso #{index + 1} de {allTickets.length}
-                  </div>
+                  </span>
+                  <p className="mt-2 text-xs text-cyan-900/65">{ticket.ticketCategory}</p>
+                  {ticket.ticketDescription ? (
+                    <p className="mx-auto mt-2 max-w-lg text-xs text-slate-700">{ticket.ticketDescription}</p>
+                  ) : null}
+                  <p className="text-xs text-cyan-900/55">Ingresso {index + 1} de {allTickets.length}</p>
                 </div>
 
-                {/* QR Code */}
-                <div className="flex flex-col items-center mb-6">
+                <div className="flex flex-col items-center">
                   {qrImages[ticket.id] ? (
-                    <div className="bg-white p-4 rounded-xl shadow-lg border-4 border-gray-200">
-                      <img
-                        src={qrImages[ticket.id]}
-                        alt="QR Code"
-                        className="w-72 h-72"
-                      />
-                    </div>
+                    <img src={qrImages[ticket.id]} alt="QR Code" className="h-60 w-60 rounded-lg border border-cyan-300/45 bg-white p-2" />
                   ) : (
-                    <div className="w-72 h-72 bg-gray-200 flex items-center justify-center rounded-xl">
-                      <span className="text-gray-500">Gerando QR Code...</span>
+                    <div className="flex h-60 w-60 items-center justify-center rounded-lg border border-cyan-300/45 bg-white text-sm text-cyan-900/75">
+                      Gerando QR Code...
                     </div>
                   )}
-                  <div className="mt-4 text-center bg-gray-100 px-4 py-2 rounded-lg">
-                    <div className="text-xs text-gray-500 font-mono break-all max-w-sm">
-                      {ticket.qrCode}
-                    </div>
-                  </div>
+                  <p className="mt-3 max-w-sm break-all rounded-lg bg-cyan-50 px-3 py-2 text-center font-mono text-[11px] text-cyan-900/70">
+                    {ticket.qrCode}
+                  </p>
                 </div>
 
-                {/* Informações do Cliente */}
-                <div className="bg-gray-50 rounded-lg p-4 mb-6">
-                  <div className="grid grid-cols-2 gap-4 text-sm">
-                    <div>
-                      <div className="text-gray-600">Cliente</div>
-                      <div className="font-semibold">{customer?.name}</div>
-                    </div>
-                    <div>
-                      <div className="text-gray-600">Email</div>
-                      <div className="font-semibold">{customer?.email}</div>
-                    </div>
-                    <div>
-                      <div className="text-gray-600">Pedido</div>
-                      <div className="font-semibold">#{order.id.slice(0, 8)}</div>
-                    </div>
-                    <div>
-                      <div className="text-gray-600">Data</div>
-                      <div className="font-semibold">
-                        {new Date(order.createdAt).toLocaleDateString('pt-BR')}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Instruções */}
-                <div className="bg-yellow-50 border-2 border-yellow-300 rounded-lg p-4">
-                  <h4 className="font-bold text-yellow-900 mb-2">📱 Como Usar</h4>
-                  <ul className="text-sm text-yellow-900 space-y-1">
-                    <li>✓ Apresente este QR Code na entrada</li>
-                    <li>✓ Pode ser no celular ou impresso</li>
-                    <li>✓ Válido para um único uso</li>
-                    <li>✓ Traga documento com foto</li>
-                  </ul>
-                </div>
-
-                {/* Horários */}
-                <div className="mt-4 text-center text-sm text-gray-600">
-                  <p><strong>Horário:</strong> Terça a Domingo, 10h às 18h</p>
-                  <p className="mt-1">Dúvidas: contato@aquariodeubatuba.com.br</p>
+                <div className="mt-4 rounded-xl border border-cyan-300/40 bg-cyan-50/80 p-3 text-sm text-cyan-900/80">
+                  Apresente este QR Code na entrada. Válido para uso único.
                 </div>
               </div>
-
-              {/* Rodapé com código de barras visual */}
-              <div className="bg-gray-800 text-white p-4 text-center text-xs">
-                <div className="font-mono opacity-75">
-                  {ticket.id.toUpperCase()} • AQUÁRIO DE UBATUBA • BILHETERIA ONLINE
-                </div>
-              </div>
-            </div>
+            </article>
           ))}
         </div>
 
-        {/* Botões de Ação - Ocultar na impressão */}
-        <div className="max-w-4xl mx-auto mt-8 flex gap-4 print:hidden">
+        <div className="mx-auto mt-8 flex max-w-4xl gap-4 print:hidden">
           <button
             onClick={() => navigate('/')}
-            className="flex-1 bg-gray-600 text-white py-4 rounded-lg hover:bg-gray-700 font-semibold text-lg"
+            className="flex-1 rounded-xl border border-cyan-200/35 bg-cyan-50/80 py-4 text-sm font-black uppercase tracking-wide text-cyan-900 transition hover:bg-cyan-100"
           >
-            🏠 Voltar ao Início
+            Voltar ao início
           </button>
           <button
             onClick={() => navigate('/minha-conta')}
-            className="flex-1 bg-blue-600 text-white py-4 rounded-lg hover:bg-blue-700 font-semibold text-lg"
+            className="flex-1 rounded-xl bg-cyan-400 py-4 text-sm font-black uppercase tracking-wide text-slate-950 transition hover:bg-cyan-300"
           >
-            👤 Minha Conta
+            Minha conta
           </button>
-        </div>
-
-        {/* Aviso de Email - Ocultar na impressão */}
-        <div className="max-w-4xl mx-auto mt-6 bg-blue-50 border-2 border-blue-300 rounded-lg p-6 text-center print:hidden">
-          <p className="text-blue-900">
-            📧 <strong>Uma cópia foi enviada para seu email!</strong>
-          </p>
-          <p className="text-sm text-blue-800 mt-2">
-            Não recebeu? Verifique sua caixa de spam ou entre em contato conosco.
-          </p>
         </div>
       </div>
 
-      {/* Estilos de impressão */}
       <style>{`
         @media print {
-          * {
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-            color-adjust: exact !important;
-          }
-          
-          body {
-            background: white !important;
-            margin: 0;
-            padding: 0;
-          }
-          
-          /* Ocultar elementos não relacionados ao ingresso */
-          .print\\:hidden {
-            display: none !important;
-          }
-          
-          /* Ocultar fundo da página */
-          body > div,
-          .min-h-screen {
-            background: white !important;
-            min-height: auto !important;
-          }
-          
-          /* Remover padding/margin do container */
-          .container {
-            padding: 0 !important;
-            margin: 0 !important;
-            max-width: 100% !important;
-          }
-          
-          /* Remover espaçamentos desnecessários */
-          .space-y-6 {
-            margin: 0 !important;
-            padding: 0 !important;
-          }
-          
-          .print\\:space-y-0 {
-            gap: 0 !important;
-          }
-          
-          .print\\:p-0 {
-            padding: 0 !important;
-          }
-          
-          .print\\:max-w-full {
-            max-width: 100% !important;
-          }
-          
-          .print\\:shadow-none {
-            box-shadow: none !important;
-          }
-          
-          .print\\:rounded-none {
-            border-radius: 0 !important;
-          }
-          
-          /* Cada ingresso em uma página */
-          .print\\:break-inside-avoid {
-            break-inside: avoid;
-            page-break-inside: avoid;
-            page-break-after: always;
-            margin: 0 !important;
-            max-width: 100% !important;
-          }
-          
-          /* Remover page-break do último ingresso */
-          .print\\:break-inside-avoid:last-child {
-            page-break-after: auto;
-          }
-          
-          .print\\:mb-8 {
-            margin-bottom: 0 !important;
-          }
-          
-          @page {
-            margin: 1cm;
-            size: A4 portrait;
-          }
+          body { background: #fff !important; }
+          .print\\:hidden { display: none !important; }
+          .print\\:break-inside-avoid { break-inside: avoid; page-break-inside: avoid; }
+          .print\\:mb-6 { margin-bottom: 1.5rem !important; }
+          .print\\:max-w-full { max-width: 100% !important; }
+          .print\\:rounded-none { border-radius: 0 !important; }
+          .print\\:shadow-none { box-shadow: none !important; }
+          .print\\:space-y-0 > * + * { margin-top: 0 !important; }
+          .print\\:p-0 { padding: 0 !important; }
         }
       `}</style>
     </div>
   );
 }
+
 

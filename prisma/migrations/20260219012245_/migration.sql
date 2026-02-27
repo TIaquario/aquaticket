@@ -17,13 +17,13 @@
 
 */
 -- DropIndex
-DROP INDEX "idx_financeiro_contas_account_center";
+DROP INDEX IF EXISTS "idx_financeiro_contas_account_center";
 
 -- AlterTable
-ALTER TABLE "financeiro_contas" DROP COLUMN "account_id",
-DROP COLUMN "cost_center_id",
-DROP COLUMN "source_id",
-DROP COLUMN "source_type",
+ALTER TABLE "financeiro_contas" DROP COLUMN IF EXISTS "account_id",
+DROP COLUMN IF EXISTS "cost_center_id",
+DROP COLUMN IF EXISTS "source_id",
+DROP COLUMN IF EXISTS "source_type",
 ALTER COLUMN "updated_at" DROP DEFAULT;
 
 -- AlterTable
@@ -38,31 +38,43 @@ ALTER COLUMN "updated_at" DROP DEFAULT,
 ALTER COLUMN "updated_at" SET DATA TYPE TIMESTAMP(3);
 
 -- DropTable
-DROP TABLE "financeiro_categorias";
+DROP TABLE IF EXISTS "financeiro_categorias";
 
 -- DropTable
-DROP TABLE "financeiro_centros_custo";
+DROP TABLE IF EXISTS "financeiro_centros_custo";
 
 -- DropTable
-DROP TABLE "financeiro_cobranca_historico";
+DROP TABLE IF EXISTS "financeiro_cobranca_historico";
 
 -- DropTable
-DROP TABLE "financeiro_extrato_bancario";
+DROP TABLE IF EXISTS "financeiro_extrato_bancario";
 
 -- DropTable
-DROP TABLE "financeiro_fechamentos_mensais";
+DROP TABLE IF EXISTS "financeiro_fechamentos_mensais";
 
 -- DropTable
-DROP TABLE "financeiro_lancamentos";
+DROP TABLE IF EXISTS "financeiro_lancamentos";
 
 -- DropTable
-DROP TABLE "financeiro_orcamentos_mensais";
+DROP TABLE IF EXISTS "financeiro_orcamentos_mensais";
 
 -- DropTable
-DROP TABLE "financeiro_plano_contas";
+DROP TABLE IF EXISTS "financeiro_plano_contas";
 
 -- DropTable
-DROP TABLE "system_audit_logs";
+DROP TABLE IF EXISTS "system_audit_logs";
 
 -- RenameIndex
-ALTER INDEX "idx_ticket_categories_name" RENAME TO "ticket_categories_name_idx";
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relkind = 'i'
+      AND c.relname = 'idx_ticket_categories_name'
+      AND n.nspname = current_schema()
+  ) THEN
+    ALTER INDEX "idx_ticket_categories_name" RENAME TO "ticket_categories_name_idx";
+  END IF;
+END $$;

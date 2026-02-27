@@ -241,6 +241,59 @@ export class AuthService {
     });
   }
 
+  static async updateUserProfile(
+    userId: string,
+    data: { name?: string; email?: string; role?: 'ADMIN' | 'CASHIER' | 'GATE' }
+  ) {
+    const current = await prisma.user.findUnique({ where: { id: userId } });
+    if (!current) {
+      throw new Error('Usuario nao encontrado');
+    }
+
+    const nextEmail = data.email?.trim().toLowerCase();
+    if (nextEmail && nextEmail !== current.email) {
+      const duplicated = await prisma.user.findUnique({ where: { email: nextEmail } });
+      if (duplicated) throw new Error('Email ja cadastrado');
+    }
+
+    return prisma.user.update({
+      where: { id: userId },
+      data: {
+        ...(data.name !== undefined ? { name: data.name.trim() } : {}),
+        ...(nextEmail !== undefined ? { email: nextEmail } : {}),
+        ...(data.role !== undefined ? { role: data.role } : {}),
+      },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        role: true,
+        isActive: true,
+        lastLoginAt: true,
+        createdAt: true,
+      },
+    });
+  }
+
+  static async adminResetUserPassword(userId: string, newPassword: string) {
+    if (!newPassword || newPassword.trim().length < 6) {
+      throw new Error('Nova senha deve ter no minimo 6 caracteres');
+    }
+
+    const user = await prisma.user.findUnique({ where: { id: userId } });
+    if (!user) {
+      throw new Error('Usuario nao encontrado');
+    }
+
+    const newPasswordHash = await this.hashPassword(newPassword.trim());
+    await prisma.user.update({
+      where: { id: userId },
+      data: { passwordHash: newPasswordHash, isActive: true },
+    });
+
+    return { success: true, message: 'Senha redefinida com sucesso' };
+  }
+
   /**
    * Altera senha do usuário
    */

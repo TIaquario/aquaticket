@@ -1,5 +1,8 @@
 import { createContext, useContext, useState, useEffect } from 'react';
 import type { ReactNode } from 'react';
+import { setPdvPermissionOverrides } from '../security/pdvPermissions';
+import { syncBrandProfileFromApi } from '../constants/brandPrint';
+import { API_BASE_URL, apiUrl } from '../lib/apiBase';
 
 interface User {
   id: string;
@@ -23,6 +26,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
+  const hydratePermissions = async (jwtToken: string) => {
+    try {
+      const response = await fetch(apiUrl('/me/permissions'), {
+        headers: { Authorization: `Bearer ${jwtToken}` },
+      });
+      if (!response.ok) {
+        setPdvPermissionOverrides(null);
+      } else {
+        const data = await response.json();
+        const permissions = data?.permissions || {};
+        setPdvPermissionOverrides({
+          'pdv.sell': permissions?.pdv?.sell === true,
+          'pdv.reprint': permissions?.pdv?.reprint === true,
+          'pdv.cancel.order': permissions?.pdv?.cancelOrder === true,
+          'pdv.cancel.payment': permissions?.pdv?.cancelPayment === true,
+          'cash.open': permissions?.cash?.open === true,
+          'cash.close': permissions?.cash?.close === true,
+          'cash.movement': permissions?.cash?.movement === true,
+        });
+      }
+    } catch {
+      setPdvPermissionOverrides(null);
+    }
+    await syncBrandProfileFromApi(API_BASE_URL, jwtToken);
+  };
+
   useEffect(() => {
     const storedToken = localStorage.getItem('auth_token');
     const storedUser = localStorage.getItem('auth_user');
@@ -31,6 +60,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         setToken(storedToken);
         setUser(JSON.parse(storedUser));
+        hydratePermissions(storedToken).catch(() => undefined);
       } catch (error) {
         console.error('Erro ao carregar sessão:', error);
         localStorage.removeItem('auth_token');
@@ -42,7 +72,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = async (email: string, password: string) => {
     try {
-      const response = await fetch('http://localhost:3000/login', {
+      const response = await fetch(apiUrl('/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
@@ -57,6 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       
       setToken(data.token);
       setUser(data.user);
+      await hydratePermissions(data.token);
       
       localStorage.setItem('auth_token', data.token);
       localStorage.setItem('auth_user', JSON.stringify(data.user));
@@ -70,6 +101,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(null);
     localStorage.removeItem('auth_token');
     localStorage.removeItem('auth_user');
+    setPdvPermissionOverrides(null);
   };
 
   return (

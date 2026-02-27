@@ -4,6 +4,15 @@ import { useAuth } from '../../contexts/AuthContext';
 interface OperationalSettings {
   openingTime: string;
   closingTime: string;
+  openWeekDays: number[];
+  pdvSalesEnabled: boolean;
+  siteSalesEnabled: boolean;
+  openWeekDaysPdv: number[];
+  openWeekDaysSite: number[];
+  pdvStartDate: string | null;
+  pdvEndDate: string | null;
+  siteStartDate: string | null;
+  siteEndDate: string | null;
   enableTimeSlots: boolean;
   slotDurationMinutes: number;
   slotCapacity: number;
@@ -16,17 +25,42 @@ type OperacionalTab = 'horarios' | 'capacidade';
 const defaults: OperationalSettings = {
   openingTime: '09:00',
   closingTime: '22:00',
+  openWeekDays: [0, 1, 2, 3, 4, 5, 6],
+  pdvSalesEnabled: true,
+  siteSalesEnabled: true,
+  openWeekDaysPdv: [0, 1, 2, 3, 4, 5, 6],
+  openWeekDaysSite: [0, 1, 2, 3, 4, 5, 6],
+  pdvStartDate: null,
+  pdvEndDate: null,
+  siteStartDate: null,
+  siteEndDate: null,
   enableTimeSlots: false,
   slotDurationMinutes: 60,
   slotCapacity: 100,
   maxOverallCapacity: 500,
 };
 
+const weekDays = [
+  { value: 0, label: 'Domingo' },
+  { value: 1, label: 'Segunda' },
+  { value: 2, label: 'Terca' },
+  { value: 3, label: 'Quarta' },
+  { value: 4, label: 'Quinta' },
+  { value: 5, label: 'Sexta' },
+  { value: 6, label: 'Sabado' },
+];
+
 const card =
-  'bg-white rounded-xl shadow-md border border-gray-100 p-6 space-y-5';
+  'bg-white rounded-xl shadow-md border border-gray-100 p-4 md:p-6 space-y-5';
 const input =
   'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none';
 const label = 'block text-sm font-medium text-gray-700 mb-1';
+
+const toDateInput = (value: string | null | undefined): string => {
+  if (!value) return '';
+  const iso = new Date(value).toISOString();
+  return iso.slice(0, 10);
+};
 
 export function Operacional() {
   const { token } = useAuth();
@@ -58,7 +92,14 @@ export function Operacional() {
         const res = await fetch(`${api}/api/settings/operational`, { headers: authHeaders ?? undefined });
         if (res.ok) {
           const json = await res.json();
-          setData({ ...defaults, ...json });
+          setData({
+            ...defaults,
+            ...json,
+            pdvStartDate: json?.pdvStartDate ? toDateInput(json.pdvStartDate) : null,
+            pdvEndDate: json?.pdvEndDate ? toDateInput(json.pdvEndDate) : null,
+            siteStartDate: json?.siteStartDate ? toDateInput(json.siteStartDate) : null,
+            siteEndDate: json?.siteEndDate ? toDateInput(json.siteEndDate) : null,
+          });
         }
       } catch (error) {
         console.error('Erro ao carregar operacional:', error);
@@ -76,12 +117,37 @@ export function Operacional() {
     if (data.slotCapacity < 1) return 'Capacidade por slot deve ser >= 1.';
     if (data.maxOverallCapacity < 1) return 'Capacidade maxima total deve ser >= 1.';
     if (data.slotCapacity > data.maxOverallCapacity) {
-      return 'Capacidade por slot não pode ser maior que capacidade máxima total.';
+      return 'Capacidade por slot nao pode ser maior que capacidade maxima total.';
     }
     if (data.openingTime >= data.closingTime) {
       return 'Horario de abertura deve ser menor que horario de fechamento.';
     }
+    if (data.pdvSalesEnabled && (!Array.isArray(data.openWeekDaysPdv) || data.openWeekDaysPdv.length === 0)) {
+      return 'Selecione ao menos um dia para o PDV.';
+    }
+    if (data.siteSalesEnabled && (!Array.isArray(data.openWeekDaysSite) || data.openWeekDaysSite.length === 0)) {
+      return 'Selecione ao menos um dia para o Site publico.';
+    }
+    if (data.pdvStartDate && data.pdvEndDate && data.pdvStartDate > data.pdvEndDate) {
+      return 'Periodo do PDV invalido: data inicial maior que final.';
+    }
+    if (data.siteStartDate && data.siteEndDate && data.siteStartDate > data.siteEndDate) {
+      return 'Periodo do Site invalido: data inicial maior que final.';
+    }
     return null;
+  };
+
+  const toggleOpenDay = (field: 'openWeekDaysPdv' | 'openWeekDaysSite', day: number) => {
+    setData((prev) => {
+      const current = prev[field] || [];
+      const hasDay = current.includes(day);
+      return {
+        ...prev,
+        [field]: hasDay
+          ? current.filter((d) => d !== day).sort((a, b) => a - b)
+          : [...current, day].sort((a, b) => a - b),
+      };
+    });
   };
 
   const save = async () => {
@@ -94,18 +160,27 @@ export function Operacional() {
 
     setSaving(true);
     try {
+      const payload = {
+        ...data,
+        openWeekDays: data.openWeekDaysPdv,
+        pdvStartDate: data.pdvStartDate || null,
+        pdvEndDate: data.pdvEndDate || null,
+        siteStartDate: data.siteStartDate || null,
+        siteEndDate: data.siteEndDate || null,
+      };
+
       const res = await fetch(`${api}/api/settings/operational`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(authHeaders ?? {}),
         },
-        body: JSON.stringify(data),
+        body: JSON.stringify(payload),
       });
 
       const json = await res.json().catch(() => null);
       if (!res.ok) throw new Error(json?.error || 'Falha ao salvar operacional');
-      notify('success', 'Configurações operacionais salvas com sucesso.');
+      notify('success', 'Configuracoes operacionais salvas com sucesso.');
     } catch (error: unknown) {
       notify('error', `Erro ao salvar operacional: ${getErrorMessage(error)}`);
     } finally {
@@ -113,14 +188,14 @@ export function Operacional() {
     }
   };
 
-  if (loading) return <div className="p-6 text-gray-600">Carregando configuracoes operacionais...</div>;
+  if (loading) return <div className="p-3 sm:p-4 md:p-6 text-gray-600">Carregando configuracoes operacionais...</div>;
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="p-3 sm:p-4 md:p-6 space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-gray-800">Configurações Operacionais</h1>
+        <h1 className="text-2xl font-bold text-gray-800">Configuracoes Operacionais</h1>
         <p className="text-sm text-gray-500 mt-1">
-          Defina janelas de funcionamento, lotacao e estrategia de entrada.
+          Defina regras separadas para PDV e Site publico, com pausa imediata de venda online.
         </p>
       </div>
 
@@ -137,9 +212,10 @@ export function Operacional() {
       )}
 
       <section className={card}>
-        <div className="flex flex-wrap gap-2">
+        <div className="overflow-x-auto pb-1">
+          <div className="flex w-max min-w-full gap-2">
           {[
-            { id: 'horarios', label: 'Horários e Regras' },
+            { id: 'horarios', label: 'Canais e Calendario' },
             { id: 'capacidade', label: 'Capacidade e Slots' },
           ].map((tab) => (
             <button
@@ -154,53 +230,124 @@ export function Operacional() {
               {tab.label}
             </button>
           ))}
+          </div>
         </div>
       </section>
 
       <section className={card}>
         {activeTab === 'horarios' && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div>
-            <label className={label}>Abertura</label>
-            <input type="time" className={input} value={data.openingTime} onChange={(e) => setData({ ...data, openingTime: e.target.value })} />
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className={label}>Abertura geral</label>
+                <input type="time" className={input} value={data.openingTime} onChange={(e) => setData({ ...data, openingTime: e.target.value })} />
+              </div>
+              <div>
+                <label className={label}>Fechamento geral</label>
+                <input type="time" className={input} value={data.closingTime} onChange={(e) => setData({ ...data, closingTime: e.target.value })} />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="border border-gray-200 rounded-xl p-4 space-y-4 bg-slate-50">
+                <label className="flex items-center gap-2 text-sm font-semibold text-gray-800">
+                  <input type="checkbox" checked={data.pdvSalesEnabled} onChange={(e) => setData({ ...data, pdvSalesEnabled: e.target.checked })} />
+                  PDV habilitado
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className={label}>Inicio PDV</label>
+                    <input type="date" className={input} value={data.pdvStartDate || ''} onChange={(e) => setData({ ...data, pdvStartDate: e.target.value || null })} />
+                  </div>
+                  <div>
+                    <label className={label}>Fim PDV</label>
+                    <input type="date" className={input} value={data.pdvEndDate || ''} onChange={(e) => setData({ ...data, pdvEndDate: e.target.value || null })} />
+                  </div>
+                </div>
+                <div>
+                  <label className={label}>Dias de funcionamento PDV</label>
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+                    {weekDays.map((day) => (
+                      <label key={`pdv-${day.value}`} className="flex items-center gap-2 text-sm text-gray-700 border border-gray-200 rounded-lg px-3 py-2 bg-white">
+                        <input
+                          type="checkbox"
+                          checked={data.openWeekDaysPdv.includes(day.value)}
+                          onChange={() => toggleOpenDay('openWeekDaysPdv', day.value)}
+                          disabled={!data.pdvSalesEnabled}
+                        />
+                        {day.label}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="border border-gray-200 rounded-xl p-4 space-y-4 bg-blue-50">
+                <label className="flex items-center gap-2 text-sm font-semibold text-gray-800">
+                  <input type="checkbox" checked={data.siteSalesEnabled} onChange={(e) => setData({ ...data, siteSalesEnabled: e.target.checked })} />
+                  Site publico habilitado
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className={label}>Inicio Site</label>
+                    <input type="date" className={input} value={data.siteStartDate || ''} onChange={(e) => setData({ ...data, siteStartDate: e.target.value || null })} />
+                  </div>
+                  <div>
+                    <label className={label}>Fim Site</label>
+                    <input type="date" className={input} value={data.siteEndDate || ''} onChange={(e) => setData({ ...data, siteEndDate: e.target.value || null })} />
+                  </div>
+                </div>
+                <div>
+                  <label className={label}>Dias de funcionamento Site</label>
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+                    {weekDays.map((day) => (
+                      <label key={`site-${day.value}`} className="flex items-center gap-2 text-sm text-gray-700 border border-gray-200 rounded-lg px-3 py-2 bg-white">
+                        <input
+                          type="checkbox"
+                          checked={data.openWeekDaysSite.includes(day.value)}
+                          onChange={() => toggleOpenDay('openWeekDaysSite', day.value)}
+                          disabled={!data.siteSalesEnabled}
+                        />
+                        {day.label}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
-          <div>
-            <label className={label}>Fechamento</label>
-            <input type="time" className={input} value={data.closingTime} onChange={(e) => setData({ ...data, closingTime: e.target.value })} />
-          </div>
-          <label className="flex items-center gap-2 mt-7 text-sm font-medium text-gray-700">
-            <input type="checkbox" checked={data.enableTimeSlots} onChange={(e) => setData({ ...data, enableTimeSlots: e.target.checked })} />
-            Habilitar controle por slots
-          </label>
-        </div>
         )}
 
         {activeTab === 'capacidade' && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div>
-            <label className={label}>Duracao do slot (min)</label>
-            <input type="number" min={5} className={input} value={data.slotDurationMinutes} onChange={(e) => setData({ ...data, slotDurationMinutes: Number(e.target.value) })} />
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className={label}>Duracao do slot (min)</label>
+              <input type="number" min={5} className={input} value={data.slotDurationMinutes} onChange={(e) => setData({ ...data, slotDurationMinutes: Number(e.target.value) })} />
+            </div>
+            <div>
+              <label className={label}>Capacidade por slot</label>
+              <input type="number" min={1} className={input} value={data.slotCapacity} onChange={(e) => setData({ ...data, slotCapacity: Number(e.target.value) })} />
+            </div>
+            <div>
+              <label className={label}>Capacidade maxima total</label>
+              <input type="number" min={1} className={input} value={data.maxOverallCapacity} onChange={(e) => setData({ ...data, maxOverallCapacity: Number(e.target.value) })} />
+            </div>
+            <label className="flex items-center gap-2 text-sm font-medium text-gray-700 md:col-span-3">
+              <input type="checkbox" checked={data.enableTimeSlots} onChange={(e) => setData({ ...data, enableTimeSlots: e.target.checked })} />
+              Habilitar controle por slots
+            </label>
           </div>
-          <div>
-            <label className={label}>Capacidade por slot</label>
-            <input type="number" min={1} className={input} value={data.slotCapacity} onChange={(e) => setData({ ...data, slotCapacity: Number(e.target.value) })} />
-          </div>
-          <div>
-            <label className={label}>Capacidade maxima total</label>
-            <input type="number" min={1} className={input} value={data.maxOverallCapacity} onChange={(e) => setData({ ...data, maxOverallCapacity: Number(e.target.value) })} />
-          </div>
-        </div>
         )}
 
         <div className="rounded-lg bg-blue-50 border border-blue-200 px-4 py-3 text-sm text-blue-800">
-          Recomendacao: mantenha margem de seguranca entre capacidade maxima total e capacidade efetiva de visita.
+          Dica: para parar vendas online imediatamente, desmarque "Site publico habilitado" e salve.
         </div>
 
-        <div className="flex justify-end">
+        <div className="flex justify-stretch md:justify-end">
           <button
             onClick={save}
             disabled={saving}
-            className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-60 text-sm font-semibold"
+            className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-60 text-sm font-semibold w-full md:w-auto"
           >
             {saving ? 'Salvando...' : 'Salvar operacional'}
           </button>
@@ -209,5 +356,3 @@ export function Operacional() {
     </div>
   );
 }
-
-

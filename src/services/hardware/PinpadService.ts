@@ -22,6 +22,12 @@ export interface PinpadStatus {
   lastError?: string;
 }
 
+export interface PixDisplayResult {
+  success: boolean;
+  mode: 'QRCODE' | 'COPY_PASTE';
+  message: string;
+}
+
 export class PinpadService {
   private port: SerialPort | null = null;
   private parser: ReadlineParser | null = null;
@@ -377,6 +383,56 @@ export class PinpadService {
       await this.sleep(200);
       await this.sendCommand(`DSP|${linha2}`);
     }
+  }
+
+  /**
+   * Exibir dados de PIX no pinpad.
+   * Tenta enviar comando nativo de QR Code (quando configurado) e
+   * sempre deixa um fallback visual no display.
+   */
+  async exibirPixQrCode(pixPayload: string, amount: number): Promise<PixDisplayResult> {
+    if (!pixPayload || !pixPayload.trim()) {
+      throw new Error('Payload PIX vazio para exibicao no pinpad');
+    }
+
+    if (!this.isConnected) {
+      await this.connect();
+    }
+
+    const payload = pixPayload.trim();
+    const qrCommand = (process.env.PINPAD_PIX_QR_COMMAND || 'QRC').trim();
+
+    await this.sendCommand('CLX');
+    await this.sleep(120);
+    await this.sendCommand('DSP|PAGAMENTO PIX');
+    await this.sleep(120);
+    await this.sendCommand(`DSP|R$ ${amount.toFixed(2)}`);
+    await this.sleep(120);
+
+    if (qrCommand) {
+      await this.sendCommand(`${qrCommand}|${payload}`);
+      await this.sleep(120);
+      await this.sendCommand('DSP|ESCANEIE NO PINPAD');
+      return {
+        success: true,
+        mode: 'QRCODE',
+        message: `Comando ${qrCommand} enviado para exibicao de QR no pinpad`,
+      };
+    }
+
+    const compactPayload = payload.replace(/\s+/g, '');
+    const preview = compactPayload.slice(0, 24);
+    await this.sendCommand('DSP|PIX COPIA E COLA');
+    await this.sleep(120);
+    await this.sendCommand(`DSP|${preview}`);
+    await this.sleep(120);
+    await this.sendCommand('DSP|LEIA O QR NA TELA');
+
+    return {
+      success: true,
+      mode: 'COPY_PASTE',
+      message: 'Pinpad sem comando de QR configurado. Fallback de texto exibido.',
+    };
   }
 
   /**

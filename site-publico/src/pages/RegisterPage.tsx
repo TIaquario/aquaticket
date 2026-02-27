@@ -1,11 +1,13 @@
-import { useState } from 'react';
+﻿import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { usePublicOperationalStatus } from '../hooks/usePublicOperationalStatus';
 
 export function RegisterPage() {
   const navigate = useNavigate();
   const { register } = useAuth();
+  const { operationalStatus } = usePublicOperationalStatus();
   const [formData, setFormData] = useState({
     name: '',
     email: '',
@@ -21,14 +23,13 @@ export function RegisterPage() {
     e.preventDefault();
     setError('');
 
-    // Validações
     if (formData.password !== formData.confirmPassword) {
-      setError('As senhas não conferem');
+      setError('As senhas nao conferem.');
       return;
     }
 
     if (formData.password.length < 6) {
-      setError('A senha deve ter no mínimo 6 caracteres');
+      setError('A senha deve ter no minimo 6 caracteres.');
       return;
     }
 
@@ -51,49 +52,50 @@ export function RegisterPage() {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-cyan-50 flex items-center justify-center px-4 py-12">
-      <div className="max-w-md w-full">
-        {/* Logo/Header */}
-        <div className="text-center mb-8">
-          <Link to="/" className="inline-block">
-            <span className="text-6xl">🐠</span>
+    <div className="public-shell flex min-h-screen items-center justify-center px-4 py-12 text-slate-800">
+      <div className="w-full max-w-lg">
+        <div className="mb-8 text-center">
+          <Link to="/" className="inline-flex items-center justify-center rounded-xl border border-cyan-300/60 bg-cyan-50 p-3">
+            <img src="/branding/logo-aquaticket.png" alt="AquaTicket" className="h-10 w-auto" />
           </Link>
-          <h1 className="text-3xl font-bold text-gray-800 mt-4">Crie sua conta</h1>
-          <p className="text-gray-600 mt-2">Junte-se ao Aquário de Ubatuba e aproveite benefícios exclusivos!</p>
+          <h1 className="mt-4 text-3xl font-black text-cyan-900">Criar conta</h1>
+          <p className="mt-2 text-slate-700">Cadastre-se para comprar rapido e acessar seu historico.</p>
         </div>
 
-        {/* Card de Registro */}
-        <div className="bg-white rounded-2xl shadow-xl p-8">
+        <div className="rounded-2xl border border-cyan-300/45 bg-white/90 p-8 shadow-2xl shadow-cyan-200/60">
+          {!operationalStatus.isOpen && (
+            <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-800">
+              <p className="text-xs font-bold uppercase tracking-wide">Venda online pausada</p>
+              <p className="mt-1 text-sm">{operationalStatus.message}</p>
+            </div>
+          )}
+
           <form onSubmit={handleSubmit} className="space-y-4">
             {error && (
-              <div className="bg-red-50 border-2 border-red-200 rounded-lg p-4">
-                <p className="text-red-800 text-sm font-medium">❌ {error}</p>
+              <div className="rounded-xl border border-rose-300/50 bg-rose-50 p-3 text-sm font-semibold text-rose-800">
+                {error}
               </div>
             )}
 
             <div>
-              <label className="block text-sm font-semibold text-gray-700 mb-2">
-                Nome completo *
-              </label>
+              <label className="mb-2 block text-sm font-semibold text-cyan-900">Nome completo *</label>
               <input
                 type="text"
                 value={formData.name}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 outline-none transition-colors"
-                placeholder="João Silva"
+                className="w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
+                placeholder="Nome e sobrenome"
                 required
               />
             </div>
 
             <div>
-              <label className="block text-sm font-semibold text-gray-700 mb-2">
-                Email *
-              </label>
+              <label className="mb-2 block text-sm font-semibold text-cyan-900">E-mail *</label>
               <input
                 type="email"
                 value={formData.email}
                 onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 outline-none transition-colors"
+                className="w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
                 placeholder="seu@email.com"
                 required
               />
@@ -101,27 +103,22 @@ export function RegisterPage() {
 
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">
-                  Telefone
-                </label>
+                <label className="mb-2 block text-sm font-semibold text-cyan-900">Telefone</label>
                 <input
                   type="tel"
                   value={formData.phone}
                   onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                  className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 outline-none transition-colors"
+                  className="w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
                   placeholder="(11) 99999-9999"
                 />
               </div>
-
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">
-                  CPF
-                </label>
+                <label className="mb-2 block text-sm font-semibold text-cyan-900">CPF</label>
                 <input
                   type="text"
                   value={formData.document}
                   onChange={(e) => setFormData({ ...formData, document: e.target.value })}
-                  className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 outline-none transition-colors"
+                  className="w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
                   placeholder="000.000.000-00"
                   maxLength={14}
                 />
@@ -129,74 +126,49 @@ export function RegisterPage() {
             </div>
 
             <div>
-              <label className="block text-sm font-semibold text-gray-700 mb-2">
-                Senha *
-              </label>
+              <label className="mb-2 block text-sm font-semibold text-cyan-900">Senha *</label>
               <input
                 type="password"
                 value={formData.password}
                 onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 outline-none transition-colors"
-                placeholder="••••••••"
-                required
+                className="w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
+                placeholder="Minimo de 6 caracteres"
                 minLength={6}
+                required
               />
-              <p className="text-xs text-gray-500 mt-1">Mínimo de 6 caracteres</p>
             </div>
 
             <div>
-              <label className="block text-sm font-semibold text-gray-700 mb-2">
-                Confirmar senha *
-              </label>
+              <label className="mb-2 block text-sm font-semibold text-cyan-900">Confirmar senha *</label>
               <input
                 type="password"
                 value={formData.confirmPassword}
                 onChange={(e) => setFormData({ ...formData, confirmPassword: e.target.value })}
-                className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:border-blue-500 outline-none transition-colors"
-                placeholder="••••••••"
+                className="w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
+                placeholder="Repita a senha"
                 required
               />
-            </div>
-
-            <div className="bg-blue-50 border-2 border-blue-200 rounded-lg p-4">
-              <p className="text-sm text-blue-800">
-                ✨ <strong>Benefícios de ter uma conta:</strong>
-              </p>
-              <ul className="text-xs text-blue-700 mt-2 space-y-1">
-                <li>• Histórico completo de compras</li>
-                <li>• Reimpressão de ingressos a qualquer momento</li>
-                <li>• Programa de pontos e descontos exclusivos</li>
-                <li>• Checkout mais rápido (dados salvos)</li>
-              </ul>
             </div>
 
             <button
               type="submit"
               disabled={loading}
-              className="w-full bg-gradient-to-r from-blue-600 to-cyan-600 text-white py-4 rounded-lg font-bold text-lg hover:from-blue-700 hover:to-cyan-700 transition-all shadow-lg hover:shadow-xl disabled:opacity-50 disabled:cursor-not-allowed"
+              className="mt-2 w-full rounded-xl bg-cyan-400 py-4 text-lg font-black text-slate-950 transition hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {loading ? 'Criando conta...' : 'Criar conta grátis'}
+              {loading ? 'Criando conta...' : 'Criar conta gratis'}
             </button>
-
-            <p className="text-xs text-gray-500 text-center">
-              Ao criar uma conta, você concorda com nossos{' '}
-              <a href="#" className="text-blue-600 hover:underline">Termos de Uso</a>
-            </p>
           </form>
 
-          <div className="mt-6 text-center">
-            <p className="text-gray-600">
-              Já tem uma conta?{' '}
-              <Link to="/login" className="text-blue-600 hover:text-blue-700 font-bold">
-                Fazer login
-              </Link>
-            </p>
+          <div className="mt-6 text-center text-sm text-slate-600">
+            Ja tem uma conta?{' '}
+            <Link to="/login" className="font-bold text-cyan-700 hover:text-cyan-900">
+              Fazer login
+            </Link>
           </div>
         </div>
 
-        {/* Voltar para home */}
         <div className="mt-6 text-center">
-          <Link to="/" className="text-gray-600 hover:text-gray-800 text-sm">
+          <Link to="/" className="text-sm font-semibold text-cyan-900/80 hover:text-cyan-900">
             ← Voltar para a loja
           </Link>
         </div>

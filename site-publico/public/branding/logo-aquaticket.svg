@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 288 95" role="img" aria-label="Logo AquaTicket">
+  <rect width="288" height="95" fill="#000"/>
+  <g transform="scale(0.5625 0.4318)">
+    <path fill="#fff" d="M28 120c62-12 122-28 184-48 38-14 74-28 108-38 14-26 38-32 58-34-12 20-24 38-40 56 32 2 70-8 110-36-18 28-40 52-62 70-34 12-72 16-104 22-46 8-90 16-136 22-34 12-64 22-94 26-16-4-22-18-24-40z"/>
+    <path d="M46 148c100 14 218-22 374-16" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/>
+  </g>
+</svg>

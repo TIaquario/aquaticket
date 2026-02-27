@@ -20,9 +20,11 @@ body.sidebar-collapsed .layout-content {
 @media (max-width: 768px) {
   .layout-content {
     margin-left: 0;
+    padding-top: 56px;
   }
   
   body.sidebar-collapsed .layout-content {
     margin-left: 0;
+    padding-top: 56px;
   }
 }

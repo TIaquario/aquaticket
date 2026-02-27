@@ -1,12 +1,12 @@
-/**
- * ReportsAdvancedService - Relatórios Avançados para Gestão
+﻿/**
+ * ReportsAdvancedService - RelatÃ³rios AvanÃ§ados para GestÃ£o
  * 
- * Gera relatórios detalhados para contabilidade e planejamento:
- * - Vendas por período (diário, semanal, mensal)
+ * Gera relatÃ³rios detalhados para contabilidade e planejamento:
+ * - Vendas por perÃ­odo (diÃ¡rio, semanal, mensal)
  * - Curva de visitantes por hora
- * - Resumo tributário para contador
+ * - Resumo tributÃ¡rio para contador
  * 
- * Suporta exportação em CSV (Excel) e PDF
+ * Suporta exportaÃ§Ã£o em CSV (Excel) e PDF
  */
 
 import { prisma } from '../lib/prisma';
@@ -58,34 +58,92 @@ export interface ReportFilters {
   format?: 'csv' | 'pdf';
 }
 
+interface BrandProfile {
+  displayName: string;
+  legalName: string;
+  cnpj: string;
+  footer: string;
+}
+
 // ============================================================================
-// SERVIÇO PRINCIPAL
+// SERVIÃ‡O PRINCIPAL
 // ============================================================================
 
 export class ReportsAdvancedService {
   private reportsDir: string;
+  private brandLogoPath: string;
 
   constructor() {
-    // Diretório para armazenar relatórios temporários
+    // DiretÃ³rio para armazenar relatÃ³rios temporÃ¡rios
     this.reportsDir = path.join(process.cwd(), 'reports');
+    this.brandLogoPath = path.join(process.cwd(), 'pdv-frontend', 'public', 'branding', 'logo-aquaticket.png');
     if (!fs.existsSync(this.reportsDir)) {
       fs.mkdirSync(this.reportsDir, { recursive: true });
     }
   }
 
+  private drawBrandLogo(doc: InstanceType<typeof PDFDocument>): void {
+    try {
+      if (fs.existsSync(this.brandLogoPath)) {
+        doc.image(this.brandLogoPath, 50, 30, { width: 220 });
+        doc.y = 98;
+      }
+    } catch {
+      // Logo opcional
+    }
+  }
+
+  private async getBrandProfile(): Promise<BrandProfile> {
+    const defaults: BrandProfile = {
+      displayName: 'Aquário de Ubatuba',
+      legalName: 'Argonauta Comércio e Serviços Oceanográficos LTDA',
+      cnpj: '00.643.743/0001-80',
+      footer: 'Documento auxiliar - Não é documento fiscal',
+    };
+
+    try {
+      const settings = await prisma.companySettings.findFirst({
+        where: { isActive: true },
+        select: {
+          tradeName: true,
+          legalName: true,
+          document: true,
+        },
+      });
+      if (!settings) return defaults;
+      return {
+        displayName: (settings.tradeName || '').trim() || defaults.displayName,
+        legalName: (settings.legalName || '').trim() || defaults.legalName,
+        cnpj: (settings.document || '').trim() || defaults.cnpj,
+        footer: defaults.footer,
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  private drawBrandSignature(doc: InstanceType<typeof PDFDocument>, brand: BrandProfile): void {
+    doc
+      .fontSize(8)
+      .text(brand.displayName, { align: 'center' })
+      .text(brand.legalName, { align: 'center' })
+      .text(`CNPJ: ${brand.cnpj}`, { align: 'center' })
+      .text(brand.footer, { align: 'center' });
+  }
+
   // ==========================================================================
-  // RELATÓRIO 1: VENDAS POR PERÍODO
+  // RELATÃ“RIO 1: VENDAS POR PERÃODO
   // ==========================================================================
 
   /**
-   * Gera relatório de vendas por período
+   * Gera relatÃ³rio de vendas por perÃ­odo
    */
   async getSalesReport(filters: ReportFilters): Promise<SalesReportData[]> {
     const { startDate, endDate } = filters;
 
-    console.log(`[ReportsAdvanced] Gerando relatório de vendas: ${startDate} a ${endDate}`);
+    console.log(`[ReportsAdvanced] Gerando relatÃ³rio de vendas: ${startDate} a ${endDate}`);
 
-    // Query otimizada para vendas diárias com JOIN em Transaction
+    // Query otimizada para vendas diÃ¡rias com JOIN em Transaction
     const salesByDay = await prisma.$queryRaw<any[]>`
       SELECT
         DATE(o."createdAt") as date,
@@ -120,7 +178,7 @@ export class ReportsAdvancedService {
   }
 
   /**
-   * Exporta relatório de vendas para CSV
+   * Exporta relatÃ³rio de vendas para CSV
    */
   async exportSalesReportCSV(filters: ReportFilters): Promise<string> {
     const data = await this.getSalesReport(filters);
@@ -134,10 +192,10 @@ export class ReportsAdvancedService {
         { id: 'date', title: 'Data' },
         { id: 'totalSales', title: 'Total de Vendas' },
         { id: 'totalAmount', title: 'Valor Total (R$)' },
-        { id: 'averageTicket', title: 'Ticket Médio (R$)' },
+        { id: 'averageTicket', title: 'Ticket MÃ©dio (R$)' },
         { id: 'paymentMethods.cash', title: 'Dinheiro (qtd)' },
-        { id: 'paymentMethods.credit', title: 'Crédito (qtd)' },
-        { id: 'paymentMethods.debit', title: 'Débito (qtd)' },
+        { id: 'paymentMethods.credit', title: 'CrÃ©dito (qtd)' },
+        { id: 'paymentMethods.debit', title: 'DÃ©bito (qtd)' },
         { id: 'paymentMethods.pix', title: 'PIX (qtd)' },
       ],
     });
@@ -149,10 +207,11 @@ export class ReportsAdvancedService {
   }
 
   /**
-   * Exporta relatório de vendas para PDF
+   * Exporta relatÃ³rio de vendas para PDF
    */
   async exportSalesReportPDF(filters: ReportFilters): Promise<string> {
     const data = await this.getSalesReport(filters);
+    const brand = await this.getBrandProfile();
 
     const filename = `vendas_${filters.startDate.toISOString().split('T')[0]}_${filters.endDate.toISOString().split('T')[0]}.pdf`;
     const filepath = path.join(this.reportsDir, filename);
@@ -161,15 +220,17 @@ export class ReportsAdvancedService {
     const stream = fs.createWriteStream(filepath);
     doc.pipe(stream);
 
-    // Cabeçalho
+    this.drawBrandLogo(doc);
+
+    // CabeÃ§alho
     doc
       .fontSize(20)
-      .text('Relatório de Vendas', { align: 'center' })
+      .text('RelatÃ³rio de Vendas', { align: 'center' })
       .moveDown();
 
     doc
       .fontSize(12)
-      .text(`Período: ${filters.startDate.toLocaleDateString('pt-BR')} a ${filters.endDate.toLocaleDateString('pt-BR')}`, { align: 'center' })
+      .text(`PerÃ­odo: ${filters.startDate.toLocaleDateString('pt-BR')} a ${filters.endDate.toLocaleDateString('pt-BR')}`, { align: 'center' })
       .moveDown(2);
 
     // Resumo geral
@@ -186,7 +247,7 @@ export class ReportsAdvancedService {
       .fontSize(11)
       .text(`Total de Vendas: ${totalSales}`)
       .text(`Faturamento Total: R$ ${totalRevenue.toFixed(2)}`)
-      .text(`Ticket Médio: R$ ${averageTicket.toFixed(2)}`)
+      .text(`Ticket MÃ©dio: R$ ${averageTicket.toFixed(2)}`)
       .moveDown(2);
 
     // Tabela de vendas por dia
@@ -197,10 +258,10 @@ export class ReportsAdvancedService {
 
     doc.fontSize(9);
 
-    // Cabeçalho da tabela
+    // CabeÃ§alho da tabela
     const tableTop = doc.y;
     const colWidths = [80, 80, 100, 100, 80, 80];
-    const headers = ['Data', 'Vendas', 'Valor (R$)', 'Ticket (R$)', 'Dinheiro', 'Cartão'];
+    const headers = ['Data', 'Vendas', 'Valor (R$)', 'Ticket (R$)', 'Dinheiro', 'CartÃ£o'];
 
     let x = 50;
     headers.forEach((header, i) => {
@@ -234,12 +295,12 @@ export class ReportsAdvancedService {
       doc.moveDown(0.3);
     });
 
-    // Rodapé
+    // RodapÃ©
     doc
       .moveDown(2)
       .fontSize(8)
-      .text(`Gerado em: ${new Date().toLocaleString('pt-BR')}`, { align: 'center' })
-      .text('Sistema AquaTicket - Gestão de Ingressos', { align: 'center' });
+      .text(`Gerado em: ${new Date().toLocaleString('pt-BR')}`, { align: 'center' });
+    this.drawBrandSignature(doc, brand);
 
     doc.end();
 
@@ -253,11 +314,11 @@ export class ReportsAdvancedService {
   }
 
   // ==========================================================================
-  // RELATÓRIO 2: CURVA DE VISITANTES POR HORA
+  // RELATÃ“RIO 2: CURVA DE VISITANTES POR HORA
   // ==========================================================================
 
   /**
-   * Gera curva de visitantes por hora (para ajustar escala de funcionários)
+   * Gera curva de visitantes por hora (para ajustar escala de funcionÃ¡rios)
    */
   async getVisitorsCurve(date: Date): Promise<VisitorsCurveData[]> {
     console.log(`[ReportsAdvanced] Gerando curva de visitantes para: ${date.toISOString().split('T')[0]}`);
@@ -317,6 +378,7 @@ export class ReportsAdvancedService {
    */
   async exportVisitorsCurvePDF(date: Date): Promise<string> {
     const data = await this.getVisitorsCurve(date);
+    const brand = await this.getBrandProfile();
 
     const filename = `curva_visitantes_${date.toISOString().split('T')[0]}.pdf`;
     const filepath = path.join(this.reportsDir, filename);
@@ -325,7 +387,9 @@ export class ReportsAdvancedService {
     const stream = fs.createWriteStream(filepath);
     doc.pipe(stream);
 
-    // Cabeçalho
+    this.drawBrandLogo(doc);
+
+    // CabeÃ§alho
     doc
       .fontSize(20)
       .text('Curva de Visitantes por Hora', { align: 'center' })
@@ -350,13 +414,13 @@ export class ReportsAdvancedService {
       .fontSize(11)
       .text(`Total de Visitantes: ${totalVisitors}`)
       .text(`Receita Total: R$ ${totalRevenue.toFixed(2)}`)
-      .text(`Horário de Pico: ${peakHour?.hour}h (${peakHour?.visitors} visitantes)`)
+      .text(`HorÃ¡rio de Pico: ${peakHour?.hour}h (${peakHour?.visitors} visitantes)`)
       .moveDown(2);
 
     // Tabela
     doc
       .fontSize(14)
-      .text('Distribuição por Hora', { underline: true })
+      .text('DistribuiÃ§Ã£o por Hora', { underline: true })
       .moveDown(0.5);
 
     doc.fontSize(10);
@@ -391,25 +455,25 @@ export class ReportsAdvancedService {
       doc.moveDown(0.3);
     });
 
-    // Recomendações
+    // RecomendaÃ§Ãµes
     doc
       .moveDown(2)
       .fontSize(12)
-      .text('Recomendações de Escala', { underline: true })
+      .text('RecomendaÃ§Ãµes de Escala', { underline: true })
       .moveDown(0.5);
 
     doc
       .fontSize(10)
-      .text('• Aumente a equipe durante horários de pico (10h-14h)')
-      .text('• Reduza equipe em horários de baixa demanda (antes de 10h)')
-      .text('• Considere promoções em horários menos movimentados');
+      .text('â€¢ Aumente a equipe durante horÃ¡rios de pico (10h-14h)')
+      .text('â€¢ Reduza equipe em horÃ¡rios de baixa demanda (antes de 10h)')
+      .text('â€¢ Considere promoÃ§Ãµes em horÃ¡rios menos movimentados');
 
-    // Rodapé
+    // RodapÃ©
     doc
       .moveDown(2)
       .fontSize(8)
-      .text(`Gerado em: ${new Date().toLocaleString('pt-BR')}`, { align: 'center' })
-      .text('Sistema AquaTicket - Gestão de Ingressos', { align: 'center' });
+      .text(`Gerado em: ${new Date().toLocaleString('pt-BR')}`, { align: 'center' });
+    this.drawBrandSignature(doc, brand);
 
     doc.end();
 
@@ -423,14 +487,14 @@ export class ReportsAdvancedService {
   }
 
   // ==========================================================================
-  // RELATÓRIO 3: RESUMO TRIBUTÁRIO (PARA CONTADOR)
+  // RELATÃ“RIO 3: RESUMO TRIBUTÃRIO (PARA CONTADOR)
   // ==========================================================================
 
   /**
-   * Gera resumo tributário mensal para contabilidade
+   * Gera resumo tributÃ¡rio mensal para contabilidade
    */
   async getTaxSummary(year: number, month: number): Promise<TaxSummaryData> {
-    console.log(`[ReportsAdvanced] Gerando resumo tributário: ${month}/${year}`);
+    console.log(`[ReportsAdvanced] Gerando resumo tributÃ¡rio: ${month}/${year}`);
 
     const startDate = new Date(year, month - 1, 1);
     const endDate = new Date(year, month, 0, 23, 59, 59, 999);
@@ -457,7 +521,7 @@ export class ReportsAdvancedService {
     const row = summary[0];
     const totalRevenue = Number(row.total_revenue || 0);
 
-    // Estimativa de impostos (ajustar conforme regime tributário real)
+    // Estimativa de impostos (ajustar conforme regime tributÃ¡rio real)
     const taxRate = 0.08; // 8% - Exemplo: Simples Nacional
     const estimatedTax = totalRevenue * taxRate;
 
@@ -486,7 +550,7 @@ export class ReportsAdvancedService {
   }
 
   /**
-   * Exporta resumo tributário para CSV
+   * Exporta resumo tributÃ¡rio para CSV
    */
   async exportTaxSummaryCSV(year: number, month: number): Promise<string> {
     const data = await this.getTaxSummary(year, month);
@@ -495,17 +559,17 @@ export class ReportsAdvancedService {
     const filepath = path.join(this.reportsDir, filename);
 
     const records = [
-      { campo: 'Mês/Ano', valor: data.month },
+      { campo: 'MÃªs/Ano', valor: data.month },
       { campo: 'Receita Total', valor: `R$ ${data.totalRevenue.toFixed(2)}` },
-      { campo: 'Base de Cálculo', valor: `R$ ${data.taxBase.toFixed(2)}` },
+      { campo: 'Base de CÃ¡lculo', valor: `R$ ${data.taxBase.toFixed(2)}` },
       { campo: 'Imposto Estimado (8%)', valor: `R$ ${data.estimatedTax.toFixed(2)}` },
-      { campo: 'Total de Transações', valor: data.totalTransactions },
-      { campo: 'Ticket Médio', valor: `R$ ${data.averageTransaction.toFixed(2)}` },
+      { campo: 'Total de TransaÃ§Ãµes', valor: data.totalTransactions },
+      { campo: 'Ticket MÃ©dio', valor: `R$ ${data.averageTransaction.toFixed(2)}` },
       { campo: '', valor: '' },
       { campo: 'DINHEIRO - Quantidade', valor: data.paymentBreakdown.cash.count },
       { campo: 'DINHEIRO - Valor', valor: `R$ ${data.paymentBreakdown.cash.amount.toFixed(2)}` },
-      { campo: 'CARTÃO - Quantidade', valor: data.paymentBreakdown.card.count },
-      { campo: 'CARTÃO - Valor', valor: `R$ ${data.paymentBreakdown.card.amount.toFixed(2)}` },
+      { campo: 'CARTÃƒO - Quantidade', valor: data.paymentBreakdown.card.count },
+      { campo: 'CARTÃƒO - Valor', valor: `R$ ${data.paymentBreakdown.card.amount.toFixed(2)}` },
       { campo: 'PIX - Quantidade', valor: data.paymentBreakdown.pix.count },
       { campo: 'PIX - Valor', valor: `R$ ${data.paymentBreakdown.pix.amount.toFixed(2)}` },
     ];
@@ -520,36 +584,39 @@ export class ReportsAdvancedService {
 
     await csvWriter.writeRecords(records);
 
-    console.log(`[ReportsAdvanced] CSV tributário gerado: ${filepath}`);
+    console.log(`[ReportsAdvanced] CSV tributÃ¡rio gerado: ${filepath}`);
     return filepath;
   }
 
   /**
-   * Exporta resumo tributário para PDF
+   * Exporta resumo tributÃ¡rio para PDF
    */
   async exportTaxSummaryPDF(year: number, month: number): Promise<string> {
     console.log(`[ReportsAdvanced] Iniciando exportTaxSummaryPDF para ${month}/${year}`);
     
     const data = await this.getTaxSummary(year, month);
+    const brand = await this.getBrandProfile();
     console.log(`[ReportsAdvanced] Dados obtidos:`, data);
 
     const filename = `resumo_tributario_${year}_${month.toString().padStart(2, '0')}.pdf`;
     const filepath = path.join(this.reportsDir, filename);
-    console.log(`[ReportsAdvanced] Arquivo será salvo em: ${filepath}`);
+    console.log(`[ReportsAdvanced] Arquivo serÃ¡ salvo em: ${filepath}`);
 
     const doc = new PDFDocument({ margin: 50 });
     const stream = fs.createWriteStream(filepath);
     doc.pipe(stream);
 
-    // Cabeçalho
+    this.drawBrandLogo(doc);
+
+    // CabeÃ§alho
     doc
       .fontSize(20)
-      .text('Resumo Tributário Mensal', { align: 'center' })
+      .text('Resumo TributÃ¡rio Mensal', { align: 'center' })
       .moveDown();
 
     doc
       .fontSize(12)
-      .text(`Referência: ${data.month}`, { align: 'center' })
+      .text(`ReferÃªncia: ${data.month}`, { align: 'center' })
       .moveDown(2);
 
     // Dados Gerais
@@ -561,10 +628,10 @@ export class ReportsAdvancedService {
     doc
       .fontSize(11)
       .text(`Receita Total: R$ ${(data.totalRevenue || 0).toFixed(2)}`)
-      .text(`Base de Cálculo: R$ ${(data.taxBase || 0).toFixed(2)}`)
+      .text(`Base de CÃ¡lculo: R$ ${(data.taxBase || 0).toFixed(2)}`)
       .text(`Imposto Estimado (8%): R$ ${(data.estimatedTax || 0).toFixed(2)}`)
-      .text(`Total de Transações: ${data.totalTransactions || 0}`)
-      .text(`Ticket Médio: R$ ${(data.averageTransaction || 0).toFixed(2)}`)
+      .text(`Total de TransaÃ§Ãµes: ${data.totalTransactions || 0}`)
+      .text(`Ticket MÃ©dio: R$ ${(data.averageTransaction || 0).toFixed(2)}`)
       .moveDown(2);
 
     // Breakdown por Meio de Pagamento
@@ -577,7 +644,7 @@ export class ReportsAdvancedService {
 
     const payments = [
       { name: 'Dinheiro', data: data.paymentBreakdown.cash },
-      { name: 'Cartão', data: data.paymentBreakdown.card },
+      { name: 'CartÃ£o', data: data.paymentBreakdown.card },
       { name: 'PIX', data: data.paymentBreakdown.pix },
     ];
 
@@ -591,33 +658,33 @@ export class ReportsAdvancedService {
         .moveDown(0.5);
     });
 
-    // Observações
+    // ObservaÃ§Ãµes
     doc
       .moveDown(2)
       .fontSize(12)
-      .text('Observações Importantes', { underline: true })
+      .text('ObservaÃ§Ãµes Importantes', { underline: true })
       .moveDown(0.5);
 
     doc
       .fontSize(10)
-      .text('• Os valores apresentados são brutos, sem dedução de custos operacionais')
-      .text('• A alíquota de 8% é uma estimativa baseada no Simples Nacional')
-      .text('• Consulte seu contador para valores exatos de impostos')
-      .text('• Este relatório deve ser usado apenas como referência gerencial');
+      .text('â€¢ Os valores apresentados sÃ£o brutos, sem deduÃ§Ã£o de custos operacionais')
+      .text('â€¢ A alÃ­quota de 8% Ã© uma estimativa baseada no Simples Nacional')
+      .text('â€¢ Consulte seu contador para valores exatos de impostos')
+      .text('â€¢ Este relatÃ³rio deve ser usado apenas como referÃªncia gerencial');
 
-    // Rodapé
+    // RodapÃ©
     doc
       .moveDown(2)
       .fontSize(8)
-      .text(`Gerado em: ${new Date().toLocaleString('pt-BR')}`, { align: 'center' })
-      .text('Sistema AquaTicket - Gestão de Ingressos', { align: 'center' })
-      .text('ATENÇÃO: Este documento NÃO substitui a documentação fiscal oficial', { align: 'center' });
+      .text(`Gerado em: ${new Date().toLocaleString('pt-BR')}`, { align: 'center' });
+    this.drawBrandSignature(doc, brand);
+    doc.text('ATENÃ‡ÃƒO: Este documento NÃƒO substitui a documentaÃ§Ã£o fiscal oficial', { align: 'center' });
 
     doc.end();
 
     return new Promise((resolve, reject) => {
       stream.on('finish', () => {
-        console.log(`[ReportsAdvanced] PDF tributário gerado: ${filepath}`);
+        console.log(`[ReportsAdvanced] PDF tributÃ¡rio gerado: ${filepath}`);
         resolve(filepath);
       });
       stream.on('error', reject);
@@ -627,3 +694,8 @@ export class ReportsAdvancedService {
 
 // Singleton
 export const reportsAdvancedService = new ReportsAdvancedService();
+
+
+
+
+

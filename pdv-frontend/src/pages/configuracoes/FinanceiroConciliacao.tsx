@@ -1,6 +1,7 @@
 ﻿import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { API_BASE_URL } from '../../lib/apiBase';
 
 interface SettlementBatch {
   batchId: string;
@@ -415,7 +416,7 @@ type ContasSubView = 'resumo' | 'receber' | 'pagar' | 'fluxo' | 'estrutura';
 type ContasRouteMode = 'mixed' | 'receber' | 'pagar' | 'fluxo' | 'estrutura';
 type EstruturaTab = 'visao' | 'orcamento' | 'cadastros' | 'lancamentos' | 'cobranca' | 'conciliacaoBancaria';
 
-const card = 'bg-white rounded-xl shadow-md border border-gray-100 p-6 space-y-5';
+const card = 'bg-white rounded-xl shadow-md border border-gray-100 p-4 md:p-6 space-y-5';
 const input =
   'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none';
 const label = 'block text-sm font-medium text-gray-700 mb-1';
@@ -429,7 +430,7 @@ export function FinanceiroConciliacao() {
   const { token } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
-  const api = 'http://localhost:3000';
+  const api = API_BASE_URL;
 
   const [notice, setNotice] = useState<Notice>(null);
   const [loading, setLoading] = useState(false);
@@ -2205,7 +2206,7 @@ export function FinanceiroConciliacao() {
   ]);
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="p-3 sm:p-4 md:p-6 space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-gray-800">Financeiro ERP</h1>
         <p className="text-sm text-gray-500 mt-1">
@@ -2226,7 +2227,8 @@ export function FinanceiroConciliacao() {
       )}
 
       <section className={card}>
-        <div className="flex flex-wrap gap-2">
+        <div className="overflow-x-auto pb-1">
+          <div className="flex w-max min-w-full gap-2">
           {views.map((view) => (
             <button
               key={view.id}
@@ -2240,6 +2242,7 @@ export function FinanceiroConciliacao() {
               {view.label}
             </button>
           ))}
+          </div>
         </div>
 
         {activeView === 'visao' && (
@@ -2447,7 +2450,8 @@ export function FinanceiroConciliacao() {
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div className="overflow-x-auto pb-1">
+          <div className="flex w-max min-w-full gap-2">
           <button
             onClick={() => navigate('/financeiro/contas/receber')}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
@@ -2488,6 +2492,7 @@ export function FinanceiroConciliacao() {
           >
             Visão completa
           </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-5 gap-4">

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { useCallback, useRef } from 'react';
+import { apiUrl } from '../lib/apiBase';
 import '../styles/Relatorios.css';
 
 type TipoRelatorio =
@@ -18,6 +19,21 @@ const card = 'bg-white rounded-xl border border-gray-200 shadow-sm p-5 space-y-5
 const input =
   'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none';
 const label = 'block text-sm font-medium text-gray-700 mb-1';
+const toNumber = (value: unknown): number => {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+};
+const toMoney = (value: unknown): string => toNumber(value).toFixed(2);
+const toPercent = (value: unknown): string => toNumber(value).toFixed(2);
+const paymentShape = (item: any) => {
+  const porFormaPagamento = item?.porFormaPagamento || {};
+  return {
+    dinheiro: toNumber(porFormaPagamento.dinheiro),
+    pix: toNumber(porFormaPagamento.pix),
+    debito: toNumber(porFormaPagamento.debito),
+    credito: toNumber(porFormaPagamento.credito),
+  };
+};
 
 export function Relatorios() {
   const { token } = useAuth();
@@ -116,22 +132,22 @@ export function Relatorios() {
 
       switch (activeReportType) {
         case 'vendas':
-          url = `http://localhost:3000/relatorios/vendas?startDate=${startDate}&endDate=${endDate}&agruparPor=${agrupamento}`;
+          url = apiUrl(`/relatorios/vendas?startDate=${startDate}&endDate=${endDate}&agruparPor=${agrupamento}`);
           break;
         case 'visitantes':
-          url = `http://localhost:3000/relatorios/visitantes-hora?startDate=${startDate}&endDate=${endDate}`;
+          url = apiUrl(`/relatorios/visitantes-hora?startDate=${startDate}&endDate=${endDate}`);
           break;
         case 'tributario':
-          url = `http://localhost:3000/relatorios/tributario?startDate=${startDate}&endDate=${endDate}`;
+          url = apiUrl(`/relatorios/tributario?startDate=${startDate}&endDate=${endDate}`);
           break;
         case 'operadores':
-          url = `http://localhost:3000/relatorios/vendas-operador?startDate=${startDate}&endDate=${endDate}`;
+          url = apiUrl(`/relatorios/vendas-operador?startDate=${startDate}&endDate=${endDate}`);
           break;
         case 'categorias':
-          url = `http://localhost:3000/relatorios/vendas-categoria?startDate=${startDate}&endDate=${endDate}`;
+          url = apiUrl(`/relatorios/vendas-categoria?startDate=${startDate}&endDate=${endDate}`);
           break;
         case 'operadorTurno':
-          url = `http://localhost:3000/relatorios/operador-turno?startDate=${startDate}&endDate=${endDate}`;
+          url = apiUrl(`/relatorios/operador-turno?startDate=${startDate}&endDate=${endDate}`);
           break;
       }
 
@@ -170,22 +186,22 @@ export function Relatorios() {
 
       switch (activeReportType) {
         case 'vendas':
-          url = `http://localhost:3000/relatorios/vendas?startDate=${startDate}&endDate=${endDate}&agruparPor=${agrupamento}&format=csv`;
+          url = apiUrl(`/relatorios/vendas?startDate=${startDate}&endDate=${endDate}&agruparPor=${agrupamento}&format=csv`);
           break;
         case 'visitantes':
-          url = `http://localhost:3000/relatorios/visitantes-hora?startDate=${startDate}&endDate=${endDate}&format=csv`;
+          url = apiUrl(`/relatorios/visitantes-hora?startDate=${startDate}&endDate=${endDate}&format=csv`);
           break;
         case 'tributario':
-          url = `http://localhost:3000/relatorios/tributario?startDate=${startDate}&endDate=${endDate}&format=csv`;
+          url = apiUrl(`/relatorios/tributario?startDate=${startDate}&endDate=${endDate}&format=csv`);
           break;
         case 'operadores':
-          url = `http://localhost:3000/relatorios/vendas-operador?startDate=${startDate}&endDate=${endDate}&format=csv`;
+          url = apiUrl(`/relatorios/vendas-operador?startDate=${startDate}&endDate=${endDate}&format=csv`);
           break;
         case 'categorias':
-          url = `http://localhost:3000/relatorios/vendas-categoria?startDate=${startDate}&endDate=${endDate}&format=csv`;
+          url = apiUrl(`/relatorios/vendas-categoria?startDate=${startDate}&endDate=${endDate}&format=csv`);
           break;
         case 'operadorTurno':
-          url = `http://localhost:3000/relatorios/operador-turno?startDate=${startDate}&endDate=${endDate}&format=csv`;
+          url = apiUrl(`/relatorios/operador-turno?startDate=${startDate}&endDate=${endDate}&format=csv`);
           break;
       }
 
@@ -228,14 +244,14 @@ export function Relatorios() {
 
       switch (activeReportType) {
         case 'vendas':
-          url = `http://localhost:3000/reports/advanced/sales?startDate=${startDate}&endDate=${endDate}&format=pdf`;
+          url = apiUrl(`/reports/advanced/sales?startDate=${startDate}&endDate=${endDate}&format=pdf`);
           break;
         case 'visitantes':
-          url = `http://localhost:3000/reports/advanced/visitors-curve?date=${startDate}&format=pdf`;
+          url = apiUrl(`/reports/advanced/visitors-curve?date=${startDate}&format=pdf`);
           break;
         case 'tributario': {
           const [year, month] = startDate.split('-');
-          url = `http://localhost:3000/reports/advanced/tax-summary?year=${year}&month=${month}&format=pdf`;
+          url = apiUrl(`/reports/advanced/tax-summary?year=${year}&month=${month}&format=pdf`);
           break;
         }
         case 'operadores':
@@ -301,30 +317,30 @@ export function Relatorios() {
             {data.map((item: any, index: number) => (
               <tr key={index}>
                 <td>{new Date(item.periodo).toLocaleDateString('pt-BR')}</td>
-                <td className="valor">R$ {item.totalVendido.toFixed(2)}</td>
-                <td>{item.quantidadeVendas}</td>
-                <td>{item.quantidadeIngressos}</td>
-                <td className="valor">R$ {item.ticketMedio.toFixed(2)}</td>
-                <td className="valor">R$ {item.porFormaPagamento.dinheiro.toFixed(2)}</td>
-                <td className="valor">R$ {item.porFormaPagamento.pix.toFixed(2)}</td>
-                <td className="valor">R$ {item.porFormaPagamento.debito.toFixed(2)}</td>
-                <td className="valor">R$ {item.porFormaPagamento.credito.toFixed(2)}</td>
-                <td className="valor cancelado">R$ {item.totalCancelado.toFixed(2)}</td>
+                <td className="valor">R$ {toMoney(item.totalVendido)}</td>
+                <td>{toNumber(item.quantidadeVendas)}</td>
+                <td>{toNumber(item.quantidadeIngressos)}</td>
+                <td className="valor">R$ {toMoney(item.ticketMedio)}</td>
+                <td className="valor">R$ {toMoney(paymentShape(item).dinheiro)}</td>
+                <td className="valor">R$ {toMoney(paymentShape(item).pix)}</td>
+                <td className="valor">R$ {toMoney(paymentShape(item).debito)}</td>
+                <td className="valor">R$ {toMoney(paymentShape(item).credito)}</td>
+                <td className="valor cancelado">R$ {toMoney(item.totalCancelado)}</td>
               </tr>
             ))}
           </tbody>
           <tfoot>
             <tr className="total-row">
               <td>TOTAL</td>
-              <td className="valor">R$ {data.reduce((sum: number, item: any) => sum + item.totalVendido, 0).toFixed(2)}</td>
-              <td>{data.reduce((sum: number, item: any) => sum + item.quantidadeVendas, 0)}</td>
-              <td>{data.reduce((sum: number, item: any) => sum + item.quantidadeIngressos, 0)}</td>
+              <td className="valor">R$ {toMoney(data.reduce((sum: number, item: any) => sum + toNumber(item.totalVendido), 0))}</td>
+              <td>{data.reduce((sum: number, item: any) => sum + toNumber(item.quantidadeVendas), 0)}</td>
+              <td>{data.reduce((sum: number, item: any) => sum + toNumber(item.quantidadeIngressos), 0)}</td>
               <td className="valor">-</td>
-              <td className="valor">R$ {data.reduce((sum: number, item: any) => sum + item.porFormaPagamento.dinheiro, 0).toFixed(2)}</td>
-              <td className="valor">R$ {data.reduce((sum: number, item: any) => sum + item.porFormaPagamento.pix, 0).toFixed(2)}</td>
-              <td className="valor">R$ {data.reduce((sum: number, item: any) => sum + item.porFormaPagamento.debito, 0).toFixed(2)}</td>
-              <td className="valor">R$ {data.reduce((sum: number, item: any) => sum + item.porFormaPagamento.credito, 0).toFixed(2)}</td>
-              <td className="valor cancelado">R$ {data.reduce((sum: number, item: any) => sum + item.totalCancelado, 0).toFixed(2)}</td>
+              <td className="valor">R$ {toMoney(data.reduce((sum: number, item: any) => sum + paymentShape(item).dinheiro, 0))}</td>
+              <td className="valor">R$ {toMoney(data.reduce((sum: number, item: any) => sum + paymentShape(item).pix, 0))}</td>
+              <td className="valor">R$ {toMoney(data.reduce((sum: number, item: any) => sum + paymentShape(item).debito, 0))}</td>
+              <td className="valor">R$ {toMoney(data.reduce((sum: number, item: any) => sum + paymentShape(item).credito, 0))}</td>
+              <td className="valor cancelado">R$ {toMoney(data.reduce((sum: number, item: any) => sum + toNumber(item.totalCancelado), 0))}</td>
             </tr>
           </tfoot>
         </table>
@@ -350,11 +366,11 @@ export function Relatorios() {
             {data.map((item: any) => (
               <tr key={item.hora}>
                 <td>{String(item.hora).padStart(2, '0')}:00</td>
-                <td>{item.quantidade}</td>
-                <td>{item.percentual.toFixed(2)}%</td>
+                <td>{toNumber(item.quantidade)}</td>
+                <td>{toPercent(item.percentual)}%</td>
                 <td>
                   <div className="bar-graph">
-                    <div className="bar" style={{ width: `${item.percentual}%` }}></div>
+                    <div className="bar" style={{ width: `${Math.max(0, Math.min(100, toNumber(item.percentual)))}%` }}></div>
                   </div>
                 </td>
               </tr>
@@ -379,15 +395,15 @@ export function Relatorios() {
             </div>
             <div className="tributario-item">
               <span>Total Bruto:</span>
-              <strong className="valor-positivo">R$ {data.totalBruto.toFixed(2)}</strong>
+              <strong className="valor-positivo">R$ {toMoney(data.totalBruto)}</strong>
             </div>
             <div className="tributario-item">
               <span>Total Cancelamentos:</span>
-              <strong className="valor-negativo">R$ {data.totalCancelamentos.toFixed(2)}</strong>
+              <strong className="valor-negativo">R$ {toMoney(data.totalCancelamentos)}</strong>
             </div>
             <div className="tributario-item">
               <span>Total Liquido:</span>
-              <strong className="valor-destaque">R$ {data.totalLiquido.toFixed(2)}</strong>
+              <strong className="valor-destaque">R$ {toMoney(data.totalLiquido)}</strong>
             </div>
           </div>
 
@@ -403,7 +419,7 @@ export function Relatorios() {
             </div>
             <div className="tributario-item">
               <span>Base Calculo ICMS:</span>
-              <strong>R$ {data.baseCalculoICMS.toFixed(2)}</strong>
+              <strong>R$ {toMoney(data.baseCalculoICMS)}</strong>
             </div>
           </div>
 
@@ -415,7 +431,7 @@ export function Relatorios() {
             </div>
             <div className="tributario-item">
               <span>Valor (referencia):</span>
-              <strong>R$ {data.valorCortesias.toFixed(2)}</strong>
+              <strong>R$ {toMoney(data.valorCortesias)}</strong>
             </div>
           </div>
         </div>
@@ -435,7 +451,7 @@ export function Relatorios() {
                 <tr key={index}>
                   <td>{item.tipo}</td>
                   <td>{item.quantidade}</td>
-                  <td className="valor">R$ {item.valor.toFixed(2)}</td>
+                  <td className="valor">R$ {toMoney(item.valor)}</td>
                 </tr>
               ))}
             </tbody>
@@ -472,11 +488,11 @@ export function Relatorios() {
                     {item.role}
                   </span>
                 </td>
-                <td>{item.quantidadeVendas}</td>
-                <td className="valor">R$ {item.totalVendido.toFixed(2)}</td>
-                <td>{item.quantidadeIngressos}</td>
+                <td>{toNumber(item.quantidadeVendas)}</td>
+                <td className="valor">R$ {toMoney(item.totalVendido)}</td>
+                <td>{toNumber(item.quantidadeIngressos)}</td>
                 <td className="valor">
-                  R$ {item.quantidadeVendas > 0 ? (item.totalVendido / item.quantidadeVendas).toFixed(2) : '0.00'}
+                  R$ {toNumber(item.quantidadeVendas) > 0 ? toMoney(toNumber(item.totalVendido) / toNumber(item.quantidadeVendas)) : '0.00'}
                 </td>
               </tr>
             ))}
@@ -505,19 +521,19 @@ export function Relatorios() {
             {data.map((item: any, index: number) => (
               <tr key={index}>
                 <td>{item.categoria}</td>
-                <td>{item.quantidadeVendas}</td>
-                <td>{item.quantidadeIngressos}</td>
-                <td className="valor">R$ {item.totalVendido.toFixed(2)}</td>
-                <td className="valor">R$ {item.ticketMedio.toFixed(2)}</td>
+                <td>{toNumber(item.quantidadeVendas)}</td>
+                <td>{toNumber(item.quantidadeIngressos)}</td>
+                <td className="valor">R$ {toMoney(item.totalVendido)}</td>
+                <td className="valor">R$ {toMoney(item.ticketMedio)}</td>
               </tr>
             ))}
           </tbody>
           <tfoot>
             <tr className="total-row">
               <td>TOTAL</td>
-              <td>{data.reduce((sum: number, item: any) => sum + item.quantidadeVendas, 0)}</td>
-              <td>{data.reduce((sum: number, item: any) => sum + item.quantidadeIngressos, 0)}</td>
-              <td className="valor">R$ {data.reduce((sum: number, item: any) => sum + item.totalVendido, 0).toFixed(2)}</td>
+              <td>{data.reduce((sum: number, item: any) => sum + toNumber(item.quantidadeVendas), 0)}</td>
+              <td>{data.reduce((sum: number, item: any) => sum + toNumber(item.quantidadeIngressos), 0)}</td>
+              <td className="valor">R$ {toMoney(data.reduce((sum: number, item: any) => sum + toNumber(item.totalVendido), 0))}</td>
               <td className="valor">-</td>
             </tr>
           </tfoot>
@@ -555,12 +571,12 @@ export function Relatorios() {
                 <td>{item.operadorNome}</td>
                 <td>{item.operadorEmail}</td>
                 <td>{item.role}</td>
-                <td>{item.quantidadeVendas}</td>
-                <td>{item.quantidadeCancelamentos}</td>
-                <td>{item.quantidadeIngressos}</td>
-                <td className="valor">R$ {item.totalVendido.toFixed(2)}</td>
-                <td className="valor cancelado">R$ {item.totalCancelado.toFixed(2)}</td>
-                <td className="valor">R$ {item.totalLiquido.toFixed(2)}</td>
+                <td>{toNumber(item.quantidadeVendas)}</td>
+                <td>{toNumber(item.quantidadeCancelamentos)}</td>
+                <td>{toNumber(item.quantidadeIngressos)}</td>
+                <td className="valor">R$ {toMoney(item.totalVendido)}</td>
+                <td className="valor cancelado">R$ {toMoney(item.totalCancelado)}</td>
+                <td className="valor">R$ {toMoney(item.totalLiquido)}</td>
               </tr>
             ))}
           </tbody>

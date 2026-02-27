@@ -5,6 +5,8 @@ export interface CreateTicketDTO {
   name: string;
   code?: string;
   category?: string;
+  imageUrl?: string;
+  imageFit?: 'CONTAIN' | 'COVER';
   description?: string;
   price: number;
   serviceFee?: number;
@@ -26,6 +28,8 @@ export interface UpdateTicketDTO {
   name?: string;
   code?: string | null;
   category?: string | null;
+  imageUrl?: string | null;
+  imageFit?: 'CONTAIN' | 'COVER' | null;
   description?: string;
   price?: number;
   serviceFee?: number;
@@ -88,6 +92,8 @@ export class TicketConfigService {
     const name = data.name.trim();
     const code = data.code?.trim() || undefined;
     const category = data.category?.trim() || undefined;
+    const imageUrl = data.imageUrl?.trim() || undefined;
+    const imageFit = data.imageFit === 'COVER' ? 'COVER' : 'CONTAIN';
 
     const existingTicket = await prisma.ticket.findUnique({
       where: { name },
@@ -186,6 +192,8 @@ export class TicketConfigService {
         name,
         code,
         category,
+        imageUrl,
+        imageFit,
         description: data.description,
         price: data.price,
         serviceFee: data.serviceFee ?? 0,
@@ -241,6 +249,18 @@ export class TicketConfigService {
 
     if (data.category !== undefined) {
       data.category = data.category?.trim() || null;
+    }
+
+    if (data.imageUrl !== undefined) {
+      data.imageUrl = data.imageUrl?.trim() || null;
+    }
+
+    if (data.imageFit !== undefined) {
+      if (data.imageFit === null) {
+        data.imageFit = 'CONTAIN';
+      } else {
+        data.imageFit = data.imageFit === 'COVER' ? 'COVER' : 'CONTAIN';
+      }
     }
 
     if (data.price !== undefined && data.price < 0) {
@@ -365,6 +385,8 @@ export class TicketConfigService {
     return this.createTicket({
       name: newName,
       category: ticket.category || undefined,
+      imageUrl: ticket.imageUrl || undefined,
+      imageFit: (ticket.imageFit as 'CONTAIN' | 'COVER' | null) || 'CONTAIN',
       description: ticket.description || undefined,
       price: ticket.price,
       serviceFee: ticket.serviceFee,

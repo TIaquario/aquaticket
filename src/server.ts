@@ -11,6 +11,7 @@ import { AccessControlEngine } from './services/access/AccessControlEngine';
 import Redis from 'ioredis';
 import { Queue } from 'bullmq';
 import { AuthService } from './services/auth/AuthService';
+import { UserAccessPolicyService } from './services/auth/UserAccessPolicyService';
 import { authenticateToken, requireAdmin, requireCashier, requireGate } from './middleware/auth';
 import { OrderCancellationService } from './services/OrderCancellationService';
 import { FechamentoCaixaService } from './services/FechamentoCaixaService';
@@ -24,6 +25,8 @@ import { ecommerceService } from './services/EcommerceService';
 import { PaymentService } from './services/payment/PaymentService';
 import { PaymentMethod, PaymentStatus } from './services/payment/PaymentGateway';
 import { pinpadService } from './services/hardware/PinpadService';
+import { catracaService } from './services/hardware/CatracaService';
+import { catracaMonitorServer } from './services/hardware/CatracaMonitorServer';
 import { getCliSitefService } from './services/payment/CliSitefService';
 import { CustomerAuthService } from './services/CustomerAuthService';
 import { authenticateCustomer, generateCustomerToken } from './middleware/customerAuth';
@@ -32,11 +35,25 @@ import { settingsRoutes } from './routes/settings.routes';
 import { TicketPricingService } from './services/TicketPricingService';
 import { AuditTrailService } from './services/AuditTrailService';
 
-const server = fastify({ logger: true });
+const server = fastify({
+  logger: true,
+  bodyLimit: 15 * 1024 * 1024,
+});
 const accessControl = new AccessControlEngine();
 const redis = new Redis({ host: 'localhost', port: 6379 });
 const paymentService = new PaymentService();
+const catracaStatus = catracaService.getStatus();
 const pixWebhookSecret = process.env.PIX_WEBHOOK_SECRET?.trim() || '';
+
+server.log.info(
+  {
+    enabled: catracaStatus.enabled,
+    mode: catracaStatus.mode,
+    host: catracaStatus.host || null,
+    port: catracaStatus.port,
+  },
+  '[Catraca] Configuracao carregada'
+);
 
 let io: Server;
 
@@ -111,6 +128,58 @@ const parseDateOnlyLocal = (dateStr: string): Date => {
 const parseNonNegativeEnvNumber = (value: string | undefined, fallback: number): number => {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+};
+
+const parseTimeToMinutes = (time: string): number => {
+  const [h, m] = String(time || '').split(':').map((v) => Number(v));
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return -1;
+  return h * 60 + m;
+};
+
+const toLocalDateKey = (date: Date): string => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+const toStoredDateKey = (date: Date): string => {
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+const isDateInRange = (date: Date, start?: Date | null, end?: Date | null): boolean => {
+  const currentDateKey = toLocalDateKey(date);
+  const startDateKey = start ? toStoredDateKey(start) : null;
+  const endDateKey = end ? toStoredDateKey(end) : null;
+  if (startDateKey && currentDateKey < startDateKey) return false;
+  if (endDateKey && currentDateKey > endDateKey) return false;
+  return true;
+};
+
+const isTimeInRange = (date: Date, openingTime: string, closingTime: string): boolean => {
+  const opening = parseTimeToMinutes(openingTime);
+  const closing = parseTimeToMinutes(closingTime);
+  if (opening < 0 || closing < 0) return true;
+  const now = date.getHours() * 60 + date.getMinutes();
+  if (opening <= closing) return now >= opening && now <= closing;
+  return now >= opening || now <= closing;
+};
+
+const isPdvOperationalOpen = async (at: Date = new Date()): Promise<boolean> => {
+  const settings = await prisma.operationalSettings.findFirst();
+  if (!settings) return true;
+  if (settings.pdvSalesEnabled === false) return false;
+  const openDays = Array.isArray(settings.openWeekDaysPdv) && settings.openWeekDaysPdv.length > 0
+    ? settings.openWeekDaysPdv
+    : Array.isArray(settings.openWeekDays) && settings.openWeekDays.length > 0
+    ? settings.openWeekDays
+    : [0, 1, 2, 3, 4, 5, 6];
+  if (!openDays.includes(at.getDay())) return false;
+  if (!isDateInRange(at, settings.pdvStartDate, settings.pdvEndDate)) return false;
+  return isTimeInRange(at, settings.openingTime, settings.closingTime);
 };
 
 const caixaOperadorLimites = {
@@ -195,6 +264,40 @@ const paymentMethodQueryVariants = (method: string | null | undefined): string[]
   return ['OUTROS'];
 };
 
+const hasOperationalPermission = async (
+  userId: string,
+  role: 'ADMIN' | 'CASHIER' | 'GATE',
+  permission:
+    | 'pdv.sell'
+    | 'pdv.reprint'
+    | 'pdv.cancel.order'
+    | 'pdv.cancel.payment'
+    | 'cash.open'
+    | 'cash.close'
+    | 'cash.movement'
+) => {
+  const matrix = await UserAccessPolicyService.getEffectivePermissions(userId, role);
+  const map: Record<typeof permission, boolean> = {
+    'pdv.sell': matrix.pdv.sell,
+    'pdv.reprint': matrix.pdv.reprint,
+    'pdv.cancel.order': matrix.pdv.cancelOrder,
+    'pdv.cancel.payment': matrix.pdv.cancelPayment,
+    'cash.open': matrix.cash.open,
+    'cash.close': matrix.cash.close,
+    'cash.movement': matrix.cash.movement,
+  };
+  return map[permission] === true;
+};
+
+const CHECKIN_DEBOUNCE_MS = parseNonNegativeEnvNumber(process.env.CHECKIN_DEBOUNCE_MS, 1500);
+
+const acquireCheckInDebounce = async (ticketInstanceId: string, qrCodeToken: string): Promise<boolean> => {
+  const tokenHash = crypto.createHash('sha1').update(String(qrCodeToken || '')).digest('hex').slice(0, 12);
+  const lockKey = `checkin:lock:${ticketInstanceId}:${tokenHash}`;
+  const result = await redis.set(lockKey, '1', 'PX', CHECKIN_DEBOUNCE_MS, 'NX');
+  return result === 'OK';
+};
+
 const auditRequest = async (
   request: any,
   payload: {
@@ -273,6 +376,47 @@ interface CheckInBody {
   qrCodeToken: string;
 }
 
+async function resolveTicketInstanceIdFromQr(rawQrCodeToken: string): Promise<{ ticketInstanceId: string; source: string }> {
+  const input = String(rawQrCodeToken || '').trim();
+  if (!input) {
+    throw new Error('QR Code token nao fornecido.');
+  }
+
+  try {
+    const verified = accessControl.verifyTicketToken(input);
+    return { ticketInstanceId: verified.ticketInstanceId, source: 'jwt-or-id' };
+  } catch {
+    // Fallback por lookup direto em qrCode abaixo.
+  }
+
+  const candidates = new Set<string>();
+  candidates.add(input);
+
+  const jwtMatch = input.match(/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/);
+  if (jwtMatch?.[1]) candidates.add(jwtMatch[1]);
+
+  const quoteMatches = input.match(/'([^']+)'/g) || [];
+  for (const quoted of quoteMatches) {
+    const clean = quoted.replace(/^'|'$/g, '').trim();
+    if (clean) candidates.add(clean);
+  }
+
+  const numericMatches = input.match(/\d{6,20}/g) || [];
+  for (const numeric of numericMatches) candidates.add(numeric);
+
+  for (const candidate of candidates) {
+    const byQrCode = await prisma.ticketInstance.findUnique({
+      where: { qrCode: candidate },
+      select: { id: true },
+    });
+    if (byQrCode?.id) {
+      return { ticketInstanceId: byQrCode.id, source: 'ticketInstance.qrCode' };
+    }
+  }
+
+  throw new Error('QR Code invalido ou expirado.');
+}
+
 interface OrderItemRequest {
   ticketId: string;
   quantity: number;
@@ -316,29 +460,68 @@ server.get('/me', { preHandler: authenticateToken }, async (request, reply) => {
 
 // GET /me/permissions - Matriz operacional do usuario logado
 server.get('/me/permissions', { preHandler: authenticateToken }, async (request, reply) => {
-  const role = request.user!.role;
-  const isPdvRole = role === 'ADMIN' || role === 'CASHIER';
+  const role = request.user!.role as 'ADMIN' | 'CASHIER' | 'GATE';
+  const permissions = await UserAccessPolicyService.getEffectivePermissions(request.user!.userId, role);
+  return reply.status(200).send({ role, permissions });
+});
 
+// GET /catraca/status - Status da integracao de catraca
+server.get('/catraca/status', { preHandler: [authenticateToken, requireAdmin] }, async (_request, reply) => {
   return reply.status(200).send({
-    role,
-    permissions: {
-      pdv: {
-        sell: isPdvRole,
-        reprint: isPdvRole,
-        cancelOrder: isPdvRole,
-        cancelPayment: isPdvRole,
-      },
-      cash: {
-        open: isPdvRole,
-        close: isPdvRole,
-        movement: isPdvRole,
-      },
-      requirements: {
-        managerPasswordForCancelOrder: isPdvRole,
-        managerPasswordForCancelPayment: isPdvRole,
-      },
-    },
+    ...catracaService.getStatus(),
+    monitor: catracaMonitorServer.getStatus(),
+    blockOnFailure: catracaService.shouldBlockOnFailure(),
+    checkedAt: new Date().toISOString(),
   });
+});
+
+// GET /catraca/monitor/events - Eventos recentes do monitor TCP da catraca
+server.get('/catraca/monitor/events', { preHandler: [authenticateToken, requireGate] }, async (request, reply) => {
+  const query = (request.query || {}) as { limit?: string };
+  const parsedLimit = Number(query.limit || 100);
+  const limit = Number.isFinite(parsedLimit) ? parsedLimit : 100;
+  return reply.status(200).send({
+    monitor: catracaMonitorServer.getStatus(),
+    events: catracaMonitorServer.getRecentEvents(limit),
+    fetchedAt: new Date().toISOString(),
+  });
+});
+
+// POST /catraca/test-connect - Testa conectividade com catraca
+server.post('/catraca/test-connect', { preHandler: [authenticateToken, requireAdmin] }, async (_request, reply) => {
+  try {
+    const result = await catracaService.testConnection();
+    return reply.status(result.success ? 200 : 502).send(result);
+  } catch (error) {
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /catraca/test-release - Disparo manual de liberacao para teste
+server.post('/catraca/test-release', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as {
+    ticketInstanceId?: string;
+    qrCodeToken?: string;
+    ticketName?: string;
+    orderId?: string;
+    remainingUses?: number;
+  };
+
+  const ticketInstanceId = (body.ticketInstanceId || `manual_${Date.now()}`).trim();
+  const qrCodeToken = (body.qrCodeToken || `manual_token_${Date.now()}`).trim();
+
+  try {
+    const result = await catracaService.releaseAccess({
+      ticketInstanceId,
+      qrCodeToken,
+      ticketName: body.ticketName || 'Teste manual',
+      orderId: body.orderId || null,
+      remainingUses: Number.isFinite(Number(body.remainingUses)) ? Number(body.remainingUses) : undefined,
+    });
+    return reply.status(result.success ? 200 : 502).send(result);
+  } catch (error) {
+    return reply.status(500).send({ error: (error as Error).message });
+  }
 });
 
 // POST /users - Criar usuário (apenas ADMIN)
@@ -374,6 +557,73 @@ server.patch('/users/:id/status', { preHandler: [authenticateToken, requireAdmin
   }
 });
 
+// PATCH /users/:id/profile - Editar perfil do usuario (ADMIN)
+server.patch('/users/:id/profile', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const { id } = request.params as any;
+  const { name, email, role } = request.body as any;
+  try {
+    const updated = await AuthService.updateUserProfile(id, { name, email, role });
+    return reply.status(200).send(updated);
+  } catch (error) {
+    return reply.status(400).send({ error: (error as Error).message });
+  }
+});
+
+// POST /users/:id/reset-password - Redefinir senha de usuario (ADMIN)
+server.post('/users/:id/reset-password', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const { id } = request.params as any;
+  const { newPassword } = request.body as any;
+  try {
+    const result = await AuthService.adminResetUserPassword(id, newPassword);
+    return reply.status(200).send(result);
+  } catch (error) {
+    return reply.status(400).send({ error: (error as Error).message });
+  }
+});
+
+// GET /users/:id/access - Obter permissoes efetivas e policy customizada (ADMIN)
+server.get('/users/:id/access', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const { id } = request.params as any;
+  try {
+    const user = await AuthService.getUserById(id);
+    const customPolicy = await UserAccessPolicyService.getRawPolicy(id);
+    const effectivePermissions = await UserAccessPolicyService.getEffectivePermissions(
+      id,
+      user.role as 'ADMIN' | 'CASHIER' | 'GATE'
+    );
+    return reply.status(200).send({
+      userId: id,
+      role: user.role,
+      customPolicy,
+      effectivePermissions,
+    });
+  } catch (error) {
+    return reply.status(400).send({ error: (error as Error).message });
+  }
+});
+
+// PUT /users/:id/access - Salvar policy customizada de permissoes (ADMIN)
+server.put('/users/:id/access', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const { id } = request.params as any;
+  const { permissions } = request.body as any;
+  try {
+    await AuthService.getUserById(id);
+    await UserAccessPolicyService.setUserPolicy(id, permissions || {});
+    const user = await AuthService.getUserById(id);
+    const effectivePermissions = await UserAccessPolicyService.getEffectivePermissions(
+      id,
+      user.role as 'ADMIN' | 'CASHIER' | 'GATE'
+    );
+    return reply.status(200).send({
+      success: true,
+      message: 'Permissoes atualizadas com sucesso',
+      effectivePermissions,
+    });
+  } catch (error) {
+    return reply.status(400).send({ error: (error as Error).message });
+  }
+});
+
 // POST /change-password - Alterar senha
 server.post('/change-password', { preHandler: authenticateToken }, async (request, reply) => {
   const { oldPassword, newPassword } = request.body as any;
@@ -390,10 +640,13 @@ server.post('/change-password', { preHandler: authenticateToken }, async (reques
 // Endpoint para buscar as categorias de ingresso (novo)
 server.get('/ticket-categories', async (request, reply) => {
   try {
+    if (!(await isPdvOperationalOpen())) {
+      return reply.status(403).send({ error: 'PDV indisponivel no momento conforme configuracao operacional.' });
+    }
+
     const now = new Date();
     const tickets = await prisma.ticket.findMany({
       where: {
-        stock: { gt: 0 },
         isActive: true,
         allowPdv: true,
         OR: [{ saleStartAt: null }, { saleStartAt: { lte: now } }],
@@ -655,6 +908,20 @@ server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin]
   }
 });
 
+// GET /pdv/status - Status operacional simplificado para tela de caixa
+server.get('/pdv/status', { preHandler: [authenticateToken, requireCashier] }, async (_request, reply) => {
+  try {
+    const vendasPausadas = (await redis.get('vendas:pausadas')) === 'true';
+    return reply.status(200).send({
+      vendasPausadas,
+      checkedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao consultar status operacional do PDV');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
 // Endpoint para Log de Transmissão SEFAZ
 server.get('/fiscal/status', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
@@ -813,7 +1080,15 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
   }
   
   try {
-    const { ticketInstanceId } = accessControl.verifyTicketToken(qrCodeToken);
+    const { ticketInstanceId, source } = await resolveTicketInstanceIdFromQr(qrCodeToken);
+    server.log.info({ source, ticketInstanceId }, '[Portaria] Token resolvido para check-in');
+    const allowCheckIn = await acquireCheckInDebounce(ticketInstanceId, qrCodeToken);
+    if (!allowCheckIn) {
+      return reply.status(409).send({
+        success: false,
+        message: 'Leitura duplicada detectada. Aguarde um instante e tente novamente.',
+      });
+    }
     const redisKey = `ticket:${ticketInstanceId}`;
     const usedCountKey = `ticket:${ticketInstanceId}:usedCount`;
 
@@ -866,21 +1141,71 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
         });
       }
 
-      const newUsedCount = instance.usedCount + 1;
-      const newStatus = newUsedCount >= instance.maxUses ? 'USED' : 'VALID';
+      const catracaResultFallback = await catracaService.releaseAccess({
+        ticketInstanceId,
+        qrCodeToken,
+        ticketName: instance.OrderItem.Ticket?.name || 'Ingresso',
+        orderId: instance.orderItemId || null,
+        remainingUses: Math.max(0, instance.maxUses - (instance.usedCount + 1)),
+      });
+
+      if (!catracaResultFallback.success) {
+        server.log.warn({ catracaResultFallback, ticketInstanceId }, '[Catraca] Falha ao liberar no check-in fallback');
+        if (catracaService.shouldBlockOnFailure()) {
+          return reply.status(502).send({
+            success: false,
+            message: 'Falha ao comunicar com a catraca. Check-in nao concluido.',
+            catraca: catracaResultFallback,
+          });
+        }
+      }
+
+      const incrementResult = await prisma.ticketInstance.updateMany({
+        where: {
+          id: ticketInstanceId,
+          usedCount: { lt: instance.maxUses },
+          status: { not: 'INVALID' },
+        },
+        data: {
+          usedCount: { increment: 1 },
+          updatedAt: new Date(),
+        },
+      });
+
+      if (incrementResult.count === 0) {
+        return reply.status(409).send({
+          success: false,
+          message: 'Ingresso totalmente utilizado.',
+        });
+      }
+
+      const updatedInstance = await prisma.ticketInstance.findUnique({
+        where: { id: ticketInstanceId },
+        select: { usedCount: true, maxUses: true, checkInAt: true, status: true },
+      });
+
+      if (!updatedInstance) {
+        return reply.status(404).send({ success: false, message: 'Ingresso nao encontrado apos check-in.' });
+      }
+
+      const newUsedCount = Math.min(updatedInstance.usedCount, updatedInstance.maxUses);
+      const newStatus = newUsedCount >= updatedInstance.maxUses ? 'USED' : 'VALID';
 
       await prisma.ticketInstance.update({
         where: { id: ticketInstanceId },
         data: {
           usedCount: newUsedCount,
           status: newStatus,
-          checkInAt: instance.usedCount === 0 ? new Date() : undefined,
-          updatedAt: new Date()
-        }
+          checkInAt: updatedInstance.checkInAt || new Date(),
+          updatedAt: new Date(),
+        },
       });
 
-      const remainingUses = instance.maxUses - newUsedCount;
+      const remainingUses = Math.max(0, updatedInstance.maxUses - newUsedCount);
       const ticketName = instance.OrderItem.Ticket?.name || 'Ingresso';
+      const catracaWarningFallback = !catracaResultFallback.success
+        ? ` Aviso catraca: ${catracaResultFallback.message}`
+        : '';
 
       // Emitir evento WebSocket para fallback também
       if (io) {
@@ -888,21 +1213,23 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
           success: true,
           ticketName,
           remainingUses,
-          totalUses: instance.maxUses,
+          totalUses: updatedInstance.maxUses,
           timestamp: new Date().toISOString(),
-          fallbackMode: true
+          fallbackMode: true,
+          catraca: catracaResultFallback
         });
       }
 
       return reply.status(200).send({
         success: true,
-        message: `${ticketName} - Bem-vindo(a)! ${remainingUses > 0 ? `Restam ${remainingUses} entrada(s).` : 'Todas as entradas foram utilizadas.'}`,
+        message: `${ticketName} - Bem-vindo(a)! ${remainingUses > 0 ? `Restam ${remainingUses} entrada(s).` : 'Todas as entradas foram utilizadas.'}${catracaWarningFallback}`,
         ticketName,
         remainingUses,
-        totalUses: instance.maxUses,
+        totalUses: updatedInstance.maxUses,
         usedCount: newUsedCount,
         checkInTime: new Date().toISOString(),
-        fallbackMode: true
+        fallbackMode: true,
+        catraca: catracaResultFallback
       });
     }
 
@@ -918,17 +1245,43 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
       });
     }
 
-    const newUsedCount = await redis.incr(usedCountKey);
+    const catracaResult = await catracaService.releaseAccess({
+      ticketInstanceId,
+      qrCodeToken,
+      ticketName: ticketData.ticketName || 'Ingresso',
+      orderId: ticketData.orderItemId || null,
+      remainingUses: Math.max(0, ticketData.maxUses - (currentUsedCount + 1)),
+    });
+
+    if (!catracaResult.success) {
+      server.log.warn({ catracaResult, ticketInstanceId }, '[Catraca] Falha ao liberar no check-in');
+      if (catracaService.shouldBlockOnFailure()) {
+        return reply.status(502).send({
+          success: false,
+          message: 'Falha ao comunicar com a catraca. Check-in nao concluido.',
+          catraca: catracaResult,
+        });
+      }
+    }
+
+    const newUsedCountRaw = await redis.incr(usedCountKey);
+    const boundedUsedCount = Math.min(newUsedCountRaw, ticketData.maxUses);
+    if (newUsedCountRaw !== boundedUsedCount) {
+      await redis.set(usedCountKey, String(boundedUsedCount));
+    }
     
     await dbUpdateQueue.add('updateTicketUsage', { 
       ticketInstanceId, 
-      usedCount: newUsedCount,
+      usedCount: boundedUsedCount,
       maxUses: ticketData.maxUses
     });
     
     await redis.incr('visitantes:atuais');
 
-    const remainingUses = ticketData.maxUses - newUsedCount;
+    const remainingUses = Math.max(0, ticketData.maxUses - boundedUsedCount);
+    const catracaWarning = !catracaResult.success
+      ? ` Aviso catraca: ${catracaResult.message}`
+      : '';
     
     if (remainingUses === 0) {
       await redis.set(redisKey, JSON.stringify({ ...ticketData, status: 'USED' }));
@@ -941,18 +1294,20 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
         ticketName: ticketData.ticketName || 'Ingresso',
         remainingUses,
         totalUses: ticketData.maxUses,
-        timestamp: new Date().toISOString()
+        timestamp: new Date().toISOString(),
+        catraca: catracaResult
       });
     }
     
     return reply.status(200).send({ 
       success: true, 
-      message: `Check-in realizado com sucesso! ${remainingUses > 0 ? `Restam ${remainingUses} entrada(s).` : 'Todas as entradas foram utilizadas.'}`,
+      message: `Check-in realizado com sucesso! ${remainingUses > 0 ? `Restam ${remainingUses} entrada(s).` : 'Todas as entradas foram utilizadas.'}${catracaWarning}`,
       remainingUses,
       totalUses: ticketData.maxUses,
-      usedCount: newUsedCount,
-      checkInTime: new Date().toISOString(),
-      fallbackMode: false
+        usedCount: boundedUsedCount,
+        checkInTime: new Date().toISOString(),
+      fallbackMode: false,
+      catraca: catracaResult
     });
 
   } catch (error) {
@@ -993,6 +1348,9 @@ server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateTok
   if (vendasPausadas) {
     return reply.status(403).send({ error: 'Vendas pausadas temporariamente devido a capacidade maxima.' });
   }
+  if (!(await isPdvOperationalOpen())) {
+    return reply.status(403).send({ error: 'PDV indisponivel no momento conforme configuracao operacional.' });
+  }
 
   try {
     await FechamentoCaixaService.ensureCaixaAberto(userId);
@@ -1014,8 +1372,16 @@ server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateTok
         );
       }
 
-      if (detail.stock < item.quantity) {
-        throw new Error(`Estoque insuficiente para ${detail.name}`);
+      if (!detail.isActive || !detail.allowPdv) {
+        throw new Error(`Ingresso indisponivel para PDV: ${detail.name}`);
+      }
+
+      const now = new Date();
+      if (detail.saleStartAt && detail.saleStartAt > now) {
+        throw new Error(`Venda ainda nao iniciada para ${detail.name}`);
+      }
+      if (detail.saleEndAt && detail.saleEndAt < now) {
+        throw new Error(`Venda encerrada para ${detail.name}`);
       }
 
       const pricing = TicketPricingService.resolvePrice(detail, 'PDV');
@@ -1088,7 +1454,7 @@ server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateTok
       }
     }
 
-    let generatedTickets: { name: string; qrToken: string }[] = [];
+    let generatedTickets: { name: string; qrToken: string; maxUses: number }[] = [];
 
     const order = await prisma.$transaction(async (tx) => {
       const newOrder = await tx.order.create({
@@ -1120,13 +1486,6 @@ server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateTok
         include: { OrderItem: true, Transaction: true },
       });
 
-      for (const item of preparedItems) {
-        await tx.ticket.update({
-          where: { id: item.ticket.id },
-          data: { stock: { decrement: item.quantity } },
-        });
-      }
-
       for (const item of newOrder.OrderItem) {
         if (item.ticketId) {
           const ticketDetail = preparedItems.find((t) => t.ticket.id === item.ticketId)?.ticket;
@@ -1143,7 +1502,11 @@ server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateTok
               },
             });
             const qrToken = accessControl.generateTicketToken(instance.id);
-            generatedTickets.push({ name: ticketName, qrToken });
+            await tx.ticketInstance.update({
+              where: { id: instance.id },
+              data: { qrCode: qrToken },
+            });
+            generatedTickets.push({ name: ticketName, qrToken, maxUses: ticketsPerUnit });
           }
         }
       }
@@ -1371,7 +1734,7 @@ server.post<{ Body: CreateCortesiaBody }>('/cortesia', { preHandler: [authentica
     }
 
     const ticketsPerUnit = ticketDetail.ticketsPerUnit || 1;
-    const generatedTickets: { name: string; qrToken: string }[] = [];
+    const generatedTickets: { name: string; qrToken: string; maxUses: number }[] = [];
 
     const order = await prisma.$transaction(async (tx) => {
       const cortesiaOrder = await tx.order.create({
@@ -1402,7 +1765,15 @@ server.post<{ Body: CreateCortesiaBody }>('/cortesia', { preHandler: [authentica
           });
           
           const qrToken = accessControl.generateTicketToken(instance.id);
-          generatedTickets.push({ name: `${ticketDetail.name} (CORTESIA)`, qrToken });
+          await tx.ticketInstance.update({
+            where: { id: instance.id },
+            data: { qrCode: qrToken },
+          });
+          generatedTickets.push({
+            name: `${ticketDetail.name} (CORTESIA)`,
+            qrToken,
+            maxUses: ticketsPerUnit,
+          });
         }
       }
 
@@ -1532,24 +1903,39 @@ server.get('/orders/:id/cancel-info', { preHandler: [authenticateToken, requireC
 server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const { id } = request.params as { id: string };
   const { reason, adminPassword } = request.body as { reason: string; adminPassword?: string };
+  const effectivePermissions = await UserAccessPolicyService.getEffectivePermissions(
+    request.user!.userId,
+    request.user!.role as 'ADMIN' | 'CASHIER' | 'GATE'
+  );
+  const canCancelOrder = await hasOperationalPermission(
+    request.user!.userId,
+    request.user!.role as 'ADMIN' | 'CASHIER' | 'GATE',
+    'pdv.cancel.order'
+  );
+  if (!canCancelOrder) {
+    return reply.status(403).send({ error: 'Perfil sem permissao para cancelar venda.' });
+  }
   
   if (!reason || reason.trim() === '') {
     return reply.status(400).send({ error: 'Motivo do cancelamento é obrigatório' });
   }
-  if (!adminPassword || adminPassword.trim() === '') {
+  if (effectivePermissions.requirements.managerPasswordForCancelOrder && (!adminPassword || adminPassword.trim() === '')) {
     return reply.status(400).send({ error: 'Senha gerencial obrigatoria para cancelar pedido' });
   }
 
   try {
-    const admin = await AuthService.verifyActiveAdminPassword(adminPassword);
-    if (!admin) {
-      return reply.status(403).send({ error: 'Senha gerencial invalida' });
+    let admin: { id: string } | null = null;
+    if (effectivePermissions.requirements.managerPasswordForCancelOrder) {
+      admin = await AuthService.verifyActiveAdminPassword(adminPassword!);
+      if (!admin) {
+        return reply.status(403).send({ error: 'Senha gerencial invalida' });
+      }
     }
 
     const result = await OrderCancellationService.cancelOrder({
       orderId: id,
       userId: request.user!.userId,
-      reason: `${reason.trim()} | aprovado_por_admin:${admin.id}`,
+      reason: admin ? `${reason.trim()} | aprovado_por_admin:${admin.id}` : reason.trim(),
     });
     await auditRequest(request, {
       action: 'PDV_ORDER_CANCEL',
@@ -1557,11 +1943,14 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
       entityId: id,
       details: {
         reason: reason.trim(),
-        approvedByAdminId: admin.id,
+        approvedByAdminId: admin?.id || null,
       },
     });
     
-    server.log.info({ orderId: id, userId: request.user!.userId, approvedBy: admin.id }, 'Pedido cancelado com sucesso');
+    server.log.info(
+      { orderId: id, userId: request.user!.userId, approvedBy: admin?.id || null },
+      'Pedido cancelado com sucesso'
+    );
     
     return reply.status(200).send({
       message: 'Pedido cancelado com sucesso',
@@ -1631,6 +2020,15 @@ server.get('/caixa/status', { preHandler: [authenticateToken, requireCashier] },
 
 // POST /caixa/movimentacoes - Registrar suprimento/sangria/ajuste no caixa aberto
 server.post('/caixa/movimentacoes', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const canMoveCash = await hasOperationalPermission(
+    request.user!.userId,
+    request.user!.role as 'ADMIN' | 'CASHIER' | 'GATE',
+    'cash.movement'
+  );
+  if (!canMoveCash) {
+    return reply.status(403).send({ error: 'Perfil sem permissao para movimentacao de caixa.' });
+  }
+
   const body = request.body as {
     tipo?: 'SUPRIMENTO' | 'SANGRIA' | 'AJUSTE_POSITIVO' | 'AJUSTE_NEGATIVO';
     valor?: number | string;
@@ -1728,6 +2126,15 @@ server.get('/caixa/conferencia', { preHandler: [authenticateToken, requireCashie
 
 // POST /caixa/abrir - Abrir caixa do turno
 server.post('/caixa/abrir', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const canOpenCash = await hasOperationalPermission(
+    request.user!.userId,
+    request.user!.role as 'ADMIN' | 'CASHIER' | 'GATE',
+    'cash.open'
+  );
+  if (!canOpenCash) {
+    return reply.status(403).send({ error: 'Perfil sem permissao para abrir caixa.' });
+  }
+
   const { observacoes, suprimentoAbertura } = request.body as {
     observacoes?: string;
     suprimentoAbertura?: number | string;
@@ -1763,6 +2170,11 @@ server.post('/caixa/abrir', { preHandler: [authenticateToken, requireCashier] },
     if (error instanceof Error && error.message === 'SUPRIMENTO_ABERTURA_INVALIDO') {
       return reply.status(400).send({ error: 'Suprimento de abertura invalido.' });
     }
+    if ((error as any)?.code === 'P2003') {
+      return reply.status(401).send({
+        error: 'Sessao invalida para abertura de caixa. Faça login novamente.',
+      });
+    }
     await auditRequest(request, {
       action: 'CAIXA_ABRIR',
       entityType: 'CAIXA',
@@ -1776,6 +2188,15 @@ server.post('/caixa/abrir', { preHandler: [authenticateToken, requireCashier] },
 
 // POST /caixa/fechar - Fechar caixa do turno
 server.post('/caixa/fechar', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const canCloseCash = await hasOperationalPermission(
+    request.user!.userId,
+    request.user!.role as 'ADMIN' | 'CASHIER' | 'GATE',
+    'cash.close'
+  );
+  if (!canCloseCash) {
+    return reply.status(403).send({ error: 'Perfil sem permissao para fechar caixa.' });
+  }
+
   const { observacoes, conferencia } = request.body as {
     observacoes?: string;
     conferencia?: {
@@ -1915,12 +2336,18 @@ server.get('/orders/:id/reprint', { preHandler: [authenticateToken, requireCashi
   const { id } = request.params as { id: string };
   
   try {
+    const canReprint = await hasOperationalPermission(
+      request.user!.userId,
+      request.user!.role as 'ADMIN' | 'CASHIER' | 'GATE',
+      'pdv.reprint'
+    );
+    if (!canReprint) {
+      return reply.status(403).send({ error: 'Perfil sem permissao para reimpressao.' });
+    }
+
     const order = await ReprintService.getOrderForReprint(id);
     
     // Verificar se o usuário tem permissão (apenas ADMIN ou dono do pedido)
-    if (request.user!.role !== 'ADMIN' && order.userId !== request.user!.userId) {
-      return reply.status(403).send({ error: 'Acesso negado' });
-    }
     
     return reply.status(200).send(order);
   } catch (error) {
@@ -1930,6 +2357,15 @@ server.get('/orders/:id/reprint', { preHandler: [authenticateToken, requireCashi
 
 // POST /orders/:id/reprint - Registrar reimpressão
 server.post('/orders/:id/reprint', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const canReprint = await hasOperationalPermission(
+    request.user!.userId,
+    request.user!.role as 'ADMIN' | 'CASHIER' | 'GATE',
+    'pdv.reprint'
+  );
+  if (!canReprint) {
+    return reply.status(403).send({ error: 'Perfil sem permissao para reimpressao.' });
+  }
+
   const { id } = request.params as { id: string };
   const { reason } = request.body as { reason?: string };
   
@@ -1937,9 +2373,6 @@ server.post('/orders/:id/reprint', { preHandler: [authenticateToken, requireCash
     const order = await ReprintService.getOrderForReprint(id);
     
     // Verificar permissão
-    if (request.user!.role !== 'ADMIN' && order.userId !== request.user!.userId) {
-      return reply.status(403).send({ error: 'Acesso negado' });
-    }
     
     const log = await ReprintService.logReprint(id, request.user!.userId, reason);
     await auditRequest(request, {
@@ -1970,7 +2403,20 @@ server.post('/orders/:id/reprint', { preHandler: [authenticateToken, requireCash
 
 // POST /orders/:id/cancel-items - Cancelamento parcial de itens do pedido
 server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const canCancelOrder = await hasOperationalPermission(
+    request.user!.userId,
+    request.user!.role as 'ADMIN' | 'CASHIER' | 'GATE',
+    'pdv.cancel.order'
+  );
+  if (!canCancelOrder) {
+    return reply.status(403).send({ error: 'Perfil sem permissao para cancelar venda.' });
+  }
+
   const { id } = request.params as { id: string };
+  const effectivePermissions = await UserAccessPolicyService.getEffectivePermissions(
+    request.user!.userId,
+    request.user!.role as 'ADMIN' | 'CASHIER' | 'GATE'
+  );
   const body = request.body as {
     reason?: string;
     adminPassword?: string;
@@ -1989,7 +2435,7 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
   if (!reason) {
     return reply.status(400).send({ error: 'Motivo do cancelamento parcial e obrigatorio' });
   }
-  if (!adminPassword) {
+  if (effectivePermissions.requirements.managerPasswordForCancelOrder && !adminPassword) {
     return reply.status(400).send({ error: 'Senha gerencial obrigatoria para cancelamento parcial' });
   }
   if (!items.length) {
@@ -1997,15 +2443,18 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
   }
 
   try {
-    const admin = await AuthService.verifyActiveAdminPassword(adminPassword);
-    if (!admin) {
-      return reply.status(403).send({ error: 'Senha gerencial invalida' });
+    let admin: { id: string } | null = null;
+    if (effectivePermissions.requirements.managerPasswordForCancelOrder) {
+      admin = await AuthService.verifyActiveAdminPassword(adminPassword);
+      if (!admin) {
+        return reply.status(403).send({ error: 'Senha gerencial invalida' });
+      }
     }
 
     const result = await OrderCancellationService.cancelOrderItems({
       orderId: id,
       userId: request.user!.userId,
-      reason: `${reason} | aprovado_por_admin:${admin.id}`,
+      reason: admin ? `${reason} | aprovado_por_admin:${admin.id}` : reason,
       items,
     });
 
@@ -2015,7 +2464,7 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
       entityId: id,
       details: {
         reason,
-        approvedByAdminId: admin.id,
+        approvedByAdminId: admin?.id || null,
         refundAmount: result.refundAmount,
         items: result.affectedItems,
       },
@@ -2202,7 +2651,31 @@ server.post('/payment/initiate', { preHandler: [authenticateToken, requireCashie
       idempotencyKey,
     });
 
-    return reply.status(200).send(response);
+    let pinpadPixDisplay: {
+      success: boolean;
+      mode: 'QRCODE' | 'COPY_PASTE';
+      message: string;
+    } | null = null;
+
+    if (paymentMethod === PaymentMethod.PIX && response.qrCode) {
+      try {
+        server.log.info({ orderId: body.orderId, amount: body.amount }, 'Tentando exibir PIX no pinpad');
+        pinpadPixDisplay = await pinpadService.exibirPixQrCode(response.qrCode, body.amount);
+        server.log.info({ pinpadPixDisplay }, 'Resultado exibicao PIX no pinpad');
+      } catch (pinpadError) {
+        server.log.warn({ pinpadError }, 'Falha ao exibir PIX no pinpad');
+        pinpadPixDisplay = {
+          success: false,
+          mode: 'COPY_PASTE',
+          message: 'Nao foi possivel exibir o PIX no pinpad',
+        };
+      }
+    }
+
+    return reply.status(200).send({
+      ...response,
+      pinpadPixDisplay,
+    });
   } catch (error) {
     server.log.error({ error }, 'Erro ao iniciar pagamento');
     return reply.status(500).send({ error: (error as Error).message });
@@ -3853,7 +4326,17 @@ server.get('/financeiro/reconciliation/auto', { preHandler: [authenticateToken, 
 
     const pendingPct = (settlement.totals.pendingCount / total) * 100;
     const divergentPct = (settlement.totals.divergentCount / total) * 100;
-    const missingReferencePct = (settlement.totals.missingReferenceCount / total) * 100;
+
+    // Referencia de conciliacao eh aplicavel apenas para meios eletronicos.
+    // Em dinheiro, a ausencia de paymentTransactionId e esperada.
+    const applicableForReference = settlement.rows.filter((row) => {
+      const method = String(row.method || '').toUpperCase();
+      return method !== 'DINHEIRO' && method !== 'CASH';
+    }).length;
+    const missingReferencePct =
+      applicableForReference > 0
+        ? (settlement.totals.missingReferenceCount / applicableForReference) * 100
+        : 0;
 
     const thresholds = {
       pendingMaxPct: parsePercentValue(query.pendingMaxPct, 5),
@@ -3882,7 +4365,7 @@ server.get('/financeiro/reconciliation/auto', { preHandler: [authenticateToken, 
       alerts.push({
         severity: missingReferencePct > thresholds.missingReferenceMaxPct * 1.5 ? 'critical' : 'warning',
         code: 'MISSING_REFERENCE_ABOVE_THRESHOLD',
-        message: `Sem referencia acima do limite: ${missingReferencePct.toFixed(2)}%`,
+        message: `Sem referencia acima do limite (meios eletronicos): ${missingReferencePct.toFixed(2)}%`,
         valuePct: Number(missingReferencePct.toFixed(2)),
       });
     }
@@ -3900,6 +4383,7 @@ server.get('/financeiro/reconciliation/auto', { preHandler: [authenticateToken, 
         pendingCount: settlement.totals.pendingCount,
         divergentCount: settlement.totals.divergentCount,
         missingReferenceCount: settlement.totals.missingReferenceCount,
+        applicableForReference,
         pendingPct: Number(pendingPct.toFixed(2)),
         divergentPct: Number(divergentPct.toFixed(2)),
         missingReferencePct: Number(missingReferencePct.toFixed(2)),
@@ -7269,27 +7753,45 @@ server.post('/financeiro/conciliacao-bancaria/manual-match', { preHandler: [auth
 
 // POST /payment/cancel - Cancelar pagamento
 server.post('/payment/cancel', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const canCancelPayment = await hasOperationalPermission(
+    request.user!.userId,
+    request.user!.role as 'ADMIN' | 'CASHIER' | 'GATE',
+    'pdv.cancel.payment'
+  );
+  if (!canCancelPayment) {
+    return reply.status(403).send({ error: 'Perfil sem permissao para cancelar pagamento.' });
+  }
+
   const body = request.body as {
     transactionId: string;
     orderId: string;
     reason?: string;
     adminPassword?: string;
   };
+  const effectivePermissions = await UserAccessPolicyService.getEffectivePermissions(
+    request.user!.userId,
+    request.user!.role as 'ADMIN' | 'CASHIER' | 'GATE'
+  );
 
   try {
-    if (!body.adminPassword || body.adminPassword.trim() === '') {
+    if (effectivePermissions.requirements.managerPasswordForCancelPayment && (!body.adminPassword || body.adminPassword.trim() === '')) {
       return reply.status(400).send({ error: 'Senha gerencial obrigatoria para cancelar pagamento' });
     }
 
-    const admin = await AuthService.verifyActiveAdminPassword(body.adminPassword);
-    if (!admin) {
-      return reply.status(403).send({ error: 'Senha gerencial invalida' });
+    let admin: { id: string } | null = null;
+    if (effectivePermissions.requirements.managerPasswordForCancelPayment) {
+      admin = await AuthService.verifyActiveAdminPassword(body.adminPassword!);
+      if (!admin) {
+        return reply.status(403).send({ error: 'Senha gerencial invalida' });
+      }
     }
 
     const response = await paymentService.cancelPayment({
       transactionId: body.transactionId,
       orderId: body.orderId,
-      reason: `${(body.reason || 'Cancelado pelo operador').trim()} | aprovado_por_admin:${admin.id}`,
+      reason: admin
+        ? `${(body.reason || 'Cancelado pelo operador').trim()} | aprovado_por_admin:${admin.id}`
+        : (body.reason || 'Cancelado pelo operador').trim(),
     });
     await auditRequest(request, {
       action: 'PDV_PAYMENT_CANCEL',
@@ -7298,7 +7800,7 @@ server.post('/payment/cancel', { preHandler: [authenticateToken, requireCashier]
       details: {
         orderId: body.orderId,
         reason: (body.reason || 'Cancelado pelo operador').trim(),
-        approvedByAdminId: admin.id,
+        approvedByAdminId: admin?.id || null,
       },
     });
 
@@ -8082,6 +8584,8 @@ server.post('/tickets/config', { preHandler: [authenticateToken, requireAdmin] }
     name: string;
     code?: string;
     category?: string;
+    imageUrl?: string;
+    imageFit?: 'CONTAIN' | 'COVER';
     description?: string;
     price: number;
     serviceFee?: number;
@@ -8115,6 +8619,8 @@ server.put('/tickets/config/:id', { preHandler: [authenticateToken, requireAdmin
     name?: string;
     code?: string | null;
     category?: string | null;
+    imageUrl?: string | null;
+    imageFit?: 'CONTAIN' | 'COVER' | null;
     description?: string;
     price?: number;
     serviceFee?: number;
@@ -8861,12 +9367,35 @@ server.get('/debug/orders', async (request, reply) => {
 
 const start = async () => {
   try {
+    const host = String(process.env.HOST || '0.0.0.0').trim();
+    const port = Number(String(process.env.PORT || 3000).trim());
     await AuditTrailService.ensureTable();
     await ensureFinanceiroDreSnapshotsTable();
     await ensureFinanceiroContasTable();
     scheduleDailyDreSnapshot();
-    await server.listen({ port: 3000 });
-    server.log.info(`Servidor escutando na porta 3000`);
+    await server.listen({ host, port });
+    server.log.info(`Servidor escutando em ${host}:${port}`);
+
+    await catracaMonitorServer.start(
+      async (event) => {
+        const response = await fetch(`http://127.0.0.1:${port}/check-in`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ qrCodeToken: event.token }),
+        });
+
+        let message = `HTTP_${response.status}`;
+        try {
+          const payload = (await response.json()) as { message?: string; error?: string };
+          message = payload.message || payload.error || message;
+        } catch {
+          // ignore parse errors
+        }
+
+        return { ok: response.ok, message };
+      },
+      server.log
+    );
   } catch (err) {
     server.log.error(err);
     process.exit(1);

@@ -6,6 +6,8 @@ interface TicketConfig {
   name: string;
   code?: string | null;
   category?: string | null;
+  imageUrl?: string | null;
+  imageFit?: 'CONTAIN' | 'COVER' | null;
   description?: string | null;
   price: number;
   serviceFee: number;
@@ -27,6 +29,8 @@ interface NewTicket {
   name: string;
   code: string;
   category: string;
+  imageUrl: string;
+  imageFit: 'CONTAIN' | 'COVER';
   description: string;
   price: number;
   serviceFee: number;
@@ -81,6 +85,8 @@ const emptyNew: NewTicket = {
   name: '',
   code: '',
   category: '',
+  imageUrl: '',
+  imageFit: 'CONTAIN',
   description: '',
   price: 0,
   serviceFee: 0,
@@ -98,7 +104,7 @@ const emptyNew: NewTicket = {
   ticketsPerUnit: 1,
 };
 
-const card = 'bg-white rounded-xl shadow-md border border-gray-100 p-6 space-y-5';
+const card = 'bg-white rounded-xl shadow-md border border-gray-100 p-4 md:p-6 space-y-5';
 const input =
   'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none';
 const label = 'block text-sm font-medium text-gray-700 mb-1';
@@ -198,6 +204,7 @@ export function Ingressos() {
   const { token } = useAuth();
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [uploadingImageKey, setUploadingImageKey] = useState<string | null>(null);
   const [tickets, setTickets] = useState<TicketConfig[]>([]);
   const [newTicket, setNewTicket] = useState<NewTicket>(emptyNew);
   const [creating, setCreating] = useState(false);
@@ -212,6 +219,10 @@ export function Ingressos() {
   const [savingCategoryId, setSavingCategoryId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<IngressosTab>('novo');
   const [notice, setNotice] = useState<Notice>(null);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
+  const [channelFilter, setChannelFilter] = useState<'ALL' | 'PDV' | 'SITE' | 'BOTH' | 'NONE'>('ALL');
+  const [categoryFilter, setCategoryFilter] = useState('ALL');
 
   const api = 'http://localhost:3000';
   const authHeaders = useMemo<Record<string, string> | null>(
@@ -225,6 +236,68 @@ export function Ingressos() {
   const notify = (type: 'success' | 'error', text: string) => {
     setNotice({ type, text });
     setTimeout(() => setNotice(null), 4000);
+  };
+
+  const readFileAsDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Falha ao ler arquivo de imagem.'));
+      reader.readAsDataURL(file);
+    });
+
+  const compressImageToDataUrl = async (file: File): Promise<string> => {
+    if (!file.type.startsWith('image/')) {
+      throw new Error('Selecione um arquivo de imagem válido.');
+    }
+    const original = await readFileAsDataUrl(file);
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Não foi possível abrir a imagem.'));
+      image.src = original;
+    });
+    const maxWidth = 1200;
+    const maxHeight = 700;
+    const ratio = Math.min(1, maxWidth / img.width, maxHeight / img.height);
+    const width = Math.max(1, Math.round(img.width * ratio));
+    const height = Math.max(1, Math.round(img.height * ratio));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Falha ao processar imagem.');
+    ctx.drawImage(img, 0, 0, width, height);
+    const outputType = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+    return canvas.toDataURL(outputType, outputType === 'image/jpeg' ? 0.86 : undefined);
+  };
+
+  const handleNewTicketImageUpload = async (file: File | null) => {
+    if (!file) return;
+    setUploadingImageKey('new');
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      setNewTicket((prev) => ({ ...prev, imageUrl: dataUrl }));
+      notify('success', 'Imagem do ingresso carregada. Salve para aplicar.');
+    } catch (error: unknown) {
+      notify('error', `Falha no upload da imagem: ${getErrorMessage(error)}`);
+    } finally {
+      setUploadingImageKey(null);
+    }
+  };
+
+  const handleExistingTicketImageUpload = async (ticketId: string, file: File | null) => {
+    if (!file) return;
+    setUploadingImageKey(ticketId);
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      patchTicket(ticketId, 'imageUrl', dataUrl);
+      notify('success', 'Imagem do ingresso carregada. Clique em salvar.');
+    } catch (error: unknown) {
+      notify('error', `Falha no upload da imagem: ${getErrorMessage(error)}`);
+    } finally {
+      setUploadingImageKey(null);
+    }
   };
 
   const validateTicket = (ticket: NewTicket | TicketConfig) => {
@@ -451,6 +524,8 @@ export function Ingressos() {
           name: ticket.name.trim(),
           code: (ticket.code || '').trim() || null,
           category: (ticket.category || '').trim() || null,
+          imageUrl: (ticket.imageUrl || '').trim() || null,
+          imageFit: ticket.imageFit === 'COVER' ? 'COVER' : 'CONTAIN',
           description: (ticket.description || '').trim(),
           price: Number(ticket.price),
           serviceFee: Number(ticket.serviceFee),
@@ -502,6 +577,8 @@ export function Ingressos() {
           name: newTicket.name.trim(),
           code: newTicket.code.trim() || undefined,
           category: newTicket.category.trim() || undefined,
+          imageUrl: newTicket.imageUrl.trim() || undefined,
+          imageFit: newTicket.imageFit,
           description: newTicket.description.trim(),
           price: Number(newTicket.price),
           serviceFee: Number(newTicket.serviceFee),
@@ -679,12 +756,58 @@ export function Ingressos() {
     );
   };
 
+  const categoryOptions = useMemo(() => {
+    const values = new Set<string>();
+    tickets.forEach((ticket) => {
+      const category = (ticket.category || '').trim();
+      if (category) values.add(category);
+    });
+    return Array.from(values).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [tickets]);
+
+  const filteredTickets = useMemo(() => {
+    const query = searchTerm.trim().toLowerCase();
+    return tickets
+      .filter((ticket) => {
+        if (statusFilter === 'ACTIVE' && !ticket.isActive) return false;
+        if (statusFilter === 'INACTIVE' && ticket.isActive) return false;
+
+        if (channelFilter === 'PDV' && !ticket.allowPdv) return false;
+        if (channelFilter === 'SITE' && !ticket.allowSite) return false;
+        if (channelFilter === 'BOTH' && !(ticket.allowPdv && ticket.allowSite)) return false;
+        if (channelFilter === 'NONE' && (ticket.allowPdv || ticket.allowSite)) return false;
+
+        if (categoryFilter !== 'ALL') {
+          const currentCategory = (ticket.category || '').trim() || 'Sem categoria';
+          if (currentCategory !== categoryFilter) return false;
+        }
+
+        if (!query) return true;
+        const haystack = [
+          ticket.name,
+          ticket.code || '',
+          ticket.category || '',
+          ticket.description || '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        return haystack.includes(query);
+      })
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  }, [tickets, searchTerm, statusFilter, channelFilter, categoryFilter]);
+
+  const activeCount = useMemo(() => tickets.filter((ticket) => ticket.isActive).length, [tickets]);
+  const bothChannelsCount = useMemo(
+    () => tickets.filter((ticket) => ticket.allowPdv && ticket.allowSite).length,
+    [tickets]
+  );
+
   if (loading) {
-    return <div className="p-6 text-gray-600">Carregando configuracoes de ingressos...</div>;
+    return <div className="p-3 sm:p-4 md:p-6 text-gray-600">Carregando configuracoes de ingressos...</div>;
   }
 
   return (
-    <div className="p-6 space-y-6">
+    <div className="p-3 sm:p-4 md:p-6 space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-gray-800">Configurações de Ingressos</h1>
         <p className="text-sm text-gray-500 mt-1">
@@ -705,7 +828,8 @@ export function Ingressos() {
       )}
 
       <section className={card}>
-        <div className="flex flex-wrap gap-2">
+        <div className="overflow-x-auto pb-1">
+          <div className="flex w-max min-w-full gap-2">
           {[
             { id: 'novo', label: 'Novo Ingresso' },
             { id: 'catalogo', label: `Catálogo e Lotes (${tickets.length})` },
@@ -723,17 +847,18 @@ export function Ingressos() {
               {tab.label}
             </button>
           ))}
+          </div>
         </div>
       </section>
 
       {activeTab === 'novo' && (
       <section className={card}>
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <h2 className="text-lg font-semibold text-gray-800">Criar novo ingresso</h2>
           <button
             onClick={createTicket}
             disabled={creating}
-            className="bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 disabled:opacity-60 text-sm font-semibold"
+            className="bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 disabled:opacity-60 text-sm font-semibold w-full md:w-auto"
           >
             {creating ? 'Criando...' : 'Criar ingresso'}
           </button>
@@ -760,6 +885,44 @@ export function Ingressos() {
           <div>
             <label className={label}>Descricao</label>
             <input className={input} value={newTicket.description} onChange={(e) => setNewTicket({ ...newTicket, description: e.target.value })} />
+          </div>
+          <div className="lg:col-span-2">
+            <label className={label}>Imagem (URL)</label>
+            <input
+              className={input}
+              placeholder="https://... ou /branding/meia.png"
+              value={newTicket.imageUrl}
+              onChange={(e) => setNewTicket({ ...newTicket, imageUrl: e.target.value })}
+            />
+            <div className="mt-2 flex items-center gap-3">
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => void handleNewTicketImageUpload(e.target.files?.[0] || null)}
+                className="block w-full text-xs text-gray-600 file:mr-3 file:rounded-md file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-slate-700 hover:file:bg-slate-200"
+              />
+              {uploadingImageKey === 'new' && (
+                <span className="text-xs font-semibold text-cyan-700 whitespace-nowrap">Processando...</span>
+              )}
+            </div>
+            {newTicket.imageUrl && (
+              <img
+                src={newTicket.imageUrl}
+                alt="Preview novo ingresso"
+                className={`mt-2 h-16 w-28 rounded-md border border-gray-200 bg-gray-50 ${newTicket.imageFit === 'COVER' ? 'object-cover' : 'object-contain'} p-0.5`}
+              />
+            )}
+          </div>
+          <div>
+            <label className={label}>Ajuste da imagem</label>
+            <select
+              className={input}
+              value={newTicket.imageFit}
+              onChange={(e) => setNewTicket({ ...newTicket, imageFit: e.target.value as 'CONTAIN' | 'COVER' })}
+            >
+              <option value="CONTAIN">Encaixar (inteira)</option>
+              <option value="COVER">Preencher (pode cortar)</option>
+            </select>
           </div>
           <div>
             <label className={label}>Preco (R$)*</label>
@@ -825,16 +988,82 @@ export function Ingressos() {
 
       {activeTab === 'catalogo' && (
       <section className={card}>
-        <h2 className="text-lg font-semibold text-gray-800">Ingressos cadastrados</h2>
+        <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+          <h2 className="text-lg font-semibold text-gray-800">Ingressos cadastrados</h2>
+          <div className="text-xs text-gray-600">
+            {filteredTickets.length} de {tickets.length} exibidos | Ativos: {activeCount} | PDV+Site: {bothChannelsCount}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 rounded-lg border border-gray-200 bg-gray-50 p-3">
+          <div className="md:col-span-2">
+            <label className={label}>Pesquisa</label>
+            <input
+              className={input}
+              placeholder="Nome, codigo, categoria ou descricao"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className={label}>Status</label>
+            <select className={input} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as 'ALL' | 'ACTIVE' | 'INACTIVE')}>
+              <option value="ALL">Todos</option>
+              <option value="ACTIVE">Ativos</option>
+              <option value="INACTIVE">Inativos</option>
+            </select>
+          </div>
+          <div>
+            <label className={label}>Canal</label>
+            <select className={input} value={channelFilter} onChange={(e) => setChannelFilter(e.target.value as 'ALL' | 'PDV' | 'SITE' | 'BOTH' | 'NONE')}>
+              <option value="ALL">Todos</option>
+              <option value="PDV">Somente PDV</option>
+              <option value="SITE">Somente Site</option>
+              <option value="BOTH">PDV + Site</option>
+              <option value="NONE">Sem canal</option>
+            </select>
+          </div>
+          <div>
+            <label className={label}>Categoria</label>
+            <select className={input} value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)}>
+              <option value="ALL">Todas</option>
+              <option value="Sem categoria">Sem categoria</option>
+              {categoryOptions.map((category) => (
+                <option key={category} value={category}>
+                  {category}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex items-end">
+            <button
+              type="button"
+              onClick={() => {
+                setSearchTerm('');
+                setStatusFilter('ALL');
+                setChannelFilter('ALL');
+                setCategoryFilter('ALL');
+              }}
+              className="w-full bg-slate-700 text-white px-3 py-2 rounded-lg hover:bg-slate-800 text-sm font-semibold"
+            >
+              Limpar filtros
+            </button>
+          </div>
+        </div>
 
         {tickets.length === 0 && (
           <div className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-600">
             Nenhum ingresso cadastrado.
           </div>
         )}
+        {tickets.length > 0 && filteredTickets.length === 0 && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+            Nenhum ingresso encontrado para os filtros informados.
+          </div>
+        )}
 
         <div className="space-y-4">
-          {tickets.map((ticket) => (
+          {filteredTickets.map((ticket) => (
             <div key={ticket.id} className="border border-gray-200 rounded-xl p-4 space-y-3">
               {(() => {
                 const now = new Date();
@@ -900,6 +1129,44 @@ export function Ingressos() {
                 <div>
                   <label className={label}>Descricao</label>
                   <input className={input} value={ticket.description || ''} onChange={(e) => patchTicket(ticket.id, 'description', e.target.value)} />
+                </div>
+                <div className="lg:col-span-2">
+                  <label className={label}>Imagem (URL)</label>
+                  <input
+                    className={input}
+                    placeholder="https://... ou /branding/meia.png"
+                    value={ticket.imageUrl || ''}
+                    onChange={(e) => patchTicket(ticket.id, 'imageUrl', e.target.value)}
+                  />
+                  <div className="mt-2 flex items-center gap-3">
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => void handleExistingTicketImageUpload(ticket.id, e.target.files?.[0] || null)}
+                      className="block w-full text-xs text-gray-600 file:mr-3 file:rounded-md file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-slate-700 hover:file:bg-slate-200"
+                    />
+                    {uploadingImageKey === ticket.id && (
+                      <span className="text-xs font-semibold text-cyan-700 whitespace-nowrap">Processando...</span>
+                    )}
+                  </div>
+                  {!!ticket.imageUrl && (
+                    <img
+                      src={ticket.imageUrl}
+                      alt={`Preview ${ticket.name}`}
+                      className={`mt-2 h-16 w-28 rounded-md border border-gray-200 bg-gray-50 ${ticket.imageFit === 'COVER' ? 'object-cover' : 'object-contain'} p-0.5`}
+                    />
+                  )}
+                </div>
+                <div>
+                  <label className={label}>Ajuste da imagem</label>
+                  <select
+                    className={input}
+                    value={ticket.imageFit === 'COVER' ? 'COVER' : 'CONTAIN'}
+                    onChange={(e) => patchTicket(ticket.id, 'imageFit', e.target.value as 'CONTAIN' | 'COVER')}
+                  >
+                    <option value="CONTAIN">Encaixar (inteira)</option>
+                    <option value="COVER">Preencher (pode cortar)</option>
+                  </select>
                 </div>
                 <div>
                   <label className={label}>Preco (R$)</label>
