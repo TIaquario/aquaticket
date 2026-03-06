@@ -2247,3 +2247,55 @@ aquaticket/
 **Documentação gerada em:** 16/02/2026
 **Versão:** 1.0.0
 **Autor:** Equipe Aquário de Ubatuba
+
+---
+
+## Atualizacao Geral do Sistema (v1.0.2)
+
+### Resumo
+- Dashboard Admin atualizado com foco executivo e comparativo operacional.
+- Exportacao XLSX evoluida para multiabas e resumo gerencial.
+- Fluxo de release automatizado para versionamento e tag no GitHub.
+
+### Dashboard Admin (PDV)
+- Ranking de operadores com filtros de periodo: `Hoje`, `7 dias`, `30 dias`.
+- Comparacao de periodo atual vs periodo anterior por operador.
+- Colunas de analise:
+  - `delta_vendas`
+  - `delta_total`
+
+### Exportacao XLSX
+- Endpoint de exportacao customizada suporta multiplas abas em um unico arquivo:
+  - `RankingOperadores`
+  - `ResumoExecutivo`
+- Aba `ResumoExecutivo` inclui:
+  - Periodo
+  - Totais
+  - Destaques
+  - Top 3 por faturamento
+  - Top 3 por quantidade de vendas
+- Melhorias de apresentacao no XLSX:
+  - formatacao monetaria
+  - destaque visual de deltas (positivo/negativo)
+  - autofiltro e ajuste de colunas
+
+### Release e Versionamento
+- Versao atual: `1.0.2`
+- Script PowerShell para release:
+  - `scripts/release.ps1`
+- Exemplo de uso:
+
+```powershell
+.\scripts\release.ps1 -Version 1.0.3
+```
+
+- Para forcar atualizacao de tag existente:
+
+```powershell
+.\scripts\release.ps1 -Version 1.0.3 -ForceTag
+```
+
+### Referencias rapidas
+- `src/server.ts` (exportacao XLSX multiabas)
+- `pdv-frontend/src/pages/Admin.tsx` (ranking, comparativo e exportacao)
+- `scripts/release.ps1` (automacao de release)

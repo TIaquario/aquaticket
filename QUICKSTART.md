@@ -218,3 +218,15 @@ Para informações detalhadas, consulte:
 ---
 
 **Pronto! Sistema configurado e funcionando! 🎉**
+
+## Atualizacoes recentes (v1.0.2)
+
+- Dashboard Admin com ranking de operadores por periodo (`Hoje`, `7 dias`, `30 dias`) e comparacao com periodo anterior.
+- Exportacao XLSX do ranking com duas abas:
+  - `RankingOperadores`
+  - `ResumoExecutivo`
+- Script de release automatizada:
+
+```powershell
+.\scripts\release.ps1 -Version 1.0.3
+```

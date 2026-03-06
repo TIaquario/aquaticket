@@ -344,3 +344,16 @@ Para suporte, entre em contato com a equipe de TI do Aquário de Ubatuba.
 # Se a tag ja existir e precisar atualizar:
 .\scripts\release.ps1 -Version 1.0.3 -ForceTag
 ```
+
+## Atualizacao Geral (v1.0.2)
+
+Principais entregas da versao atual:
+- Dashboard Admin com ranking de operadores por periodo e deltas comparativos.
+- Exportacao XLSX com multiabas (`RankingOperadores` e `ResumoExecutivo`).
+- Resumo executivo com totais, destaques e top 3 operadores.
+- Script de release automatizada (`scripts/release.ps1`).
+
+Exemplo de release:
+```powershell
+.\scripts\release.ps1 -Version 1.0.3
+```
