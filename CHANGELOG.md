@@ -203,3 +203,35 @@ Este projeto segue [Semantic Versioning](https://semver.org/lang/pt-BR/):
 ---
 
 **Última atualização:** 16/02/2026
+
+## [1.0.2] - 2026-03-05
+
+### Modificado
+
+#### Dashboard Admin (PDV)
+- Ranking de operadores com filtros de periodo: `Hoje`, `7 dias`, `30 dias`.
+- Comparativo do periodo atual vs anterior por operador:
+  - `delta_vendas`
+  - `delta_total`
+- Atualizacao do card de ranking com leitura executiva para acompanhamento de desempenho.
+
+#### Exportacao XLSX
+- Exportacao do ranking de operadores com multiabas:
+  - `RankingOperadores`
+  - `ResumoExecutivo`
+- Aba `ResumoExecutivo` com blocos:
+  - Periodo
+  - Totais
+  - Destaques
+  - Top 3 operadores por faturamento
+  - Top 3 por quantidade de vendas
+- Melhorias visuais na planilha:
+  - formato monetario (`R$`) em campos financeiros
+  - destaque de deltas (verde positivo, vermelho negativo)
+  - autofiltro, ajuste de largura e linhas zebrada
+- Coluna tecnica de ordenacao removida do arquivo final exportado.
+
+#### Backend
+- Endpoint `POST /relatorios/catalogo/xlsx-custom` agora aceita payload com `sheets[]`
+  para gerar um unico XLSX com varias abas.
+- Mantida compatibilidade com o formato antigo (`data` unico).

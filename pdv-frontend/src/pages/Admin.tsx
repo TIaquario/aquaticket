@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+﻿import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { useAuth } from '../contexts/AuthContext';
@@ -95,6 +95,17 @@ interface AuditLogFallback {
   created_at: string;
 }
 
+interface OperadorRankingRow {
+  nome: string;
+  email: string;
+  role: string;
+  quantidadeVendas: number;
+  totalVendido: number;
+  quantidadeIngressos: number;
+}
+
+type RankingWindow = 'today' | '7d' | '30d';
+
 const card = 'bg-white rounded-xl border border-gray-200 shadow-sm p-5';
 const PDV_AUDIT_ACTIONS = new Set([
   'PDV_ORDER_CREATE',
@@ -136,25 +147,77 @@ const buildPdvSummaryFallback = (logs: AuditLogFallback[]): PdvAuditSummary => {
   };
 };
 
+const toDateOnly = (date: Date) => date.toISOString().slice(0, 10);
+
+const addDays = (date: Date, diffDays: number) => {
+  const next = new Date(date);
+  next.setDate(next.getDate() + diffDays);
+  return next;
+};
+
 export function Admin() {
   const { token } = useAuth();
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
   const [fiscalStatus, setFiscalStatus] = useState<FiscalStatus | null>(null);
   const [pdvAuditSummary, setPdvAuditSummary] = useState<PdvAuditSummary | null>(null);
   const [pdvAuditWarning, setPdvAuditWarning] = useState('');
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isToggling, setIsToggling] = useState(false);
   const [capacidadeInput, setCapacidadeInput] = useState('');
   const [metasCategoria, setMetasCategoria] = useState<Record<string, number>>({});
+  const [operatorWindow, setOperatorWindow] = useState<RankingWindow>('today');
+  const [operatorRanking, setOperatorRanking] = useState<OperadorRankingRow[]>([]);
+  const [operatorRankingPrev, setOperatorRankingPrev] = useState<OperadorRankingRow[]>([]);
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     if (!token) return;
     try {
-      const [metricsRes, fiscalRes] = await Promise.all([
+      const now = new Date();
+      const today = toDateOnly(now);
+      const getRangeByWindow = (windowMode: RankingWindow): {
+        currentStart: string;
+        currentEnd: string;
+        previousStart: string;
+        previousEnd: string;
+      } => {
+        if (windowMode === 'today') {
+          return {
+            currentStart: today,
+            currentEnd: today,
+            previousStart: toDateOnly(addDays(now, -1)),
+            previousEnd: toDateOnly(addDays(now, -1)),
+          };
+        }
+        if (windowMode === '7d') {
+          return {
+            currentStart: toDateOnly(addDays(now, -6)),
+            currentEnd: today,
+            previousStart: toDateOnly(addDays(now, -13)),
+            previousEnd: toDateOnly(addDays(now, -7)),
+          };
+        }
+        return {
+          currentStart: toDateOnly(addDays(now, -29)),
+          currentEnd: today,
+          previousStart: toDateOnly(addDays(now, -59)),
+          previousEnd: toDateOnly(addDays(now, -30)),
+        };
+      };
+
+      const range = getRangeByWindow(operatorWindow);
+
+      const [metricsRes, fiscalRes, operatorRes, operatorPrevRes] = await Promise.all([
         fetch('http://localhost:3000/dashboard/metrics', {
           headers: { Authorization: `Bearer ${token}` },
         }),
         fetch('http://localhost:3000/fiscal/status', {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        fetch(`http://localhost:3000/relatorios/vendas-operador?startDate=${range.currentStart}&endDate=${range.currentEnd}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        fetch(`http://localhost:3000/relatorios/vendas-operador?startDate=${range.previousStart}&endDate=${range.previousEnd}`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
       ]);
@@ -164,54 +227,58 @@ export function Admin() {
 
       const metricsData = await metricsRes.json();
       const fiscalData = await fiscalRes.json();
+      const operatorData = operatorRes.ok ? await operatorRes.json() : [];
+      const operatorPrevData = operatorPrevRes.ok ? await operatorPrevRes.json() : [];
 
       setMetrics(metricsData);
       setFiscalStatus(fiscalData);
+      setOperatorRanking(Array.isArray(operatorData) ? operatorData : []);
+      setOperatorRankingPrev(Array.isArray(operatorPrevData) ? operatorPrevData : []);
+      setLastUpdatedAt(new Date().toISOString());
       setPdvAuditWarning('');
       if (metricsData?.capacidadeMaxima) {
         setCapacidadeInput(metricsData.capacidadeMaxima.toString());
       }
 
       try {
-        const today = new Date().toISOString().slice(0, 10);
-        const summaryRes = await fetch(`http://localhost:3000/pdv/auditoria/resumo?startDate=${today}T00:00:00.000Z&endDate=${today}T23:59:59.999Z&limit=300`, {
+        const pdvSummaryRes = await fetch('http://localhost:3000/auditoria/pdv/summary?period=today', {
           headers: { Authorization: `Bearer ${token}` },
         });
-        if (summaryRes.ok) {
-          const summaryData = await summaryRes.json();
-          setPdvAuditSummary(summaryData);
-        } else if (summaryRes.status === 404) {
-          const logsRes = await fetch(`http://localhost:3000/system/audit/logs?startDate=${today}T00:00:00.000Z&endDate=${today}T23:59:59.999Z&limit=500`, {
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          if (!logsRes.ok) {
-            throw new Error('Falha no fallback de auditoria');
-          }
-          const logsData = await logsRes.json();
-          const logs = Array.isArray(logsData.logs) ? (logsData.logs as AuditLogFallback[]) : [];
-          setPdvAuditSummary(buildPdvSummaryFallback(logs));
-          setPdvAuditWarning('Resumo PDV em fallback (backend sem rota dedicada).');
+        if (pdvSummaryRes.ok) {
+          const summary = await pdvSummaryRes.json();
+          setPdvAuditSummary(summary);
         } else {
-          throw new Error(`Falha ao consultar resumo PDV (${summaryRes.status})`);
+          throw new Error(`status ${pdvSummaryRes.status}`);
         }
-      } catch (auditError) {
-        console.error('Erro ao carregar resumo de auditoria PDV:', auditError);
-        setPdvAuditSummary(null);
-        setPdvAuditWarning('Resumo PDV indisponivel no momento.');
+      } catch {
+        setPdvAuditWarning('Resumo PDV indisponivel; usando fallback de eventos do sistema.');
+        const fallbackRes = await fetch('http://localhost:3000/auditoria/sistema?days=1&limit=300', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (fallbackRes.ok) {
+          const fallbackData = await fallbackRes.json();
+          const logs = (fallbackData?.logs || []) as AuditLogFallback[];
+          setPdvAuditSummary(buildPdvSummaryFallback(logs));
+        } else {
+          setPdvAuditSummary({
+            totals: { total: 0, success: 0, failure: 0 },
+            byAction: [],
+          });
+        }
       }
     } catch (error) {
-      console.error('Erro ao buscar dados:', error);
+      console.error('Erro ao buscar dados do dashboard:', error);
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [token, operatorWindow]);
 
   useEffect(() => {
     if (!token) return;
     fetchData();
     const interval = setInterval(fetchData, 10000);
     return () => clearInterval(interval);
-  }, [token]);
+  }, [token, fetchData]);
 
   useEffect(() => {
     try {
@@ -256,7 +323,7 @@ export function Admin() {
     if (!token) return;
     const capacidade = parseInt(capacidadeInput, 10);
     if (!capacidade || capacidade <= 0) {
-      alert('Capacidade invalida');
+      alert('Capacidade inválida');
       return;
     }
     try {
@@ -317,15 +384,243 @@ export function Admin() {
   const falhasReimpressao = getFailures('PDV_ORDER_REPRINT');
   const falhasTotaisPdv = pdvAuditSummary?.totals.failure || 0;
   const hasCriticalOperationalIssue = falhasCaixa > 0 || falhasCancelamento > 0 || falhasVenda > 0;
+  const ticketMedio = metrics.vendasHoje.quantidade > 0 ? metrics.vendasHoje.total / metrics.vendasHoje.quantidade : 0;
+  const taxaOnline = metrics.vendasHoje.total > 0 ? (metrics.vendasOnline.total / metrics.vendasHoje.total) * 100 : 0;
+  const picoVendasHora = (() => {
+    const rows = metrics.vendasPorHora || [];
+    if (!rows.length) return null;
+    return [...rows].sort((a, b) => b.quantidade - a.quantidade)[0] || null;
+  })();
+  const getAtingimentoTone = (atingimento: number) => {
+    if (atingimento >= 100) return 'text-emerald-700';
+    if (atingimento >= 80) return 'text-amber-700';
+    return 'text-rose-700';
+  };
+
+  const getAtingimentoBadge = (atingimento: number) => {
+    if (atingimento >= 100) return { label: 'VERDE', cls: 'bg-emerald-100 text-emerald-700' };
+    if (atingimento >= 80) return { label: 'AMARELO', cls: 'bg-amber-100 text-amber-700' };
+    return { label: 'VERMELHO', cls: 'bg-rose-100 text-rose-700' };
+  };
+
+  const metasResumo = (() => {
+    const rows = metrics.vendasPorCategoria || [];
+    let verde = 0;
+    let amarelo = 0;
+    let vermelho = 0;
+    for (const row of rows) {
+      const meta = Number(metasCategoria[row.categoria] || 0);
+      if (meta <= 0) continue;
+      const atingimento = (Number(row.total || 0) / meta) * 100;
+      if (atingimento >= 100) verde += 1;
+      else if (atingimento >= 80) amarelo += 1;
+      else vermelho += 1;
+    }
+    return { verde, amarelo, vermelho };
+  })();
+
+  const operatorWindowLabel =
+    operatorWindow === 'today' ? 'Hoje' : operatorWindow === '7d' ? 'Ultimos 7 dias' : 'Ultimos 30 dias';
+  const operatorWindowShortLabel =
+    operatorWindow === 'today' ? 'ontem' : operatorWindow === '7d' ? '7 dias anteriores' : '30 dias anteriores';
+  const operatorPreviousByEmail = new Map(operatorRankingPrev.map((row) => [row.email, row]));
+  const renderDelta = (value: number, money = false) => {
+    if (value === 0) return <span className="text-slate-500">{money ? 'R$ 0.00' : '0'}</span>;
+    const positive = value > 0;
+    const cls = positive ? 'text-emerald-700' : 'text-rose-700';
+    const prefix = positive ? '+' : '';
+    return <span className={`font-semibold ${cls}`}>{prefix}{money ? `R$ ${value.toFixed(2)}` : value}</span>;
+  };
+
+  const exportOperatorRankingXlsx = async () => {
+    if (!token) return;
+    if (!operatorRanking.length) {
+      alert('Nao ha dados de operadores para exportar neste periodo.');
+      return;
+    }
+
+    const rows = operatorRanking.map((row, index) => {
+      const previous = operatorPreviousByEmail.get(row.email);
+      const deltaVendas = row.quantidadeVendas - (previous?.quantidadeVendas || 0);
+      const deltaTotal = row.totalVendido - (previous?.totalVendido || 0);
+      return {
+        posicao: index + 1,
+        periodo: operatorWindowLabel,
+        operador: row.nome,
+        email: row.email,
+        perfil: row.role,
+        vendas_periodo: row.quantidadeVendas,
+        ingressos_periodo: row.quantidadeIngressos,
+        total_periodo: Number(row.totalVendido.toFixed(2)),
+        vendas_periodo_anterior: previous?.quantidadeVendas || 0,
+        total_periodo_anterior: Number((previous?.totalVendido || 0).toFixed(2)),
+        delta_vendas: deltaVendas,
+        delta_total: Number(deltaTotal.toFixed(2)),
+      };
+    });
+
+    const totalVendas = operatorRanking.reduce((acc, row) => acc + row.quantidadeVendas, 0);
+    const totalIngressos = operatorRanking.reduce((acc, row) => acc + row.quantidadeIngressos, 0);
+    const totalFaturamento = operatorRanking.reduce((acc, row) => acc + row.totalVendido, 0);
+    const totalFaturamentoPrev = operatorRanking.reduce((acc, row) => {
+      const previous = operatorPreviousByEmail.get(row.email);
+      return acc + (previous?.totalVendido || 0);
+    }, 0);
+    const ticketMedioOperador = totalVendas > 0 ? totalFaturamento / totalVendas : 0;
+    const maiorAlta = rows.reduce((best, row) => (row.delta_total > best.delta_total ? row : best), rows[0]);
+    const maiorQueda = rows.reduce((best, row) => (row.delta_total < best.delta_total ? row : best), rows[0]);
+    const top3Rows = rows
+      .slice()
+      .sort((a, b) => b.total_periodo - a.total_periodo)
+      .slice(0, 3);
+    const top3ByVendasRows = rows
+      .slice()
+      .sort((a, b) => b.vendas_periodo - a.vendas_periodo)
+      .slice(0, 3);
+
+    const resumoRows: Array<Record<string, string | number>> = [];
+    let ordem = 1;
+    const addResumoRow = (row: Record<string, string | number>) => {
+      resumoRows.push({ ordem, ...row });
+      ordem += 1;
+    };
+    const addBlankLine = () => addResumoRow({ secao: '', indicador: '', valor: '' });
+
+    addResumoRow({ secao: 'Periodo', indicador: 'Selecionado', valor: operatorWindowLabel });
+    addResumoRow({ secao: 'Periodo', indicador: 'Comparacao', valor: operatorWindowShortLabel });
+    addBlankLine();
+
+    addResumoRow({ secao: 'Totais', indicador: 'Operadores no ranking', valor: operatorRanking.length });
+    addResumoRow({ secao: 'Totais', indicador: 'Vendas', valor: totalVendas });
+    addResumoRow({ secao: 'Totais', indicador: 'Ingressos', valor: totalIngressos });
+    addResumoRow({ secao: 'Totais', indicador: 'Faturamento periodo', valor: Number(totalFaturamento.toFixed(2)) });
+    addResumoRow({ secao: 'Totais', indicador: 'Faturamento periodo anterior', valor: Number(totalFaturamentoPrev.toFixed(2)) });
+    addResumoRow({ secao: 'Totais', indicador: 'Delta faturamento', valor: Number((totalFaturamento - totalFaturamentoPrev).toFixed(2)) });
+    addResumoRow({ secao: 'Totais', indicador: 'Ticket medio por venda', valor: Number(ticketMedioOperador.toFixed(2)) });
+    addBlankLine();
+
+    addResumoRow({ secao: 'Destaques', indicador: 'Maior alta', valor: `${maiorAlta.operador} (${Number(maiorAlta.delta_total).toFixed(2)})` });
+    addResumoRow({ secao: 'Destaques', indicador: 'Maior queda', valor: `${maiorQueda.operador} (${Number(maiorQueda.delta_total).toFixed(2)})` });
+    addBlankLine();
+
+    top3Rows.forEach((row, index) => {
+      addResumoRow({
+        secao: 'Top 3 Operadores',
+        indicador: `#${index + 1} ${row.operador}`,
+        valor: Number(row.total_periodo.toFixed(2)),
+        vendas: row.vendas_periodo,
+        delta_total: Number(row.delta_total.toFixed(2)),
+      });
+    });
+    addBlankLine();
+
+    top3ByVendasRows.forEach((row, index) => {
+      addResumoRow({
+        secao: 'Top 3 por Vendas',
+        indicador: `#${index + 1} ${row.operador}`,
+        valor: row.vendas_periodo,
+        faturamento: Number(row.total_periodo.toFixed(2)),
+        delta_total: Number(row.delta_total.toFixed(2)),
+      });
+    });
+
+    const resumoExportRows = resumoRows
+      .slice()
+      .sort((a, b) => Number(a.ordem || 0) - Number(b.ordem || 0))
+      .map((row) => {
+        const cleanRow = { ...row };
+        delete cleanRow.ordem;
+        return cleanRow;
+      });
+
+    const payload = {
+      filename: `ranking_operadores_${operatorWindow}_${new Date().toISOString().slice(0, 10)}.xlsx`,
+      sheets: [
+        { sheetName: 'RankingOperadores', data: rows },
+        { sheetName: 'ResumoExecutivo', data: resumoExportRows },
+      ],
+    };
+
+    try {
+      const response = await fetch('http://localhost:3000/relatorios/catalogo/xlsx-custom', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) {
+        throw new Error('Falha ao exportar XLSX do ranking de operadores.');
+      }
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = payload.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (error) {
+      console.error('Erro ao exportar XLSX de ranking de operadores:', error);
+      alert('Falha ao exportar XLSX do ranking de operadores.');
+    }
+  };
 
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
       <header className={card}>
-        <h1 className="text-2xl font-bold text-slate-900">Dashboard Executivo</h1>
-        <p className="text-sm text-slate-600">Visao consolidada do sistema com controles operacionais e fiscais.</p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-bold text-slate-900">Dashboard Executivo</h1>
+            <p className="text-sm text-slate-600">Visao consolidada do sistema com controles operacionais e fiscais.</p>
+            <p className="mt-1 text-xs text-slate-500">
+              Atualizado: {lastUpdatedAt ? new Date(lastUpdatedAt).toLocaleString('pt-BR') : 'aguardando'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void fetchData()}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Atualizar agora
+          </button>
+        </div>
       </header>
 
       <main className="space-y-4">
+        <section className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-5">
+          <article className={card}>
+            <p className="text-xs uppercase text-slate-500">Receita hoje</p>
+            <p className="mt-1 text-2xl font-extrabold text-emerald-700">R$ {metrics.vendasHoje.total.toFixed(2)}</p>
+            <p className="mt-1 text-xs text-slate-500">{metrics.vendasHoje.quantidade} pedidos pagos</p>
+          </article>
+          <article className={card}>
+            <p className="text-xs uppercase text-slate-500">Ticket medio</p>
+            <p className="mt-1 text-2xl font-extrabold text-slate-900">R$ {ticketMedio.toFixed(2)}</p>
+            <p className="mt-1 text-xs text-slate-500">Baseado nas vendas de hoje</p>
+          </article>
+          <article className={card}>
+            <p className="text-xs uppercase text-slate-500">Canal online</p>
+            <p className="mt-1 text-2xl font-extrabold text-blue-700">{taxaOnline.toFixed(1)}%</p>
+            <p className="mt-1 text-xs text-slate-500">R$ {metrics.vendasOnline.total.toFixed(2)}</p>
+          </article>
+          <article className={card}>
+            <p className="text-xs uppercase text-slate-500">Canal fisico</p>
+            <p className="mt-1 text-2xl font-extrabold text-violet-700">{(100 - taxaOnline).toFixed(1)}%</p>
+            <p className="mt-1 text-xs text-slate-500">R$ {metrics.vendasFisica.total.toFixed(2)}</p>
+          </article>
+          <article className={card}>
+            <p className="text-xs uppercase text-slate-500">Pico de vendas/hora</p>
+            <p className="mt-1 text-2xl font-extrabold text-slate-900">
+              {picoVendasHora ? `${String(picoVendasHora.hora).padStart(2, '0')}h` : '--'}
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              {picoVendasHora ? `${picoVendasHora.quantidade} pedidos` : 'Sem dados hoje'}
+            </p>
+          </article>
+        </section>
         <section className={card}>
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <h2 className="text-lg font-semibold text-slate-900">Alertas Operacionais do PDV (hoje)</h2>
@@ -471,6 +766,89 @@ export function Admin() {
             </div>
           </div>
         </section>
+        <section className={card}>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold text-slate-900">Ranking de operadores ({operatorWindowLabel.toLowerCase()})</h2>
+            <div className="flex items-center gap-2">
+              <div className="inline-flex overflow-hidden rounded-lg border border-slate-300 bg-white text-sm">
+                <button
+                  type="button"
+                  onClick={() => setOperatorWindow('today')}
+                  className={`px-3 py-1.5 font-semibold ${operatorWindow === 'today' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'}`}
+                >
+                  Hoje
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOperatorWindow('7d')}
+                  className={`border-l border-slate-300 px-3 py-1.5 font-semibold ${operatorWindow === '7d' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'}`}
+                >
+                  7 dias
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOperatorWindow('30d')}
+                  className={`border-l border-slate-300 px-3 py-1.5 font-semibold ${operatorWindow === '30d' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'}`}
+                >
+                  30 dias
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => void exportOperatorRankingXlsx()}
+                disabled={!operatorRanking.length}
+                className="rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                Exportar XLSX
+              </button>
+            </div>
+          </div>
+          <div className="overflow-x-auto rounded-lg border border-slate-200">
+            <table className="min-w-full text-sm">
+              <thead className="bg-slate-100">
+                <tr>
+                  <th className="px-3 py-2 text-left">Operador</th>
+                  <th className="px-3 py-2 text-left">Perfil</th>
+                  <th className="px-3 py-2 text-right">Vendas</th>
+                  <th className="px-3 py-2 text-right">Delta vendas</th>
+                  <th className="px-3 py-2 text-right">Ingressos</th>
+                  <th className="px-3 py-2 text-right">Total vendido</th>
+                  <th className="px-3 py-2 text-right">Delta total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {operatorRanking.length === 0 ? (
+                  <tr className="border-t border-slate-200">
+                    <td className="px-3 py-3 text-slate-500" colSpan={7}>Sem movimentacao de operadores no periodo selecionado.</td>
+                  </tr>
+                ) : (
+                  operatorRanking.slice(0, 10).map((row, index) => {
+                    const previous = operatorPreviousByEmail.get(row.email);
+                    const deltaVendas = row.quantidadeVendas - (previous?.quantidadeVendas || 0);
+                    const deltaTotal = row.totalVendido - (previous?.totalVendido || 0);
+                    return (
+                      <tr key={`${row.email}_${index}`} className="border-t border-slate-200">
+                        <td className="px-3 py-2 font-semibold text-slate-800">
+                          #{index + 1} {row.nome}
+                          <span className="ml-2 text-xs font-normal text-slate-500">({row.email})</span>
+                        </td>
+                        <td className="px-3 py-2 text-slate-700">{row.role}</td>
+                        <td className="px-3 py-2 text-right font-semibold">{row.quantidadeVendas}</td>
+                        <td className="px-3 py-2 text-right">{renderDelta(deltaVendas)}</td>
+                        <td className="px-3 py-2 text-right">{row.quantidadeIngressos}</td>
+                        <td className="px-3 py-2 text-right font-bold text-emerald-700">R$ {row.totalVendido.toFixed(2)}</td>
+                        <td className="px-3 py-2 text-right">{renderDelta(deltaTotal, true)}</td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-2 text-xs text-slate-500">
+            Comparativo de desempenho versus {operatorWindowShortLabel}.
+          </p>
+        </section>
 
         <section className={card}>
           <h2 className="text-lg font-semibold text-slate-900 mb-3">KPIs por categoria (hoje)</h2>
@@ -523,6 +901,11 @@ export function Admin() {
 
         <section className={card}>
           <h2 className="text-lg font-semibold text-slate-900 mb-3">Meta x realizado por categoria</h2>
+          <div className="mb-3 flex flex-wrap gap-2 text-xs font-semibold">
+            <span className="rounded bg-emerald-100 px-2 py-1 text-emerald-700">Verde: {metasResumo.verde}</span>
+            <span className="rounded bg-amber-100 px-2 py-1 text-amber-700">Amarelo: {metasResumo.amarelo}</span>
+            <span className="rounded bg-rose-100 px-2 py-1 text-rose-700">Vermelho: {metasResumo.vermelho}</span>
+          </div>
           {metrics.vendasPorCategoria?.length ? (
             <div className="overflow-x-auto rounded-lg border border-slate-200">
               <table className="min-w-full text-sm">
@@ -540,6 +923,7 @@ export function Admin() {
                     const meta = Number(metasCategoria[row.categoria] || 0);
                     const realizado = Number(row.total || 0);
                     const atingimento = meta > 0 ? (realizado / meta) * 100 : 0;
+                    const badge = getAtingimentoBadge(atingimento);
                     const desvio = realizado - meta;
                     return (
                       <tr key={`meta-${row.categoria}`} className="border-t border-slate-200">
@@ -561,8 +945,8 @@ export function Admin() {
                           />
                         </td>
                         <td className="px-3 py-2 text-right font-semibold">R$ {realizado.toFixed(2)}</td>
-                        <td className={`px-3 py-2 text-right font-semibold ${atingimento >= 100 ? 'text-emerald-700' : 'text-amber-700'}`}>
-                          {meta > 0 ? `${atingimento.toFixed(2)}%` : '-'}
+                        <td className={`px-3 py-2 text-right font-semibold ${meta > 0 ? getAtingimentoTone(atingimento) : 'text-slate-500'}`}>
+                          {meta > 0 ? `${atingimento.toFixed(2)}%` : '-'} {meta > 0 ? <span className={`ml-2 rounded px-1.5 py-0.5 text-[10px] font-bold ${badge.cls}`}>{badge.label}</span> : null}
                         </td>
                         <td className={`px-3 py-2 text-right font-semibold ${desvio >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
                           R$ {desvio.toFixed(2)}
@@ -581,7 +965,7 @@ export function Admin() {
         </section>
 
         <section className={card}>
-          <h2 className="text-lg font-semibold text-slate-900 mb-3">Alertas automáticos</h2>
+          <h2 className="text-lg font-semibold text-slate-900 mb-3">Alertas automÃ¡ticos</h2>
           <div className="space-y-3">
             {(metrics.alertasExecutivos?.mixCategoria || []).length > 0 ? (
               (metrics.alertasExecutivos?.mixCategoria || []).map((alerta) => (
@@ -699,3 +1083,6 @@ export function Admin() {
     </div>
   );
 }
+
+
+

@@ -1,10 +1,12 @@
-import 'dotenv/config';
+﻿import 'dotenv/config';
 import fastify from 'fastify';
 import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
+import fastifyRateLimit from '@fastify/rate-limit';
 import path from 'path';
 import fs from 'fs';
 import * as crypto from 'crypto';
+import ExcelJS from 'exceljs';
 import { Server } from 'socket.io';
 import { prisma } from './lib/prisma';
 import { AccessControlEngine } from './services/access/AccessControlEngine';
@@ -150,6 +152,70 @@ const toStoredDateKey = (date: Date): string => {
   return `${y}-${m}-${d}`;
 };
 
+const parsePgTextArray = (value: unknown): string[] => {
+  if (Array.isArray(value)) {
+    return value.map((v) => String(v || '').trim()).filter(Boolean);
+  }
+  if (typeof value !== 'string') return [];
+  const text = value.trim();
+  if (!text.startsWith('{') || !text.endsWith('}')) return [];
+  const inner = text.slice(1, -1).trim();
+  if (!inner) return [];
+  return inner
+    .split(',')
+    .map((entry) => entry.replace(/^"+|"+$/g, '').trim())
+    .filter(Boolean);
+};
+
+const PAYMENT_METHODS_ALLOWED = ['PIX', 'CREDITO', 'DEBITO', 'DINHEIRO'] as const;
+type PaymentMethodAllowed = (typeof PAYMENT_METHODS_ALLOWED)[number];
+let operationalPaymentColumnsEnsured = false;
+
+const normalizePaymentMethodValue = (value: string): PaymentMethodAllowed | null => {
+  const normalized = String(value || '').trim().toUpperCase();
+  if (normalized === 'CREDIT') return 'CREDITO';
+  if (normalized === 'DEBIT') return 'DEBITO';
+  if (normalized === 'CASH') return 'DINHEIRO';
+  if (PAYMENT_METHODS_ALLOWED.includes(normalized as PaymentMethodAllowed)) {
+    return normalized as PaymentMethodAllowed;
+  }
+  return null;
+};
+
+const ensureOperationalPaymentColumns = async () => {
+  if (operationalPaymentColumnsEnsured) return;
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE "OperationalSettings"
+    ADD COLUMN IF NOT EXISTS pdv_payment_methods_enabled TEXT[] NOT NULL DEFAULT '{"PIX","DINHEIRO","CREDITO","DEBITO"}'
+  `);
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE "OperationalSettings"
+    ADD COLUMN IF NOT EXISTS site_payment_methods_enabled TEXT[] NOT NULL DEFAULT '{"PIX","CREDITO","DEBITO"}'
+  `);
+  operationalPaymentColumnsEnsured = true;
+};
+
+const getEnabledPaymentMethodsForChannel = async (
+  channel: 'PDV' | 'SITE'
+): Promise<PaymentMethodAllowed[]> => {
+  await ensureOperationalPaymentColumns();
+  const column = channel === 'PDV' ? 'pdv_payment_methods_enabled' : 'site_payment_methods_enabled';
+  const fallback: PaymentMethodAllowed[] =
+    channel === 'PDV' ? ['PIX', 'DINHEIRO', 'CREDITO', 'DEBITO'] : ['PIX', 'CREDITO', 'DEBITO'];
+  try {
+    const rows = await prisma.$queryRawUnsafe<Array<{ methods: unknown }>>(
+      `SELECT ${column} AS methods FROM "OperationalSettings" ORDER BY "updatedAt" DESC LIMIT 1`
+    );
+    const methods = parsePgTextArray(rows[0]?.methods)
+      .map((entry) => normalizePaymentMethodValue(entry))
+      .filter((entry): entry is PaymentMethodAllowed => !!entry);
+    if (methods.length === 0) return fallback;
+    return [...new Set(methods)];
+  } catch {
+    return fallback;
+  }
+};
+
 const isDateInRange = (date: Date, start?: Date | null, end?: Date | null): boolean => {
   const currentDateKey = toLocalDateKey(date);
   const startDateKey = start ? toStoredDateKey(start) : null;
@@ -157,6 +223,14 @@ const isDateInRange = (date: Date, start?: Date | null, end?: Date | null): bool
   if (startDateKey && currentDateKey < startDateKey) return false;
   if (endDateKey && currentDateKey > endDateKey) return false;
   return true;
+};
+
+const extractPaymentTransactionId = (fiscalData: unknown): string | null => {
+  if (!fiscalData || typeof fiscalData !== 'object' || Array.isArray(fiscalData)) return null;
+  const raw = (fiscalData as Record<string, unknown>).paymentTransactionId;
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim();
+  return value || null;
 };
 
 const isTimeInRange = (date: Date, openingTime: string, closingTime: string): boolean => {
@@ -179,6 +253,16 @@ const isPdvOperationalOpen = async (at: Date = new Date()): Promise<boolean> => 
     : [0, 1, 2, 3, 4, 5, 6];
   if (!openDays.includes(at.getDay())) return false;
   if (!isDateInRange(at, settings.pdvStartDate, settings.pdvEndDate)) return false;
+  try {
+    const blockedRows = await prisma.$queryRawUnsafe<Array<{ blocked_dates_pdv: unknown }>>(
+      `SELECT blocked_dates_pdv FROM "OperationalSettings" WHERE id = $1 LIMIT 1`,
+      settings.id
+    );
+    const blockedDates = parsePgTextArray(blockedRows[0]?.blocked_dates_pdv);
+    if (blockedDates.includes(toLocalDateKey(at))) return false;
+  } catch {
+    // Fallback: se a coluna ainda nao existir, ignora bloqueio especifico por data.
+  }
   return isTimeInRange(at, settings.openingTime, settings.closingTime);
 };
 
@@ -242,6 +326,407 @@ const csvEscape = (value: unknown): string => {
     return `"${text.replace(/"/g, '""')}"`;
   }
   return text;
+};
+
+const toCsvFromRows = (input: unknown): string => {
+  const rows = Array.isArray(input) ? input : [input];
+  if (!rows.length) return '';
+
+  const normalized: Record<string, unknown>[] = rows.map((row) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) {
+      return { value: row };
+    }
+    return row as Record<string, unknown>;
+  });
+
+  const headers = Array.from(
+    new Set(normalized.flatMap((row) => Object.keys(row)))
+  );
+  if (!headers.length) return '';
+
+  const lines = [headers.map(csvEscape).join(',')];
+  for (const row of normalized) {
+    const line = headers
+      .map((header) => {
+        const raw = row[header];
+        if (raw === null || raw === undefined) return '';
+        if (raw instanceof Date) return csvEscape(raw.toISOString());
+        if (typeof raw === 'object') return csvEscape(JSON.stringify(raw));
+        return csvEscape(raw);
+      })
+      .join(',');
+    lines.push(line);
+  }
+  return lines.join('\n');
+};
+
+const prettifyHeader = (key: string): string =>
+  String(key || '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+
+const flattenRowForXlsx = (row: Record<string, unknown>): Record<string, unknown> => {
+  const flat: Record<string, unknown> = {};
+  Object.entries(row).forEach(([key, value]) => {
+    if (
+      value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      !(value instanceof Date)
+    ) {
+      Object.entries(value as Record<string, unknown>).forEach(([innerKey, innerValue]) => {
+        flat[`${key}_${innerKey}`] = innerValue;
+      });
+      return;
+    }
+    flat[key] = value;
+  });
+  return flat;
+};
+
+const toXlsxBufferFromRows = async (input: unknown, sheetName = 'Relatorio'): Promise<Buffer> => {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'AquaTicket';
+  workbook.lastModifiedBy = 'AquaTicket';
+  workbook.created = new Date();
+  workbook.modified = new Date();
+
+  const rowsRaw = Array.isArray(input) ? input : [input];
+  const normalizedRows: Record<string, unknown>[] = rowsRaw.map((row) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) {
+      return { valor: row };
+    }
+    return flattenRowForXlsx(row as Record<string, unknown>);
+  });
+
+  const onlyObj = input && typeof input === 'object' && !Array.isArray(input)
+    ? (input as Record<string, unknown>)
+    : null;
+  const hasResumoShape = !!onlyObj && onlyObj.kpis && Array.isArray(onlyObj.serie);
+
+  if (hasResumoShape) {
+    const ws = workbook.addWorksheet((sheetName || 'Resumo de vendas').slice(0, 31));
+    ws.views = [{ state: 'frozen', ySplit: 8 }];
+
+    const kpis = onlyObj!.kpis as Record<string, unknown>;
+    const serie = (onlyObj!.serie as Array<Record<string, unknown>>).map((row) => flattenRowForXlsx(row));
+    const periodoObj = (onlyObj!.periodo && typeof onlyObj!.periodo === 'object')
+      ? (onlyObj!.periodo as Record<string, unknown>)
+      : null;
+
+    const titleRow = ws.addRow(['Resumo de vendas']);
+    ws.mergeCells(`A${titleRow.number}:H${titleRow.number}`);
+    titleRow.font = { bold: true, size: 16, color: { argb: 'FF0F172A' } };
+
+    const periodoTexto = periodoObj
+      ? `PerÃ­odo: ${String(periodoObj.inicio || '-') } atÃ© ${String(periodoObj.fim || '-')}`
+      : '';
+    if (periodoTexto) {
+      const pRow = ws.addRow([periodoTexto]);
+      ws.mergeCells(`A${pRow.number}:H${pRow.number}`);
+      pRow.font = { size: 11, color: { argb: 'FF334155' } };
+    } else {
+      ws.addRow([]);
+    }
+
+    ws.addRow([]);
+    const kpiHeader = ws.addRow(['KPI', 'Valor']);
+    kpiHeader.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    kpiHeader.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+
+    Object.entries(kpis).forEach(([key, value]) => {
+      ws.addRow([prettifyHeader(key), value]);
+    });
+
+    ws.addRow([]);
+    const serieHeaders = Array.from(new Set(serie.flatMap((row) => Object.keys(row))));
+    if (serieHeaders.length > 0) {
+      const headerRow = ws.addRow(serieHeaders.map(prettifyHeader));
+      headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      headerRow.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FF0F172A' },
+      };
+
+      serie.forEach((row) => {
+        const values = serieHeaders.map((header) => {
+          const raw = row[header];
+          if (raw === null || raw === undefined) return '';
+          if (raw instanceof Date) return raw;
+          return raw;
+        });
+        ws.addRow(values);
+      });
+
+      ws.autoFilter = {
+        from: { row: headerRow.number, column: 1 },
+        to: { row: headerRow.number, column: serieHeaders.length },
+      };
+    }
+
+    ws.columns.forEach((col, index) => {
+      let maxLength = 12;
+      if (typeof col.eachCell === 'function') {
+        col.eachCell({ includeEmpty: true }, (cell) => {
+          const text = cell.value == null ? '' : String(cell.value);
+          maxLength = Math.max(maxLength, text.length);
+        });
+      }
+      col.width = Math.min(Math.max(maxLength + 2, 12), 48);
+
+      const header = String(ws.getRow(1).getCell(index + 1).value || '').toLowerCase();
+      if (
+        header.includes('total') ||
+        header.includes('valor') ||
+        header.includes('ticket') ||
+        header.includes('receita')
+      ) {
+        col.numFmt = '"R$" #,##0.00';
+      }
+    });
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    return Buffer.from(buffer);
+  }
+
+  const dataRows = hasResumoShape
+    ? (onlyObj!.serie as Array<Record<string, unknown>>).map((row) => flattenRowForXlsx(row))
+    : normalizedRows;
+  const headers = Array.from(new Set(dataRows.flatMap((row) => Object.keys(row))));
+  const worksheet = workbook.addWorksheet((sheetName || 'Relatorio').slice(0, 31));
+  worksheet.views = [{ state: 'frozen', ySplit: 1 }];
+
+  if (headers.length === 0) {
+    worksheet.addRow(['Sem dados']);
+  } else {
+    worksheet.addRow(headers.map(prettifyHeader));
+    const headerRow = worksheet.getRow(1);
+    headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    headerRow.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FF0F172A' },
+    };
+    headerRow.alignment = { vertical: 'middle', horizontal: 'center' };
+    headerRow.height = 24;
+
+    dataRows.forEach((row) => {
+      const values = headers.map((header) => {
+        const raw = row[header];
+        if (raw === null || raw === undefined) return '';
+        if (raw instanceof Date) return raw;
+        if (typeof raw === 'object') return JSON.stringify(raw);
+        return raw;
+      });
+      worksheet.addRow(values);
+    });
+
+    worksheet.autoFilter = {
+      from: { row: 1, column: 1 },
+      to: { row: 1, column: headers.length },
+    };
+
+    headers.forEach((header, index) => {
+      const col = worksheet.getColumn(index + 1);
+      const lower = header.toLowerCase();
+      let maxLength = prettifyHeader(header).length;
+      col.eachCell({ includeEmpty: true }, (cell) => {
+        const text = cell.value == null ? '' : String(cell.value);
+        maxLength = Math.max(maxLength, text.length);
+      });
+      col.width = Math.min(Math.max(maxLength + 2, 12), 46);
+
+      if (lower.includes('total') || lower.includes('valor') || lower.includes('ticket') || lower.includes('receita')) {
+        col.numFmt = '"R$" #,##0.00';
+        col.alignment = { horizontal: 'right' };
+      } else if (lower.includes('percent') || lower.includes('pct')) {
+        col.numFmt = '0.00%';
+        col.alignment = { horizontal: 'right' };
+      } else if (lower.includes('data') || lower.includes('periodo') || lower.includes('period')) {
+        col.alignment = { horizontal: 'center' };
+      } else if (lower.includes('quantidade') || lower.includes('qtd') || lower.includes('count')) {
+        col.alignment = { horizontal: 'center' };
+      }
+    });
+
+    for (let i = 2; i <= worksheet.rowCount; i++) {
+      if (i % 2 === 0) {
+        worksheet.getRow(i).fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: 'FFF8FAFC' },
+        };
+      }
+    }
+  }
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  return Buffer.from(buffer);
+};
+
+const toXlsxBufferFromSheets = async (
+  sheets: Array<{ sheetName?: string; data: unknown }>
+): Promise<Buffer> => {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'AquaTicket';
+  workbook.lastModifiedBy = 'AquaTicket';
+  workbook.created = new Date();
+  workbook.modified = new Date();
+
+  const usedNames = new Set<string>();
+  const uniqueSheetName = (raw: string): string => {
+    const base = (raw || 'Relatorio').slice(0, 31) || 'Relatorio';
+    let candidate = base;
+    let index = 1;
+    while (usedNames.has(candidate)) {
+      const suffix = `_${index}`;
+      candidate = `${base.slice(0, Math.max(1, 31 - suffix.length))}${suffix}`;
+      index += 1;
+    }
+    usedNames.add(candidate);
+    return candidate;
+  };
+
+  for (const sheet of sheets) {
+    const rowsRaw = Array.isArray(sheet.data) ? sheet.data : [sheet.data];
+    const normalizedRows: Record<string, unknown>[] = rowsRaw.map((row) => {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) {
+        return { valor: row };
+      }
+      return flattenRowForXlsx(row as Record<string, unknown>);
+    });
+
+    const ws = workbook.addWorksheet(uniqueSheetName(sheet.sheetName || 'Relatorio'));
+    const allKeys = Array.from(
+      normalizedRows.reduce((acc, row) => {
+        Object.keys(row).forEach((key) => acc.add(key));
+        return acc;
+      }, new Set<string>())
+    );
+
+    if (allKeys.length === 0) {
+      ws.addRow(['Sem dados']);
+      continue;
+    }
+
+    const headers = allKeys.map((key) => prettifyHeader(key));
+    ws.addRow(headers);
+    const headerRow = ws.getRow(1);
+    headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    headerRow.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FF1E293B' },
+    };
+
+    normalizedRows.forEach((row) => {
+      ws.addRow(allKeys.map((key) => row[key] ?? ''));
+    });
+
+    ws.autoFilter = {
+      from: { row: 1, column: 1 },
+      to: { row: 1, column: headers.length },
+    };
+
+    const parseNumericCell = (value: unknown): number | null => {
+      if (typeof value === 'number' && Number.isFinite(value)) return value;
+      if (typeof value !== 'string') return null;
+      const normalized = value.replace(/[^\d,.-]+/g, '').replace(',', '.');
+      const parsed = Number(normalized);
+      return Number.isFinite(parsed) ? parsed : null;
+    };
+
+    const deltaColumnIndexes: number[] = [];
+    ws.columns.forEach((column) => {
+      if (!column) return;
+      const index = Number(column.number ?? 0);
+      if (!Number.isFinite(index) || index <= 0) return;
+      const key = allKeys[index - 1] || '';
+      const lower = key.toLowerCase();
+      let maxLength = 12;
+      column.eachCell?.({ includeEmpty: true }, (cell) => {
+        const len = String(cell.value ?? '').length;
+        if (len > maxLength) maxLength = len;
+      });
+      column.width = Math.min(Math.max(maxLength + 2, 12), 60);
+
+      if (
+        lower.includes('total') ||
+        lower.includes('valor') ||
+        lower.includes('faturamento') ||
+        lower.includes('ticket')
+      ) {
+        column.numFmt = '"R$" #,##0.00';
+        column.alignment = { horizontal: 'right' };
+      } else if (lower.includes('delta') && lower.includes('vendas')) {
+        column.alignment = { horizontal: 'right' };
+      } else if (
+        lower.includes('quantidade') ||
+        lower.includes('qtd') ||
+        lower.includes('posicao') ||
+        lower.includes('vendas') ||
+        lower.includes('ingressos')
+      ) {
+        column.alignment = { horizontal: 'right' };
+      } else if (lower.includes('periodo') || lower.includes('perfil') || lower.includes('operador')) {
+        column.alignment = { horizontal: 'left' };
+      }
+
+      if (lower.includes('delta')) {
+        deltaColumnIndexes.push(index);
+      }
+    });
+
+    for (let rowIndex = 2; rowIndex <= ws.rowCount; rowIndex += 1) {
+      if (rowIndex % 2 === 0) {
+        ws.getRow(rowIndex).fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: 'FFF8FAFC' },
+        };
+      }
+      for (const colIndex of deltaColumnIndexes) {
+        const cell = ws.getRow(rowIndex).getCell(colIndex);
+        const num = parseNumericCell(cell.value);
+        if (num === null) continue;
+        if (num > 0) {
+          cell.font = { ...(cell.font || {}), color: { argb: 'FF047857' }, bold: true };
+        } else if (num < 0) {
+          cell.font = { ...(cell.font || {}), color: { argb: 'FFBE123C' }, bold: true };
+        } else {
+          cell.font = { ...(cell.font || {}), color: { argb: 'FF64748B' } };
+        }
+      }
+    }
+
+    if ((sheet.sheetName || '').toLowerCase().includes('resumoexecutivo')) {
+      const indicadorIndex = allKeys.indexOf('indicador') + 1;
+      const valorIndex = allKeys.indexOf('valor') + 1;
+      if (indicadorIndex > 0 && valorIndex > 0) {
+        for (let rowIndex = 2; rowIndex <= ws.rowCount; rowIndex += 1) {
+          const indicador = String(ws.getRow(rowIndex).getCell(indicadorIndex).value || '').toLowerCase();
+          if (!indicador.includes('delta')) continue;
+          const valueCell = ws.getRow(rowIndex).getCell(valorIndex);
+          const num = parseNumericCell(valueCell.value);
+          if (num === null) continue;
+          if (num > 0) {
+            valueCell.font = { ...(valueCell.font || {}), color: { argb: 'FF047857' }, bold: true };
+          } else if (num < 0) {
+            valueCell.font = { ...(valueCell.font || {}), color: { argb: 'FFBE123C' }, bold: true };
+          } else {
+            valueCell.font = { ...(valueCell.font || {}), color: { argb: 'FF64748B' } };
+          }
+        }
+      }
+    }
+  }
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  return Buffer.from(buffer);
 };
 
 type PaymentMethodCanonical = 'PIX' | 'CREDITO' | 'DEBITO' | 'DINHEIRO' | 'OUTROS';
@@ -334,23 +819,38 @@ const fiscalQueue = new Queue('fiscalQueue', { connection: { host: 'localhost', 
 
 // Registrar o plugin de CORS
 server.register(cors, {
-  origin: '*', // Em produção, restrinja para o domínio do seu frontend
+  origin: '*', // Em produÃ§Ã£o, restrinja para o domÃ­nio do seu frontend
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key', 'x-idempotency-key'],
   credentials: true,
 });
 
-// Registrar plugin para servir arquivos estáticos (relatórios)
+const apiRateLimitMax = parseNonNegativeEnvNumber(process.env.API_RATE_LIMIT_MAX, 240);
+const apiRateLimitWindowMs = parseNonNegativeEnvNumber(process.env.API_RATE_LIMIT_WINDOW_MS, 60_000);
+
+server.register(fastifyRateLimit, {
+  global: true,
+  max: apiRateLimitMax,
+  timeWindow: apiRateLimitWindowMs,
+  allowList: ['127.0.0.1', '::1'],
+  errorResponseBuilder: (_request, context) => ({
+    statusCode: 429,
+    error: 'Too Many Requests',
+    message: `Limite de ${context.max} requisicoes em ${Math.ceil(apiRateLimitWindowMs / 1000)}s excedido.`,
+  }),
+});
+
+// Registrar plugin para servir arquivos estÃ¡ticos (relatÃ³rios)
 server.register(fastifyStatic, {
   root: path.join(process.cwd(), 'reports'),
   prefix: '/reports/files/',
 });
 
-// Registrar rotas públicas da API
-// Rotas públicas (site e e-commerce)
+// Registrar rotas pÃºblicas da API
+// Rotas pÃºblicas (site e e-commerce)
 server.register(publicRoutes);
 
-// Rotas de configurações
+// Rotas de configuraÃ§Ãµes
 server.register(settingsRoutes);
 
 // Configurar Socket.IO para WebSocket
@@ -371,9 +871,61 @@ server.ready().then(() => {
   });
 });
 
-// Tipagens para as requisições
+// Tipagens para as requisiÃ§Ãµes
 interface CheckInBody {
   qrCodeToken: string;
+}
+
+const CHECKIN_TIMEZONE = process.env.CHECKIN_TIMEZONE?.trim() || 'America/Sao_Paulo';
+
+const localDateKey = (value: Date): string => {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: CHECKIN_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(value);
+};
+
+async function resolvePurchaseDate(ticketInstanceId: string, ticketData?: any): Promise<Date | null> {
+  const fromCache = ticketData?.orderCreatedAt || ticketData?.purchaseDate || ticketData?.createdAt;
+  if (typeof fromCache === 'string') {
+    const parsed = new Date(fromCache);
+    if (!Number.isNaN(parsed.getTime())) return parsed;
+  }
+
+  const fromDb = await prisma.ticketInstance.findUnique({
+    where: { id: ticketInstanceId },
+    select: {
+      OrderItem: {
+        select: {
+          Order: {
+            select: {
+              createdAt: true,
+            },
+          },
+        },
+      },
+    },
+  });
+
+  return fromDb?.OrderItem?.Order?.createdAt || null;
+}
+
+function isSamePurchaseDay(purchaseDate: Date, now = new Date()): boolean {
+  return localDateKey(purchaseDate) === localDateKey(now);
+}
+
+function toOperatorFriendlyCheckInMessage(rawMessage?: string): string {
+  const message = String(rawMessage || '').trim();
+  if (!message) return 'Erro ao processar check-in.';
+  if (/valido apenas na data da compra/i.test(message)) {
+    return 'Ingresso vencido: valido apenas no dia da compra.';
+  }
+  if (/qr code invalido|token_invalido|invalido ou expirado/i.test(message)) {
+    return 'QR Code invalido ou expirado.';
+  }
+  return message;
 }
 
 async function resolveTicketInstanceIdFromQr(rawQrCodeToken: string): Promise<{ ticketInstanceId: string; source: string }> {
@@ -382,11 +934,17 @@ async function resolveTicketInstanceIdFromQr(rawQrCodeToken: string): Promise<{ 
     throw new Error('QR Code token nao fornecido.');
   }
 
-  try {
-    const verified = accessControl.verifyTicketToken(input);
-    return { ticketInstanceId: verified.ticketInstanceId, source: 'jwt-or-id' };
-  } catch {
-    // Fallback por lookup direto em qrCode abaixo.
+  const looksLikeDirectInstanceId = /^[a-z0-9]{20,40}$/i.test(input);
+  const looksLikeJwt = /[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.test(input);
+  const shouldAttemptJwtVerification = looksLikeDirectInstanceId || looksLikeJwt || /^bearer\s+/i.test(input);
+
+  if (shouldAttemptJwtVerification) {
+    try {
+      const verified = accessControl.verifyTicketToken(input);
+      return { ticketInstanceId: verified.ticketInstanceId, source: 'jwt-or-id' };
+    } catch {
+      // Fallback por lookup direto em qrCode abaixo.
+    }
   }
 
   const candidates = new Set<string>();
@@ -424,9 +982,14 @@ interface OrderItemRequest {
 
 interface CreateOrderBody {
   items: OrderItemRequest[];
-  userId: string; // Em um sistema real, isso viria do token de autenticação do operador
+  userId: string; // Em um sistema real, isso viria do token de autenticaÃ§Ã£o do operador
   paymentMethod: string;
   transactionId?: string;
+  splitPayments?: Array<{
+    paymentMethod: string;
+    amount: number;
+    transactionId?: string;
+  }>;
 }
 
 interface CreateCortesiaBody {
@@ -435,9 +998,9 @@ interface CreateCortesiaBody {
   observacao: string;
 }
 
-// ==================== ROTAS DE AUTENTICAÇÃO ====================
+// ==================== ROTAS DE AUTENTICAÃ‡ÃƒO ====================
 
-// POST /login - Login público
+// POST /login - Login pÃºblico
 server.post('/login', async (request, reply) => {
   const { email, password } = request.body as any;
   try {
@@ -448,7 +1011,7 @@ server.post('/login', async (request, reply) => {
   }
 });
 
-// GET /me - Dados do usuário logado
+// GET /me - Dados do usuÃ¡rio logado
 server.get('/me', { preHandler: authenticateToken }, async (request, reply) => {
   try {
     const user = await AuthService.getUserById(request.user!.userId);
@@ -480,9 +1043,43 @@ server.get('/catraca/monitor/events', { preHandler: [authenticateToken, requireG
   const query = (request.query || {}) as { limit?: string };
   const parsedLimit = Number(query.limit || 100);
   const limit = Number.isFinite(parsedLimit) ? parsedLimit : 100;
+  const parseTxHex = (raw: string) => {
+    const match = String(raw || '').match(/^TX_HEX:([0-9A-F]+)$/i);
+    if (!match?.[1]) return null;
+    const hex = match[1].toUpperCase();
+    if (hex.length < 24 || hex.slice(0, 2) !== '02') return { hex, valid: false };
+    const buf = Buffer.from(hex, 'hex');
+    const size = buf.readUInt16LE(1);
+    const destinationId = buf.readUInt16LE(3);
+    const subDestination = buf[5];
+    const sourceId = buf.readUInt16LE(6);
+    const commandRaw = buf.readUInt16LE(8);
+    const command = commandRaw.toString(16).toUpperCase().padStart(4, '0');
+    const headerChecksum = buf[10];
+    const payloadHex = size > 0 && buf.length >= 12 + size ? buf.subarray(12, 12 + size).toString('hex').toUpperCase() : '';
+    const payloadChecksum = size > 0 && buf.length > 12 + size ? buf[12 + size] : null;
+    return {
+      hex,
+      valid: true,
+      stx: buf[0],
+      size,
+      destinationId,
+      subDestination,
+      sourceId,
+      command,
+      headerChecksum,
+      payloadHex,
+      payloadChecksum,
+      etx: buf[11],
+    };
+  };
+  const events = catracaMonitorServer.getRecentEvents(limit).map((event) => ({
+    ...event,
+    parsed: parseTxHex(event.raw),
+  }));
   return reply.status(200).send({
     monitor: catracaMonitorServer.getStatus(),
-    events: catracaMonitorServer.getRecentEvents(limit),
+    events,
     fetchedAt: new Date().toISOString(),
   });
 });
@@ -505,26 +1102,57 @@ server.post('/catraca/test-release', { preHandler: [authenticateToken, requireAd
     ticketName?: string;
     orderId?: string;
     remainingUses?: number;
+    mode?: 'technical' | 'real';
   };
 
+  const mode = body.mode === 'real' ? 'real' : 'technical';
   const ticketInstanceId = (body.ticketInstanceId || `manual_${Date.now()}`).trim();
-  const qrCodeToken = (body.qrCodeToken || `manual_token_${Date.now()}`).trim();
+  const qrCodeToken =
+    mode === 'real'
+      ? (body.qrCodeToken || `manual_token_${Date.now()}`).trim()
+      : 'TESTE_TECNICO';
 
   try {
     const result = await catracaService.releaseAccess({
       ticketInstanceId,
       qrCodeToken,
-      ticketName: body.ticketName || 'Teste manual',
+      ticketName: body.ticketName || (mode === 'real' ? 'Teste manual (real)' : 'Teste tecnico (sem validar QR)'),
       orderId: body.orderId || null,
       remainingUses: Number.isFinite(Number(body.remainingUses)) ? Number(body.remainingUses) : undefined,
     });
+    return reply.status(result.success ? 200 : 502).send({
+      ...result,
+      mode,
+      message:
+        mode === 'technical'
+          ? `${result.message} (modo tecnico sem validacao de QR)`
+          : result.message,
+    });
+  } catch (error) {
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /catraca/test-raw-hex - Envia comando hexadecimal bruto para depuracao de protocolo
+server.post('/catraca/test-raw-hex', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = (request.body || {}) as { hex?: string; host?: string; port?: number };
+  const hex = String(body.hex || '').trim();
+  if (!hex) {
+    return reply.status(400).send({ error: 'Campo "hex" e obrigatorio.' });
+  }
+
+  const host = body.host ? String(body.host).trim() : undefined;
+  const port = Number.isFinite(Number(body.port)) ? Number(body.port) : undefined;
+
+  try {
+    const result = await catracaService.sendRawHex(hex, { host, port });
     return reply.status(result.success ? 200 : 502).send(result);
   } catch (error) {
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// POST /users - Criar usuário (apenas ADMIN)
+// POST /users - Criar usuÃ¡rio (apenas ADMIN)
 server.post('/users', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const { email, name, password, role } = request.body as any;
   try {
@@ -535,7 +1163,7 @@ server.post('/users', { preHandler: [authenticateToken, requireAdmin] }, async (
   }
 });
 
-// GET /users - Listar usuários (apenas ADMIN)
+// GET /users - Listar usuÃ¡rios (apenas ADMIN)
 server.get('/users', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
     const users = await AuthService.listUsers();
@@ -545,7 +1173,7 @@ server.get('/users', { preHandler: [authenticateToken, requireAdmin] }, async (r
   }
 });
 
-// PATCH /users/:id/status - Ativar/desativar usuário (apenas ADMIN)
+// PATCH /users/:id/status - Ativar/desativar usuÃ¡rio (apenas ADMIN)
 server.patch('/users/:id/status', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const { id } = request.params as any;
   const { isActive } = request.body as any;
@@ -635,7 +1263,7 @@ server.post('/change-password', { preHandler: authenticateToken }, async (reques
   }
 });
 
-// ==================== ROTAS PÚBLICAS ====================
+// ==================== ROTAS PÃšBLICAS ====================
 
 // Endpoint para buscar as categorias de ingresso (novo)
 server.get('/ticket-categories', async (request, reply) => {
@@ -674,7 +1302,7 @@ server.get('/ticket-categories', async (request, reply) => {
   }
 });
 
-// Endpoint para Métricas em Tempo Real
+// Endpoint para MÃ©tricas em Tempo Real
 server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
     const today = new Date();
@@ -712,13 +1340,13 @@ server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin]
       where: { status: 'ABERTO' },
     });
 
-    // Buscar usuário E-commerce
+    // Buscar usuÃ¡rio E-commerce
     const ecommerceUser = await prisma.user.findUnique({
       where: { email: 'ecommerce@aquaticket.com' },
       select: { id: true }
     });
 
-    // Métricas de vendas online vs física
+    // MÃ©tricas de vendas online vs fÃ­sica
     let vendasOnline = { total: 0, quantidade: 0 };
     let vendasFisica = { total: 0, quantidade: 0 };
     let vendasPorCategoria: Array<{
@@ -904,7 +1532,7 @@ server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin]
     });
   } catch (error) {
     server.log.error(error);
-    return reply.status(500).send({ error: 'Falha ao buscar métricas.' });
+    return reply.status(500).send({ error: 'Falha ao buscar mÃ©tricas.' });
   }
 });
 
@@ -922,7 +1550,7 @@ server.get('/pdv/status', { preHandler: [authenticateToken, requireCashier] }, a
   }
 });
 
-// Endpoint para Log de Transmissão SEFAZ
+// Endpoint para Log de TransmissÃ£o SEFAZ
 server.get('/fiscal/status', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
     const movimentacoes = await prisma.movimentacaoFiscal.findMany({
@@ -1022,7 +1650,7 @@ server.post<{ Body: { movimentacaoId: string; numeroNfse: string } }>('/fiscal/m
     const { movimentacaoId, numeroNfse } = request.body;
     
     if (!movimentacaoId || !numeroNfse) {
-      return reply.status(400).send({ error: 'Dados inválidos.' });
+      return reply.status(400).send({ error: 'Dados invÃ¡lidos.' });
     }
 
     await prisma.movimentacaoFiscal.update({
@@ -1056,12 +1684,12 @@ server.post<{ Body: { pausar: boolean } }>('/dashboard/toggle-vendas', { preHand
   }
 });
 
-// Endpoint para Atualizar Capacidade Máxima
+// Endpoint para Atualizar Capacidade MÃ¡xima
 server.post<{ Body: { capacidade: number } }>('/dashboard/capacidade', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
     const { capacidade } = request.body;
     if (!capacidade || capacidade <= 0) {
-      return reply.status(400).send({ error: 'Capacidade inválida.' });
+      return reply.status(400).send({ error: 'Capacidade invÃ¡lida.' });
     }
     await redis.set('capacidade:maxima', capacidade.toString());
     return reply.status(200).send({ success: true, capacidade });
@@ -1076,7 +1704,7 @@ server.post<{ Body: { capacidade: number } }>('/dashboard/capacidade', { preHand
 server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
   const { qrCodeToken } = request.body;
   if (!qrCodeToken) {
-    return reply.status(400).send({ error: 'QR Code token não fornecido.' });
+    return reply.status(400).send({ error: 'QR Code token nÃ£o fornecido.' });
   }
   
   try {
@@ -1106,7 +1734,7 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
         isRedisAvailable = false;
       }
     } catch (redisError) {
-      server.log.warn(`Redis indisponível: ${(redisError as Error).message}. Usando fallback PostgreSQL.`);
+      server.log.warn(`Redis indisponÃ­vel: ${(redisError as Error).message}. Usando fallback PostgreSQL.`);
       isRedisAvailable = false;
     }
 
@@ -1118,26 +1746,40 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
         include: {
           OrderItem: {
             include: {
-              Ticket: true
+              Ticket: true,
+              Order: {
+                select: {
+                  createdAt: true,
+                },
+              },
             }
           }
         }
       });
 
       if (!instance) {
-        return reply.status(404).send({ success: false, message: 'Ingresso inválido ou não encontrado.' });
+        return reply.status(404).send({ success: false, message: 'Ingresso invÃ¡lido ou nÃ£o encontrado.' });
       }
 
       if (instance.status === 'INVALID') {
-        return reply.status(403).send({ success: false, message: 'Ingresso cancelado ou inválido.' });
+        return reply.status(403).send({ success: false, message: 'Ingresso cancelado ou invÃ¡lido.' });
       }
 
       if (instance.usedCount >= instance.maxUses) {
         return reply.status(409).send({ 
           success: false, 
-          message: `Ingresso totalmente utilizado. Última entrada: ${instance.checkInAt?.toLocaleString('pt-BR') || 'N/A'}`,
+          message: `Ingresso totalmente utilizado. Ãšltima entrada: ${instance.checkInAt?.toLocaleString('pt-BR') || 'N/A'}`,
           usedCount: instance.usedCount,
           maxUses: instance.maxUses
+        });
+      }
+
+
+      const purchaseDateFallback = instance.OrderItem?.Order?.createdAt || null;
+      if (!purchaseDateFallback || !isSamePurchaseDay(purchaseDateFallback)) {
+        return reply.status(403).send({
+          success: false,
+          message: 'Ingresso expirado para portaria: valido apenas na data da compra.',
         });
       }
 
@@ -1207,7 +1849,7 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
         ? ` Aviso catraca: ${catracaResultFallback.message}`
         : '';
 
-      // Emitir evento WebSocket para fallback também
+      // Emitir evento WebSocket para fallback tambÃ©m
       if (io) {
         io.emit('check-in', {
           success: true,
@@ -1234,14 +1876,22 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
     }
 
     if (ticketData.status !== 'VALID_TO_ENTER') {
-      return reply.status(409).send({ success: false, message: 'Ingresso já totalmente utilizado.' });
+      return reply.status(409).send({ success: false, message: 'Ingresso jÃ¡ totalmente utilizado.' });
+    }
+
+    const purchaseDate = await resolvePurchaseDate(ticketInstanceId, ticketData);
+    if (!purchaseDate || !isSamePurchaseDay(purchaseDate)) {
+      return reply.status(403).send({
+        success: false,
+        message: 'Ingresso expirado para portaria: valido apenas na data da compra.',
+      });
     }
 
     if (currentUsedCount >= ticketData.maxUses) {
       await redis.set(redisKey, JSON.stringify({ ...ticketData, status: 'USED' }));
       return reply.status(409).send({ 
         success: false, 
-        message: `Ingresso totalmente utilizado (${currentUsedCount}/${ticketData.maxUses} entradas já usadas).` 
+        message: `Ingresso totalmente utilizado (${currentUsedCount}/${ticketData.maxUses} entradas jÃ¡ usadas).` 
       });
     }
 
@@ -1329,20 +1979,13 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
 
 // Endpoint para CRIAR VENDA (novo)
 server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
-  const { items, userId, paymentMethod, transactionId } = request.body;
+  const { items, userId, paymentMethod, transactionId, splitPayments } = request.body;
 
   if (!items || items.length === 0 || !userId) {
     return reply.status(400).send({ error: 'Dados do pedido invalidos.' });
   }
 
-  if (!paymentMethod) {
-    return reply.status(400).send({ error: 'Forma de pagamento e obrigatoria.' });
-  }
-
-  const normalizedPaymentMethod = paymentMethod.toUpperCase();
-  if (!Object.values(PaymentMethod).includes(normalizedPaymentMethod as PaymentMethod)) {
-    return reply.status(400).send({ error: 'Forma de pagamento invalida.' });
-  }
+  const enabledPdvMethods = await getEnabledPaymentMethodsForChannel('PDV');
 
   const vendasPausadas = await redis.get('vendas:pausadas') === 'true';
   if (vendasPausadas) {
@@ -1396,20 +2039,63 @@ server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateTok
 
     const total = preparedItems.reduce((acc, item) => acc + item.unitPrice * item.quantity, 0);
 
-    const paymentMethodEnum = normalizedPaymentMethod as PaymentMethod;
+    const rawParts =
+      Array.isArray(splitPayments) && splitPayments.length > 0
+        ? splitPayments
+        : [{ paymentMethod, amount: total, transactionId }];
 
-    if (paymentMethodEnum !== PaymentMethod.CASH) {
-      if (!transactionId?.trim()) {
+    if (!rawParts.length || rawParts.length > 2) {
+      return reply.status(400).send({ error: 'Informe 1 ou 2 formas de pagamento.' });
+    }
+
+    const paymentParts = rawParts.map((part) => {
+      const normalized = normalizePaymentMethodValue(String(part.paymentMethod || ''));
+      if (!normalized) {
+        throw new Error('Forma de pagamento invalida.');
+      }
+      if (!enabledPdvMethods.includes(normalized)) {
+        throw new Error(`Forma de pagamento ${normalized} desabilitada para o PDV.`);
+      }
+      const amount = Number(part.amount);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        throw new Error('Valor da forma de pagamento invalido.');
+      }
+      return {
+        method: normalized,
+        amount: Number(amount.toFixed(2)),
+        transactionId: String(part.transactionId || '').trim() || undefined,
+      };
+    });
+
+    const totalPayments = Number(paymentParts.reduce((acc, p) => acc + p.amount, 0).toFixed(2));
+    if (Math.abs(totalPayments - Number(total.toFixed(2))) > 0.01) {
+      return reply.status(400).send({
+        error: `Soma dos pagamentos (${totalPayments.toFixed(2)}) difere do total da venda (${total.toFixed(2)}).`,
+      });
+    }
+
+    const seenTx = new Set<string>();
+    for (const part of paymentParts) {
+      const paymentMethodEnum = part.method as PaymentMethod;
+      if (paymentMethodEnum === PaymentMethod.CASH) {
+        continue;
+      }
+
+      if (!part.transactionId) {
         return reply.status(400).send({
-          error: 'transactionId e obrigatorio para pagamentos eletronicos.',
+          error: `transactionId e obrigatorio para ${part.method}.`,
         });
       }
 
-      const validation = await paymentService.validateTransactionForCapture(
-        transactionId,
-        total
-      );
+      if (seenTx.has(part.transactionId)) {
+        return reply.status(400).send({ error: 'transactionId duplicado no pagamento dividido.' });
+      }
+      seenTx.add(part.transactionId);
 
+      const validation = await paymentService.validateTransactionForCapture(
+        part.transactionId,
+        part.amount
+      );
       if (!validation.valid) {
         return reply.status(409).send({
           error: `Pagamento nao apto para captura: ${validation.message}`,
@@ -1417,7 +2103,7 @@ server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateTok
         });
       }
 
-      const orchestrated = await paymentService.getOrchestratedPayment(transactionId);
+      const orchestrated = await paymentService.getOrchestratedPayment(part.transactionId);
       if (
         orchestrated?.capturedAt &&
         orchestrated.orderId &&
@@ -1442,10 +2128,9 @@ server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateTok
       const existingByFiscalData = await prisma.$queryRaw<Array<{ order_id: string }>>`
         SELECT t."orderId" AS order_id
         FROM "Transaction" t
-        WHERE t."fiscalData"->>'paymentTransactionId' = ${transactionId}
+        WHERE t."fiscalData"->>'paymentTransactionId' = ${part.transactionId}
         LIMIT 1
       `;
-
       if (existingByFiscalData[0]?.order_id) {
         return reply.status(409).send({
           error: `Pagamento ja utilizado no pedido ${existingByFiscalData[0].order_id}.`,
@@ -1470,17 +2155,17 @@ server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateTok
             })),
           },
           Transaction: {
-            create: {
-              paymentMethod: paymentMethodEnum,
-              amount: total,
+            create: paymentParts.map((part) => ({
+              paymentMethod: part.method,
+              amount: part.amount,
               status: 'APPROVED',
-              fiscalData: transactionId
+              fiscalData: part.transactionId
                 ? {
-                    paymentTransactionId: transactionId,
+                    paymentTransactionId: part.transactionId,
                     source: 'payment_orchestrator',
                   }
                 : undefined,
-            },
+            })),
           },
         },
         include: { OrderItem: true, Transaction: true },
@@ -1513,15 +2198,24 @@ server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateTok
       return newOrder;
     });
 
-    if (transactionId) {
+    for (const part of paymentParts) {
+      if (!part.transactionId) continue;
+      const paymentMethodEnum = part.method as PaymentMethod;
+      const dbTransaction = order.Transaction.find((tx) => {
+        const fiscal =
+          tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+            ? (tx.fiscalData as Record<string, unknown>)
+            : null;
+        return String(fiscal?.paymentTransactionId || '') === part.transactionId;
+      });
       await paymentService.capturePaymentForOrder({
-        transactionId,
+        transactionId: part.transactionId,
         orderId: order.id,
         method: paymentMethodEnum,
-        amount: total,
+        amount: part.amount,
         metadata: {
           userId,
-          dbTransactionId: order.Transaction[0]?.id,
+          dbTransactionId: dbTransaction?.id,
         },
       });
     }
@@ -1533,7 +2227,8 @@ server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateTok
       entityId: order.id,
       details: {
         userId,
-        paymentMethod: paymentMethodEnum,
+        paymentMethod: paymentParts.length === 1 ? paymentParts[0].method : 'SPLIT',
+        splitPayments: paymentParts,
         total: Number(total.toFixed(2)),
         items: preparedItems.map((item) => ({
           ticketId: item.ticket.id,
@@ -1560,7 +2255,8 @@ server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateTok
       status: 'FAILURE',
       details: {
         userId,
-        paymentMethod,
+        paymentMethod: paymentMethod || null,
+        splitPayments: splitPayments || null,
         transactionId: transactionId || null,
         error: message,
       },
@@ -1700,22 +2396,22 @@ server.post<{ Body: CreateCortesiaBody }>('/cortesia', { preHandler: [authentica
   const { ticketId, quantity, observacao } = request.body;
 
   if (!ticketId || !quantity || quantity <= 0) {
-    return reply.status(400).send({ error: 'Dados inválidos para gerar cortesia.' });
+    return reply.status(400).send({ error: 'Dados invÃ¡lidos para gerar cortesia.' });
   }
 
   try {
-    server.log.info({ ticketId, quantity, observacao }, 'Iniciando geração de cortesia');
+    server.log.info({ ticketId, quantity, observacao }, 'Iniciando geraÃ§Ã£o de cortesia');
 
     const ticketDetail = await prisma.ticket.findUnique({
       where: { id: ticketId }
     });
 
     if (!ticketDetail) {
-      server.log.warn({ ticketId }, 'Tipo de ingresso não encontrado');
-      return reply.status(404).send({ error: 'Tipo de ingresso não encontrado.' });
+      server.log.warn({ ticketId }, 'Tipo de ingresso nÃ£o encontrado');
+      return reply.status(404).send({ error: 'Tipo de ingresso nÃ£o encontrado.' });
     }
 
-    // Garantir que existe um usuário de sistema para cortesias
+    // Garantir que existe um usuÃ¡rio de sistema para cortesias
     let systemUser = await prisma.user.findUnique({
       where: { email: 'sistema@cortesia.local' }
     });
@@ -1730,7 +2426,7 @@ server.post<{ Body: CreateCortesiaBody }>('/cortesia', { preHandler: [authentica
           role: 'ADMIN'
         }
       });
-      server.log.info('Usuário de sistema criado para cortesias');
+      server.log.info('UsuÃ¡rio de sistema criado para cortesias');
     }
 
     const ticketsPerUnit = ticketDetail.ticketsPerUnit || 1;
@@ -1809,10 +2505,10 @@ server.post<{ Body: CreateCortesiaBody }>('/cortesia', { preHandler: [authentica
 });
 
 
-// Endpoint para RELATÓRIO DE CORTESIAS
+// Endpoint para RELATÃ“RIO DE CORTESIAS
 server.get('/relatorio/cortesias', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
-    // Buscar usuário de sistema de cortesias
+    // Buscar usuÃ¡rio de sistema de cortesias
     const systemUser = await prisma.user.findUnique({
       where: { email: 'sistema@cortesia.local' }
     });
@@ -1878,9 +2574,9 @@ server.get('/relatorio/cortesias', { preHandler: [authenticateToken, requireAdmi
 
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Erro desconhecido';
-    server.log.error({ error }, `Erro ao gerar relatório de cortesias: ${errorMessage}`);
+    server.log.error({ error }, `Erro ao gerar relatÃ³rio de cortesias: ${errorMessage}`);
     return reply.status(500).send({ 
-      error: 'Falha ao gerar relatório de cortesias.' 
+      error: 'Falha ao gerar relatÃ³rio de cortesias.' 
     });
   }
 });
@@ -1888,7 +2584,7 @@ server.get('/relatorio/cortesias', { preHandler: [authenticateToken, requireAdmi
 
 // ==================== ROTAS DE CANCELAMENTO ====================
 
-// GET /orders/:id/cancel-info - Buscar informações para confirmação de cancelamento
+// GET /orders/:id/cancel-info - Buscar informaÃ§Ãµes para confirmaÃ§Ã£o de cancelamento
 server.get('/orders/:id/cancel-info', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const { id } = request.params as { id: string };
   try {
@@ -1917,7 +2613,7 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
   }
   
   if (!reason || reason.trim() === '') {
-    return reply.status(400).send({ error: 'Motivo do cancelamento é obrigatório' });
+    return reply.status(400).send({ error: 'Motivo do cancelamento Ã© obrigatÃ³rio' });
   }
   if (effectivePermissions.requirements.managerPasswordForCancelOrder && (!adminPassword || adminPassword.trim() === '')) {
     return reply.status(400).send({ error: 'Senha gerencial obrigatoria para cancelar pedido' });
@@ -2135,10 +2831,15 @@ server.post('/caixa/abrir', { preHandler: [authenticateToken, requireCashier] },
     return reply.status(403).send({ error: 'Perfil sem permissao para abrir caixa.' });
   }
 
-  const { observacoes, suprimentoAbertura } = request.body as {
+  const { observacoes, suprimentoAbertura, climaAbertura } = request.body as {
     observacoes?: string;
     suprimentoAbertura?: number | string;
+    climaAbertura?: string;
   };
+  const climaNormalizado = String(climaAbertura || '').trim().toUpperCase();
+  if (!['SOL', 'CHUVA'].includes(climaNormalizado)) {
+    return reply.status(400).send({ error: 'Informe o clima atual na abertura (SOL ou CHUVA).' });
+  }
   const suprimentoInicial = Number(suprimentoAbertura ?? 0);
   if (!Number.isFinite(suprimentoInicial) || suprimentoInicial < 0) {
     return reply.status(400).send({ error: 'Suprimento de abertura invalido.' });
@@ -2151,17 +2852,33 @@ server.post('/caixa/abrir', { preHandler: [authenticateToken, requireCashier] },
     });
   }
   try {
-    const caixa = await FechamentoCaixaService.abrirCaixa(request.user!.userId, observacoes, suprimentoInicial);
+    const observacoesComClima = [
+      `Clima abertura: ${climaNormalizado}`,
+      String(observacoes || '').trim(),
+    ]
+      .filter(Boolean)
+      .join(' | ');
+
+    const caixa = await FechamentoCaixaService.abrirCaixa(
+      request.user!.userId,
+      observacoesComClima,
+      suprimentoInicial
+    );
     await auditRequest(request, {
       action: 'CAIXA_ABRIR',
       entityType: 'CAIXA',
       entityId: caixa.id,
-      details: { observacoes: observacoes || null, suprimentoAbertura: suprimentoInicial },
+      details: {
+        observacoes: observacoes || null,
+        suprimentoAbertura: suprimentoInicial,
+        climaAbertura: climaNormalizado,
+      },
     });
     return reply.status(201).send({
       message: 'Caixa aberto com sucesso',
       caixa,
       suprimentoAbertura: Number(suprimentoInicial.toFixed(2)),
+      climaAbertura: climaNormalizado,
     });
   } catch (error) {
     if (error instanceof Error && error.message === 'CAIXA_JA_ABERTO') {
@@ -2172,14 +2889,18 @@ server.post('/caixa/abrir', { preHandler: [authenticateToken, requireCashier] },
     }
     if ((error as any)?.code === 'P2003') {
       return reply.status(401).send({
-        error: 'Sessao invalida para abertura de caixa. Faça login novamente.',
+        error: 'Sessao invalida para abertura de caixa. FaÃ§a login novamente.',
       });
     }
     await auditRequest(request, {
       action: 'CAIXA_ABRIR',
       entityType: 'CAIXA',
       status: 'FAILURE',
-      details: { error: (error as Error).message, suprimentoAbertura: suprimentoInicial },
+      details: {
+        error: (error as Error).message,
+        suprimentoAbertura: suprimentoInicial,
+        climaAbertura: climaNormalizado || null,
+      },
     });
     server.log.error({ error }, 'Erro ao abrir caixa');
     return reply.status(500).send({ error: (error as Error).message });
@@ -2260,35 +2981,51 @@ server.post('/caixa/fechar', { preHandler: [authenticateToken, requireCashier] }
   }
 });
 
-// GET /caixa/historico - Histórico de fechamentos
+// GET /caixa/historico - HistÃ³rico de fechamentos
 server.get('/caixa/historico', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
-  const query = request.query as { startDate?: string; endDate?: string; limit?: string; all?: string };
+  const query = request.query as {
+    startDate?: string;
+    endDate?: string;
+    limit?: string;
+    all?: string;
+    clima?: string;
+  };
   
   try {
     const startDate = query.startDate ? new Date(query.startDate) : undefined;
     const endDate = query.endDate ? new Date(query.endDate) : undefined;
     const limit = query.limit ? parseInt(query.limit) : 50;
+    const clima = String(query.clima || '').trim().toUpperCase();
+    if (clima && !['SOL', 'CHUVA'].includes(clima)) {
+      return reply.status(400).send({ error: 'Parametro clima invalido. Use SOL ou CHUVA.' });
+    }
     
-    // Se o usuário for ADMIN e passar ?all=true, lista todos os fechamentos
+    // Se o usuÃ¡rio for ADMIN e passar ?all=true, lista todos os fechamentos
     const userId = request.user!.role === 'ADMIN' && query.all === 'true' 
       ? undefined 
       : request.user!.userId;
     
-    const result = await FechamentoCaixaService.listarFechamentos(userId, startDate, endDate, limit);
+    const result = await FechamentoCaixaService.listarFechamentos(
+      userId,
+      startDate,
+      endDate,
+      limit,
+      (clima || undefined) as 'SOL' | 'CHUVA' | undefined
+    );
     return reply.status(200).send(result);
   } catch (error) {
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /caixa/fechamento/:id - Detalhes de um fechamento específico
+// GET /caixa/fechamento/:id - Detalhes de um fechamento especÃ­fico
 server.get('/caixa/fechamento/:id', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const { id } = request.params as { id: string };
   
   try {
     const result = await FechamentoCaixaService.getFechamento(id);
     
-    // Verificar se o usuário tem permissão (apenas ADMIN ou dono do fechamento)
+    // Verificar se o usuÃ¡rio tem permissÃ£o (apenas ADMIN ou dono do fechamento)
     if (request.user!.role !== 'ADMIN' && result.fechamento.userId !== request.user!.userId) {
       return reply.status(403).send({ error: 'Acesso negado' });
     }
@@ -2300,16 +3037,16 @@ server.get('/caixa/fechamento/:id', { preHandler: [authenticateToken, requireCas
 });
 
 
-// ==================== ROTAS DE REIMPRESSÃO ====================
+// ==================== ROTAS DE REIMPRESSÃƒO ====================
 
-// GET /orders/recent - Lista pedidos recentes para reimpressão
+// GET /orders/recent - Lista pedidos recentes para reimpressÃ£o
 server.get('/orders/recent', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const query = request.query as { limit?: string; all?: string };
   
   try {
     const limit = query.limit ? parseInt(query.limit) : 20;
     
-    // Se o usuário for ADMIN e passar ?all=true, lista todos os pedidos
+    // Se o usuÃ¡rio for ADMIN e passar ?all=true, lista todos os pedidos
     const result = request.user!.role === 'ADMIN' && query.all === 'true'
       ? await ReprintService.getAllRecentOrders(limit)
       : await ReprintService.getRecentOrders(request.user!.userId, limit);
@@ -2331,7 +3068,7 @@ server.get('/orders/recent', { preHandler: [authenticateToken, requireCashier] }
   }
 });
 
-// GET /orders/:id/reprint - Buscar dados para reimpressão
+// GET /orders/:id/reprint - Buscar dados para reimpressÃ£o
 server.get('/orders/:id/reprint', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const { id } = request.params as { id: string };
   
@@ -2347,7 +3084,7 @@ server.get('/orders/:id/reprint', { preHandler: [authenticateToken, requireCashi
 
     const order = await ReprintService.getOrderForReprint(id);
     
-    // Verificar se o usuário tem permissão (apenas ADMIN ou dono do pedido)
+    // Verificar se o usuÃ¡rio tem permissÃ£o (apenas ADMIN ou dono do pedido)
     
     return reply.status(200).send(order);
   } catch (error) {
@@ -2355,7 +3092,7 @@ server.get('/orders/:id/reprint', { preHandler: [authenticateToken, requireCashi
   }
 });
 
-// POST /orders/:id/reprint - Registrar reimpressão
+// POST /orders/:id/reprint - Registrar reimpressÃ£o
 server.post('/orders/:id/reprint', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const canReprint = await hasOperationalPermission(
     request.user!.userId,
@@ -2372,7 +3109,7 @@ server.post('/orders/:id/reprint', { preHandler: [authenticateToken, requireCash
   try {
     const order = await ReprintService.getOrderForReprint(id);
     
-    // Verificar permissão
+    // Verificar permissÃ£o
     
     const log = await ReprintService.logReprint(id, request.user!.userId, reason);
     await auditRequest(request, {
@@ -2382,10 +3119,10 @@ server.post('/orders/:id/reprint', { preHandler: [authenticateToken, requireCash
       details: { reason: reason || null },
     });
 
-    server.log.info({ orderId: id, userId: request.user!.userId, reason }, 'Reimpressão registrada');
+    server.log.info({ orderId: id, userId: request.user!.userId, reason }, 'ReimpressÃ£o registrada');
     
     return reply.status(200).send({
-      message: 'Reimpressão registrada com sucesso',
+      message: 'ReimpressÃ£o registrada com sucesso',
       order,
       log,
     });
@@ -2491,11 +3228,11 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
 });
 
 
-// ==================== ROTAS DE RELATÓRIOS ====================
+// ==================== ROTAS DE RELATÃ“RIOS ====================
 
-// GET /relatorios/vendas - Relatório de vendas por período
+// GET /relatorios/vendas - RelatÃ³rio de vendas por perÃ­odo
 server.get('/relatorios/vendas', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
-  const query = request.query as { startDate: string; endDate: string; agruparPor?: 'dia' | 'semana' | 'mes'; format?: 'json' | 'csv' };
+  const query = request.query as { startDate: string; endDate: string; agruparPor?: 'dia' | 'semana' | 'mes'; format?: 'json' | 'csv' | 'xlsx' };
   
   try {
     const startDate = parseDateOnlyLocal(query.startDate);
@@ -2506,11 +3243,11 @@ server.get('/relatorios/vendas', { preHandler: [authenticateToken, requireAdmin]
     
     const agruparPor = query.agruparPor || 'dia';
     
-    server.log.info({ startDate, endDate, agruparPor }, 'Gerando relatório de vendas');
+    server.log.info({ startDate, endDate, agruparPor }, 'Gerando relatÃ³rio de vendas');
     
     const data = await ReportsService.getRelatorioVendas(startDate, endDate, agruparPor);
     
-    server.log.info({ resultCount: data.length }, 'Relatório gerado');
+    server.log.info({ resultCount: data.length }, 'RelatÃ³rio gerado');
     
     if (query.format === 'csv') {
       const csv = await ExportService.exportVendasCSV(data);
@@ -2518,17 +3255,23 @@ server.get('/relatorios/vendas', { preHandler: [authenticateToken, requireAdmin]
       reply.header('Content-Disposition', `attachment; filename=vendas_${query.startDate}_${query.endDate}.csv`);
       return reply.send(csv);
     }
+    if (query.format === 'xlsx') {
+      const xlsx = await toXlsxBufferFromRows(data, 'Vendas');
+      reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      reply.header('Content-Disposition', `attachment; filename=vendas_${query.startDate}_${query.endDate}.xlsx`);
+      return reply.send(xlsx);
+    }
     
     return reply.status(200).send(data);
   } catch (error) {
-    server.log.error({ error }, 'Erro ao gerar relatório de vendas');
+    server.log.error({ error }, 'Erro ao gerar relatÃ³rio de vendas');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /relatorios/visitantes-hora - Relatório de visitantes por hora
+// GET /relatorios/visitantes-hora - RelatÃ³rio de visitantes por hora
 server.get('/relatorios/visitantes-hora', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
-  const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' };
+  const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' | 'xlsx' };
   
   try {
     const startDate = parseDateOnlyLocal(query.startDate);
@@ -2545,17 +3288,23 @@ server.get('/relatorios/visitantes-hora', { preHandler: [authenticateToken, requ
       reply.header('Content-Disposition', `attachment; filename=visitantes_hora_${query.startDate}_${query.endDate}.csv`);
       return reply.send(csv);
     }
+    if (query.format === 'xlsx') {
+      const xlsx = await toXlsxBufferFromRows(data, 'Visitantes');
+      reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      reply.header('Content-Disposition', `attachment; filename=visitantes_hora_${query.startDate}_${query.endDate}.xlsx`);
+      return reply.send(xlsx);
+    }
     
     return reply.status(200).send(data);
   } catch (error) {
-    server.log.error({ error }, 'Erro ao gerar relatório de visitantes');
+    server.log.error({ error }, 'Erro ao gerar relatÃ³rio de visitantes');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /relatorios/tributario - Relatório tributário
+// GET /relatorios/tributario - RelatÃ³rio tributÃ¡rio
 server.get('/relatorios/tributario', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
-  const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' };
+  const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' | 'xlsx' };
   
   try {
     const startDate = parseDateOnlyLocal(query.startDate);
@@ -2572,17 +3321,41 @@ server.get('/relatorios/tributario', { preHandler: [authenticateToken, requireAd
       reply.header('Content-Disposition', `attachment; filename=tributario_${query.startDate}_${query.endDate}.csv`);
       return reply.send(csv);
     }
+    if (query.format === 'xlsx') {
+      const linhas = [
+        {
+          periodo: data.periodo,
+          totalBruto: data.totalBruto,
+          totalCancelamentos: data.totalCancelamentos,
+          totalLiquido: data.totalLiquido,
+          quantidadeNFEmitidas: data.quantidadeNFEmitidas,
+          quantidadeNFCanceladas: data.quantidadeNFCanceladas,
+          quantidadeCortesias: data.quantidadeCortesias,
+          valorCortesias: data.valorCortesias,
+          baseCalculoICMS: data.baseCalculoICMS,
+        },
+        ...(Array.isArray(data.porTipoIngresso) ? data.porTipoIngresso.map((item: any) => ({
+          tipoIngresso: item.tipo,
+          tipoQuantidade: item.quantidade,
+          tipoValor: item.valor,
+        })) : []),
+      ];
+      const xlsx = await toXlsxBufferFromRows(linhas, 'Tributario');
+      reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      reply.header('Content-Disposition', `attachment; filename=tributario_${query.startDate}_${query.endDate}.xlsx`);
+      return reply.send(xlsx);
+    }
     
     return reply.status(200).send(data);
   } catch (error) {
-    server.log.error({ error }, 'Erro ao gerar relatório tributário');
+    server.log.error({ error }, 'Erro ao gerar relatÃ³rio tributÃ¡rio');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /relatorios/vendas-operador - Relatório de vendas por operador
+// GET /relatorios/vendas-operador - RelatÃ³rio de vendas por operador
 server.get('/relatorios/vendas-operador', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
-  const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' };
+  const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' | 'xlsx' };
   
   try {
     const startDate = parseDateOnlyLocal(query.startDate);
@@ -2599,10 +3372,189 @@ server.get('/relatorios/vendas-operador', { preHandler: [authenticateToken, requ
       reply.header('Content-Disposition', `attachment; filename=vendas_operador_${query.startDate}_${query.endDate}.csv`);
       return reply.send(csv);
     }
+    if (query.format === 'xlsx') {
+      const xlsx = await toXlsxBufferFromRows(data, 'Operadores');
+      reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      reply.header('Content-Disposition', `attachment; filename=vendas_operador_${query.startDate}_${query.endDate}.xlsx`);
+      return reply.send(xlsx);
+    }
     
     return reply.status(200).send(data);
   } catch (error) {
-    server.log.error({ error }, 'Erro ao gerar relatório de vendas por operador');
+    server.log.error({ error }, 'Erro ao gerar relatÃ³rio de vendas por operador');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /relatorios/catalogo - Catalogo de relatorios equivalentes ao sistema legado
+server.get('/relatorios/catalogo', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as {
+    report: string;
+    startDate: string;
+    endDate: string;
+    format?: 'json' | 'csv' | 'xlsx' | 'pdf';
+  };
+
+  try {
+    if (!query.report?.trim()) {
+      return reply.status(400).send({ error: 'Parametro "report" e obrigatorio' });
+    }
+
+    const startDate = parseDateOnlyLocal(query.startDate);
+    startDate.setHours(0, 0, 0, 0);
+
+    const endDate = parseDateOnlyLocal(query.endDate);
+    endDate.setHours(23, 59, 59, 999);
+
+    const data = await ReportsService.getLegacyReport(query.report, startDate, endDate);
+
+    if (query.format === 'csv') {
+      const csv = toCsvFromRows(data);
+      reply.header('Content-Type', 'text/csv; charset=utf-8');
+      reply.header(
+        'Content-Disposition',
+        `attachment; filename=relatorio_${query.report}_${query.startDate}_${query.endDate}.csv`
+      );
+      return reply.send(csv);
+    }
+    if (query.format === 'xlsx') {
+      const xlsx = await toXlsxBufferFromRows(data, 'Relatorio');
+      reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      reply.header(
+        'Content-Disposition',
+        `attachment; filename=relatorio_${query.report}_${query.startDate}_${query.endDate}.xlsx`
+      );
+      return reply.send(xlsx);
+    }
+
+    if (query.format === 'pdf') {
+      const titleMap: Record<string, string> = {
+        'resumo-vendas': 'Resumo de Vendas',
+        'receita-cupom-desconto': 'Receita por Cupom de Desconto',
+        'padrao-de-carrinho': 'PadrÃ£o de Carrinho',
+        'predicao-de-visitacao': 'PrediÃ§Ã£o de VisitaÃ§Ã£o',
+        'horario-de-vendas': 'HorÃ¡rio de Vendas',
+        'previsao-de-publico': 'PrevisÃ£o de PÃºblico',
+        'ranking-de-vendedores': 'Ranking de Vendedores',
+        'ranking-de-parceiros': 'Ranking de Parceiros',
+        'ingressos-emitidos-por-grupo-categoria': 'Ingressos Emitidos por Grupo e Categoria',
+        'origem-do-visitante': 'Origem do Visitante',
+        'vendas-por-ponto-venda-usuario': 'Vendas por Ponto de Venda e UsuÃ¡rio',
+        'faturamento-por-meio-venda': 'Faturamento por Meio de Venda',
+        'vendas-por-cupom-desconto': 'Vendas por Cupom de Desconto',
+        'vendas-por-codigo-promocional': 'Vendas por CÃ³digo Promocional',
+        'detalhamento-de-receita-reconhecida': 'Detalhamento de Receita Reconhecida',
+        'detalhamento-de-vendas': 'Detalhamento de Vendas',
+        vendas: 'Vendas por PerÃ­odo',
+        'visitantes-hora': 'Visitantes por Hora',
+        tributario: 'RelatÃ³rio TributÃ¡rio',
+        'vendas-operador': 'Vendas por Operador',
+        'vendas-categoria': 'Vendas por Categoria',
+        'operador-turno': 'Operador por Turno',
+      };
+      const filepath = await reportsAdvancedService.exportGenericReportPDF(
+        titleMap[query.report] || `RelatÃ³rio: ${query.report}`,
+        data,
+        { startDate, endDate }
+      );
+      const filename = path.basename(filepath);
+      const fileStream = fs.createReadStream(filepath);
+      reply.header('Content-Disposition', `attachment; filename="${filename}"`);
+      reply.header('Content-Type', 'application/pdf');
+      return reply.send(fileStream);
+    }
+
+    return reply.status(200).send(data);
+  } catch (error) {
+    server.log.error({ error, report: query.report }, 'Erro ao gerar relatorio de catalogo');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /relatorios/catalogo/pdf-custom - Exporta PDF com dados filtrados da tela e colunas selecionadas
+server.post('/relatorios/catalogo/pdf-custom', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = request.body as {
+    reportTitle?: string;
+    startDate?: string;
+    endDate?: string;
+    data?: unknown;
+    selectedColumns?: string[];
+  };
+
+  try {
+    if (!body?.data) {
+      return reply.status(400).send({ error: 'Dados do relatÃ³rio sÃ£o obrigatÃ³rios' });
+    }
+
+    const startDate = body.startDate ? parseDateOnlyLocal(body.startDate) : undefined;
+    if (startDate) startDate.setHours(0, 0, 0, 0);
+
+    const endDate = body.endDate ? parseDateOnlyLocal(body.endDate) : undefined;
+    if (endDate) endDate.setHours(23, 59, 59, 999);
+
+    const filepath = await reportsAdvancedService.exportGenericReportPDF(
+      body.reportTitle || 'RelatÃ³rio',
+      body.data,
+      { startDate, endDate },
+      { selectedColumns: Array.isArray(body.selectedColumns) ? body.selectedColumns : [] }
+    );
+
+    const filename = path.basename(filepath);
+    const fileStream = fs.createReadStream(filepath);
+    reply.header('Content-Disposition', `attachment; filename="${filename}"`);
+    reply.header('Content-Type', 'application/pdf');
+    return reply.send(fileStream);
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao exportar PDF customizado de relatorios');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /relatorios/catalogo/xlsx-custom - Exporta XLSX com dados jÃ¡ filtrados da tela
+server.post('/relatorios/catalogo/xlsx-custom', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const body = request.body as {
+    reportTitle?: string;
+    filename?: string;
+    data?: unknown;
+    sheets?: Array<{
+      sheetName?: string;
+      data?: unknown;
+    }>;
+  };
+
+  try {
+    const hasMultiSheets = Array.isArray(body?.sheets) && body.sheets.length > 0;
+    if (!hasMultiSheets && body?.data === undefined) {
+      return reply.status(400).send({ error: 'Dados do relatÃ³rio sÃ£o obrigatÃ³rios' });
+    }
+
+    let xlsx: Buffer;
+    if (hasMultiSheets) {
+      const sheets = (body.sheets || [])
+        .filter((sheet) => sheet && sheet.data !== undefined)
+        .map((sheet) => ({
+          sheetName: (sheet.sheetName || 'Relatorio').slice(0, 31),
+          data: sheet.data,
+        }));
+      if (!sheets.length) {
+        return reply.status(400).send({ error: 'Nenhuma aba valida para exportacao' });
+      }
+      xlsx = await toXlsxBufferFromSheets(sheets);
+    } else {
+      const sheetName = (body.reportTitle || 'Relatorio').slice(0, 31);
+      xlsx = await toXlsxBufferFromRows(body.data, sheetName || 'Relatorio');
+    }
+
+    const safeFilename = String(body?.filename || `relatorio_custom_${Date.now()}.xlsx`)
+      .replace(/[^\w.-]+/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    const finalFilename = safeFilename.toLowerCase().endsWith('.xlsx') ? safeFilename : `${safeFilename}.xlsx`;
+    reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    reply.header('Content-Disposition', `attachment; filename="${finalFilename}"`);
+    return reply.send(xlsx);
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao exportar XLSX customizado de relatorios');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -2695,9 +3647,9 @@ server.get('/payment/status/:transactionId', { preHandler: [authenticateToken, r
   }
 });
 
-// GET /relatorios/vendas-categoria - Relatório de vendas por categoria
+// GET /relatorios/vendas-categoria - RelatÃ³rio de vendas por categoria
 server.get('/relatorios/vendas-categoria', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
-  const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' };
+  const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' | 'xlsx' };
 
   try {
     const startDate = parseDateOnlyLocal(query.startDate);
@@ -2724,6 +3676,12 @@ server.get('/relatorios/vendas-categoria', { preHandler: [authenticateToken, req
       reply.header('Content-Type', 'text/csv; charset=utf-8');
       reply.header('Content-Disposition', `attachment; filename=vendas_categoria_${query.startDate}_${query.endDate}.csv`);
       return reply.send(lines.join('\n'));
+    }
+    if (query.format === 'xlsx') {
+      const xlsx = await toXlsxBufferFromRows(data, 'Categorias');
+      reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      reply.header('Content-Disposition', `attachment; filename=vendas_categoria_${query.startDate}_${query.endDate}.xlsx`);
+      return reply.send(xlsx);
     }
 
     return reply.status(200).send(data);
@@ -3627,7 +4585,7 @@ const ensureFinanceiroEstruturaTables = async () => {
     'financeiro_extrato_bancario',
   ]);
 
-  // Compatibilidade entre versões de schema financeiro.
+  // Compatibilidade entre versÃµes de schema financeiro.
   await prisma.$executeRawUnsafe(
     `
     ALTER TABLE financeiro_plano_contas
@@ -3701,7 +4659,7 @@ const ensureFinanceiroEstruturaTables = async () => {
     `
   );
 
-  // Estrutura de conciliação bancária persistida (compatível com versões antigas).
+  // Estrutura de conciliaÃ§Ã£o bancÃ¡ria persistida (compatÃ­vel com versÃµes antigas).
   await prisma.$executeRawUnsafe(
     `
     ALTER TABLE financeiro_extrato_bancario
@@ -3844,7 +4802,7 @@ const assertFinanceMonthOpen = async (referenceDate: Date, actionLabel: string) 
   const { year, month } = getYearMonthFromDate(referenceDate);
   const closed = await isFinanceMonthClosed(year, month);
   if (closed) {
-    throw new Error(`${actionLabel} bloqueado: período ${String(month).padStart(2, '0')}/${year} está fechado`);
+    throw new Error(`${actionLabel} bloqueado: perÃ­odo ${String(month).padStart(2, '0')}/${year} estÃ¡ fechado`);
   }
 };
 
@@ -3917,7 +4875,7 @@ const parseOfxTransactions = (ofxText: string): ParsedOfxTransaction[] => {
     const amountRaw = parseMoneyValue(trnAmt ?? '', NaN);
     if (!txDate || !Number.isFinite(amountRaw) || amountRaw === 0) continue;
 
-    const description = [memo, name, trnType].filter(Boolean).join(' - ').trim() || 'Lançamento OFX';
+    const description = [memo, name, trnType].filter(Boolean).join(' - ').trim() || 'LanÃ§amento OFX';
     const direction: 'IN' | 'OUT' = amountRaw < 0 ? 'OUT' : 'IN';
     const amount = Math.abs(Number(amountRaw.toFixed(2)));
     const documentRef = (fitId || checkNum || null);
@@ -5115,7 +6073,7 @@ server.patch('/financeiro/contas/:id', { preHandler: [authenticateToken, require
     const nextDueDate = body.dueDate?.trim()
       ? parseDateOnlyLocal(body.dueDate.trim()).toISOString().slice(0, 10)
       : existing[0].due_date.toISOString().slice(0, 10);
-    await assertFinanceMonthOpen(parseDateOnlyLocal(nextDueDate), 'Edição de conta');
+    await assertFinanceMonthOpen(parseDateOnlyLocal(nextDueDate), 'EdiÃ§Ã£o de conta');
 
     const nextCounterparty = body.counterparty !== undefined ? body.counterparty.trim() || null : existing[0].counterparty;
     const nextCategory = body.category !== undefined ? body.category.trim() || null : existing[0].category;
@@ -5364,7 +6322,7 @@ server.patch('/financeiro/contas/:id/status', { preHandler: [authenticateToken, 
       params.id
     );
     if (ref[0]) {
-      await assertFinanceMonthOpen(ref[0].due_date, 'Atualização de status');
+      await assertFinanceMonthOpen(ref[0].due_date, 'AtualizaÃ§Ã£o de status');
     }
 
     await prisma.$executeRawUnsafe(
@@ -5840,7 +6798,7 @@ server.get('/financeiro/plano-contas', { preHandler: [authenticateToken, require
   }
 });
 
-// POST /financeiro/plano-contas - Cadastra conta contábil
+// POST /financeiro/plano-contas - Cadastra conta contÃ¡bil
 server.post('/financeiro/plano-contas', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const body = (request.body || {}) as {
     code?: string;
@@ -6078,7 +7036,7 @@ server.patch('/financeiro/centros-custo/:id', { preHandler: [authenticateToken, 
   }
 });
 
-// POST /financeiro/lancamentos - Lançamento manual (gera conta vinculada)
+// POST /financeiro/lancamentos - LanÃ§amento manual (gera conta vinculada)
 server.post('/financeiro/lancamentos', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const body = (request.body || {}) as {
     kind: string;
@@ -6112,7 +7070,7 @@ server.post('/financeiro/lancamentos', { preHandler: [authenticateToken, require
     const normalizedCategory = await validateFinanceiroCategoryRef(category);
 
     const parsedDueDate = parseDateOnlyLocal(dueDate);
-    await assertFinanceMonthOpen(parsedDueDate, 'Lançamento manual');
+    await assertFinanceMonthOpen(parsedDueDate, 'LanÃ§amento manual');
     const lancamentoId = `lanc_${crypto.randomUUID().slice(0, 12)}`;
     const contaId = `conta_${crypto.randomUUID().slice(0, 12)}`;
     const normalizedAmount = Number(amount.toFixed(2));
@@ -6170,7 +7128,7 @@ server.post('/financeiro/lancamentos', { preHandler: [authenticateToken, require
   }
 });
 
-// GET /financeiro/lancamentos - Lista lançamentos manuais
+// GET /financeiro/lancamentos - Lista lanÃ§amentos manuais
 server.get('/financeiro/lancamentos', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as {
     kind?: string;
@@ -6263,7 +7221,7 @@ server.get('/financeiro/lancamentos', { preHandler: [authenticateToken, requireA
   }
 });
 
-// GET /financeiro/estrutura/resumo - Consolidação por plano de contas e centro de custo
+// GET /financeiro/estrutura/resumo - ConsolidaÃ§Ã£o por plano de contas e centro de custo
 server.get('/financeiro/estrutura/resumo', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as { startDate?: string; endDate?: string };
 
@@ -6372,7 +7330,7 @@ server.get('/financeiro/estrutura/resumo', { preHandler: [authenticateToken, req
   }
 });
 
-// GET /financeiro/orcamento - Orçamento mensal
+// GET /financeiro/orcamento - OrÃ§amento mensal
 server.get('/financeiro/orcamento', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as { year?: string; month?: string };
   const now = new Date();
@@ -6380,7 +7338,7 @@ server.get('/financeiro/orcamento', { preHandler: [authenticateToken, requireAdm
   const month = Number(query.month || now.getMonth() + 1);
 
   if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
-    return reply.status(400).send({ error: 'Parâmetros year/month inválidos' });
+    return reply.status(400).send({ error: 'ParÃ¢metros year/month invÃ¡lidos' });
   }
 
   try {
@@ -6448,12 +7406,12 @@ server.get('/financeiro/orcamento', { preHandler: [authenticateToken, requireAdm
       })),
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao listar orçamento mensal');
+    server.log.error({ error }, 'Erro ao listar orÃ§amento mensal');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// POST /financeiro/orcamento - Upsert de orçamento mensal
+// POST /financeiro/orcamento - Upsert de orÃ§amento mensal
 server.post('/financeiro/orcamento', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const body = (request.body || {}) as {
     year: number | string;
@@ -6473,18 +7431,18 @@ server.post('/financeiro/orcamento', { preHandler: [authenticateToken, requireAd
   const costCenterId = (body.costCenterId || '').trim() || null;
 
   if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
-    return reply.status(400).send({ error: 'year/month inválidos' });
+    return reply.status(400).send({ error: 'year/month invÃ¡lidos' });
   }
   if (!kind) return reply.status(400).send({ error: 'kind deve ser RECEBER ou PAGAR' });
   if (!Number.isFinite(plannedAmount) || plannedAmount < 0) {
-    return reply.status(400).send({ error: 'plannedAmount inválido' });
+    return reply.status(400).send({ error: 'plannedAmount invÃ¡lido' });
   }
 
   try {
     await ensureFinanceiroEstruturaTables();
     await validateFinanceiroStructureRefs(accountId, costCenterId);
     const closed = await isFinanceMonthClosed(year, month);
-    if (closed) return reply.status(409).send({ error: 'Período fechado para orçamento' });
+    if (closed) return reply.status(409).send({ error: 'PerÃ­odo fechado para orÃ§amento' });
 
     const id = `orc_${crypto.randomUUID().slice(0, 12)}`;
     await prisma.$executeRawUnsafe(
@@ -6507,14 +7465,14 @@ server.post('/financeiro/orcamento', { preHandler: [authenticateToken, requireAd
       request.user?.userId || null
     );
 
-    return reply.status(201).send({ message: 'Orçamento salvo com sucesso' });
+    return reply.status(201).send({ message: 'OrÃ§amento salvo com sucesso' });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao salvar orçamento mensal');
+    server.log.error({ error }, 'Erro ao salvar orÃ§amento mensal');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /financeiro/orcamento-vs-realizado - Comparativo orçamento x realizado
+// GET /financeiro/orcamento-vs-realizado - Comparativo orÃ§amento x realizado
 server.get('/financeiro/orcamento-vs-realizado', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as { startDate?: string; endDate?: string };
   const startDate = query.startDate ? parseDateOnlyLocal(query.startDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
@@ -6585,7 +7543,7 @@ server.get('/financeiro/orcamento-vs-realizado', { preHandler: [authenticateToke
       },
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro no orçamento vs realizado');
+    server.log.error({ error }, 'Erro no orÃ§amento vs realizado');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -6632,13 +7590,13 @@ server.get('/financeiro/fechamento-status', { preHandler: [authenticateToken, re
   }
 });
 
-// POST /financeiro/fechamento/close - Fecha período mensal
+// POST /financeiro/fechamento/close - Fecha perÃ­odo mensal
 server.post('/financeiro/fechamento/close', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const body = (request.body || {}) as { year: number | string; month: number | string; notes?: string };
   const year = Number(body.year);
   const month = Number(body.month);
   if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
-    return reply.status(400).send({ error: 'year/month inválidos' });
+    return reply.status(400).send({ error: 'year/month invÃ¡lidos' });
   }
 
   try {
@@ -6657,20 +7615,20 @@ server.post('/financeiro/fechamento/close', { preHandler: [authenticateToken, re
       request.user?.userId || null,
       (body.notes || '').trim() || null
     );
-    return reply.status(200).send({ message: `Período ${String(month).padStart(2, '0')}/${year} fechado` });
+    return reply.status(200).send({ message: `PerÃ­odo ${String(month).padStart(2, '0')}/${year} fechado` });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao fechar período mensal');
+    server.log.error({ error }, 'Erro ao fechar perÃ­odo mensal');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// POST /financeiro/fechamento/reopen - Reabre período mensal
+// POST /financeiro/fechamento/reopen - Reabre perÃ­odo mensal
 server.post('/financeiro/fechamento/reopen', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const body = (request.body || {}) as { year: number | string; month: number | string; notes?: string };
   const year = Number(body.year);
   const month = Number(body.month);
   if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
-    return reply.status(400).send({ error: 'year/month inválidos' });
+    return reply.status(400).send({ error: 'year/month invÃ¡lidos' });
   }
 
   try {
@@ -6687,14 +7645,14 @@ server.post('/financeiro/fechamento/reopen', { preHandler: [authenticateToken, r
       month,
       (body.notes || '').trim() || null
     );
-    return reply.status(200).send({ message: `Período ${String(month).padStart(2, '0')}/${year} reaberto` });
+    return reply.status(200).send({ message: `PerÃ­odo ${String(month).padStart(2, '0')}/${year} reaberto` });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao reabrir período mensal');
+    server.log.error({ error }, 'Erro ao reabrir perÃ­odo mensal');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /financeiro/cobranca/receber - Carteira de cobrança para contas a receber
+// GET /financeiro/cobranca/receber - Carteira de cobranÃ§a para contas a receber
 server.get('/financeiro/cobranca/receber', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as { startDate?: string; endDate?: string; onlyOverdue?: string; limit?: string };
   const startDate = query.startDate ? parseDateOnlyLocal(query.startDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
@@ -6752,12 +7710,12 @@ server.get('/financeiro/cobranca/receber', { preHandler: [authenticateToken, req
       })),
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao listar carteira de cobrança');
+    server.log.error({ error }, 'Erro ao listar carteira de cobranÃ§a');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// POST /financeiro/cobranca/receber/:id/registrar-contato - Registro de contato de cobrança
+// POST /financeiro/cobranca/receber/:id/registrar-contato - Registro de contato de cobranÃ§a
 server.post('/financeiro/cobranca/receber/:id/registrar-contato', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const params = request.params as { id: string };
   const body = (request.body || {}) as {
@@ -6770,9 +7728,9 @@ server.post('/financeiro/cobranca/receber/:id/registrar-contato', { preHandler: 
   const note = (body.note || '').trim();
   const nextActionDate = (body.nextActionDate || '').trim();
 
-  if (!note) return reply.status(400).send({ error: 'note é obrigatório' });
+  if (!note) return reply.status(400).send({ error: 'note Ã© obrigatÃ³rio' });
   if (!['WHATSAPP', 'EMAIL', 'PHONE', 'MANUAL'].includes(channel)) {
-    return reply.status(400).send({ error: 'channel inválido' });
+    return reply.status(400).send({ error: 'channel invÃ¡lido' });
   }
 
   try {
@@ -6781,9 +7739,9 @@ server.post('/financeiro/cobranca/receber/:id/registrar-contato', { preHandler: 
       `SELECT id, kind FROM financeiro_contas WHERE id = $1 LIMIT 1`,
       params.id
     );
-    if (!conta[0]) return reply.status(404).send({ error: 'Conta não encontrada' });
+    if (!conta[0]) return reply.status(404).send({ error: 'Conta nÃ£o encontrada' });
     if (conta[0].kind !== 'RECEBER') {
-      return reply.status(400).send({ error: 'Cobrança disponível apenas para RECEBER' });
+      return reply.status(400).send({ error: 'CobranÃ§a disponÃ­vel apenas para RECEBER' });
     }
 
     const id = `cob_${crypto.randomUUID().slice(0, 12)}`;
@@ -6800,14 +7758,14 @@ server.post('/financeiro/cobranca/receber/:id/registrar-contato', { preHandler: 
       request.user?.userId || null
     );
 
-    return reply.status(201).send({ message: 'Contato de cobrança registrado', id });
+    return reply.status(201).send({ message: 'Contato de cobranÃ§a registrado', id });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao registrar contato de cobrança');
+    server.log.error({ error }, 'Erro ao registrar contato de cobranÃ§a');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /financeiro/cobranca/receber/:id/historico - Histórico de cobrança por conta
+// GET /financeiro/cobranca/receber/:id/historico - HistÃ³rico de cobranÃ§a por conta
 server.get('/financeiro/cobranca/receber/:id/historico', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const params = request.params as { id: string };
   try {
@@ -6841,12 +7799,12 @@ server.get('/financeiro/cobranca/receber/:id/historico', { preHandler: [authenti
       })),
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao consultar histórico de cobrança');
+    server.log.error({ error }, 'Erro ao consultar histÃ³rico de cobranÃ§a');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// POST /financeiro/conciliacao-bancaria/import-csv - Importa extrato bancário em CSV
+// POST /financeiro/conciliacao-bancaria/import-csv - Importa extrato bancÃ¡rio em CSV
 server.post('/financeiro/conciliacao-bancaria/import-csv', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const body = (request.body || {}) as {
     csvText?: string;
@@ -6854,7 +7812,7 @@ server.post('/financeiro/conciliacao-bancaria/import-csv', { preHandler: [authen
   };
   const csvText = (body.csvText || '').trim();
   const delimiter = body.delimiter === ';' ? ';' : ',';
-  if (!csvText) return reply.status(400).send({ error: 'csvText é obrigatório' });
+  if (!csvText) return reply.status(400).send({ error: 'csvText Ã© obrigatÃ³rio' });
 
   try {
     await ensureFinanceiroEstruturaTables();
@@ -6863,13 +7821,13 @@ server.post('/financeiro/conciliacao-bancaria/import-csv', { preHandler: [authen
 
     const headers = splitCsvLine(lines[0], delimiter).map((h) => h.trim().toLowerCase());
     const dateIdx = headers.findIndex((h) => ['date', 'data', 'tx_date'].includes(h));
-    const descIdx = headers.findIndex((h) => ['description', 'descricao', 'histórico', 'historico'].includes(h));
+    const descIdx = headers.findIndex((h) => ['description', 'descricao', 'histÃ³rico', 'historico'].includes(h));
     const amountIdx = headers.findIndex((h) => ['amount', 'valor'].includes(h));
     const dirIdx = headers.findIndex((h) => ['direction', 'tipo', 'natureza'].includes(h));
     const docIdx = headers.findIndex((h) => ['document', 'documento', 'ref', 'referencia'].includes(h));
 
     if (dateIdx < 0 || descIdx < 0 || amountIdx < 0) {
-      return reply.status(400).send({ error: 'CSV precisa ter colunas de data, descrição e valor' });
+      return reply.status(400).send({ error: 'CSV precisa ter colunas de data, descriÃ§Ã£o e valor' });
     }
 
     let imported = 0;
@@ -6918,12 +7876,12 @@ server.post('/financeiro/conciliacao-bancaria/import-csv', { preHandler: [authen
 
     return reply.status(201).send({ message: 'Extrato importado', imported });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao importar extrato bancário CSV');
+    server.log.error({ error }, 'Erro ao importar extrato bancÃ¡rio CSV');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /financeiro/conciliacao-bancaria/extrato - Lista extrato bancário importado
+// GET /financeiro/conciliacao-bancaria/extrato - Lista extrato bancÃ¡rio importado
 // POST /financeiro/conciliacao-bancaria/import-ofx - Importa extrato bancario em OFX
 server.post('/financeiro/conciliacao-bancaria/import-ofx', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const body = (request.body || {}) as {
@@ -7241,7 +8199,7 @@ server.get('/financeiro/conciliacao-bancaria/extrato', { preHandler: [authentica
       })),
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao listar extrato bancário');
+    server.log.error({ error }, 'Erro ao listar extrato bancÃ¡rio');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -7301,7 +8259,7 @@ server.get('/financeiro/conciliacao-bancaria/resumo', { preHandler: [authenticat
       matchPct: total > 0 ? Number(((matched / total) * 100).toFixed(2)) : 0,
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro no resumo de conciliação bancária');
+    server.log.error({ error }, 'Erro no resumo de conciliaÃ§Ã£o bancÃ¡ria');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -7387,12 +8345,12 @@ server.get('/financeiro/conciliacao-bancaria/matches', { preHandler: [authentica
       })),
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao listar matches da conciliação bancária');
+    server.log.error({ error }, 'Erro ao listar matches da conciliaÃ§Ã£o bancÃ¡ria');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /financeiro/conciliacao-bancaria/export.csv - Exporta conciliação bancária detalhada
+// GET /financeiro/conciliacao-bancaria/export.csv - Exporta conciliaÃ§Ã£o bancÃ¡ria detalhada
 server.get('/financeiro/conciliacao-bancaria/export.csv', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as {
     startDate?: string;
@@ -7508,12 +8466,12 @@ server.get('/financeiro/conciliacao-bancaria/export.csv', { preHandler: [authent
       .header('Content-Disposition', `attachment; filename="${filename}"`)
       .send(csv);
   } catch (error) {
-    server.log.error({ error }, 'Erro ao exportar conciliação bancária CSV');
+    server.log.error({ error }, 'Erro ao exportar conciliaÃ§Ã£o bancÃ¡ria CSV');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// POST /financeiro/conciliacao-bancaria/auto-match - Conciliação automática extrato x contas pagas
+// POST /financeiro/conciliacao-bancaria/auto-match - ConciliaÃ§Ã£o automÃ¡tica extrato x contas pagas
 server.post('/financeiro/conciliacao-bancaria/auto-match', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const body = (request.body || {}) as {
     startDate?: string;
@@ -7642,14 +8600,14 @@ server.post('/financeiro/conciliacao-bancaria/auto-match', { preHandler: [authen
     }
 
     return reply.status(200).send({
-      message: 'Conciliação automática executada',
+      message: 'ConciliaÃ§Ã£o automÃ¡tica executada',
       matched: matchedRows.length,
       rows: matchedRows,
       toleranceAmount,
       maxDayDiff,
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro na conciliação automática bancária');
+    server.log.error({ error }, 'Erro na conciliaÃ§Ã£o automÃ¡tica bancÃ¡ria');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -7687,7 +8645,7 @@ server.post('/financeiro/conciliacao-bancaria/manual-match', { preHandler: [auth
       `,
       extratoId
     );
-    if (!extrato[0]) return reply.status(404).send({ error: 'Lançamento de extrato nao encontrado' });
+    if (!extrato[0]) return reply.status(404).send({ error: 'LanÃ§amento de extrato nao encontrado' });
 
     const conta = await prisma.$queryRawUnsafe<Array<{
       id: string;
@@ -7714,10 +8672,10 @@ server.post('/financeiro/conciliacao-bancaria/manual-match', { preHandler: [auth
     const amountDiff = Math.abs(toNumber(extrato[0].amount) - toNumber(conta[0].paid_amount ?? conta[0].amount));
     if (!force) {
       if (conta[0].kind !== expectedKind) {
-        return reply.status(409).send({ error: 'Direção do extrato incompatível com natureza da conta. Use force=true para sobrescrever.' });
+        return reply.status(409).send({ error: 'DireÃ§Ã£o do extrato incompatÃ­vel com natureza da conta. Use force=true para sobrescrever.' });
       }
       if (amountDiff > 0.01) {
-        return reply.status(409).send({ error: 'Valor incompatível entre extrato e conta. Use force=true para sobrescrever.' });
+        return reply.status(409).send({ error: 'Valor incompatÃ­vel entre extrato e conta. Use force=true para sobrescrever.' });
       }
     }
 
@@ -7746,7 +8704,7 @@ server.post('/financeiro/conciliacao-bancaria/manual-match', { preHandler: [auth
       forced: force,
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao registrar match manual bancário');
+    server.log.error({ error }, 'Erro ao registrar match manual bancÃ¡rio');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -7821,7 +8779,7 @@ server.post('/payment/cancel', { preHandler: [authenticateToken, requireCashier]
   }
 });
 
-// POST /payment/tef/reprint - Reimpressão de comprovante TEF
+// POST /payment/tef/reprint - ReimpressÃ£o de comprovante TEF
 server.post('/payment/tef/reprint', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const body = request.body as { transactionId: string };
 
@@ -7889,56 +8847,56 @@ server.post('/payment/tef/close-batch', { preHandler: [authenticateToken, requir
   }
 });
 
-// GET /payment/tef/pending - Consultar transações TEF pendentes
+// GET /payment/tef/pending - Consultar transaÃ§Ãµes TEF pendentes
 server.get('/payment/tef/pending', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   try {
     const pending = await paymentService.queryPendingTefTransactions();
     return reply.status(200).send({ transactions: pending });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao consultar transações pendentes');
+    server.log.error({ error }, 'Erro ao consultar transaÃ§Ãµes pendentes');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// POST /payment/tef/approve - Aprovar transação TEF manualmente
+// POST /payment/tef/approve - Aprovar transaÃ§Ã£o TEF manualmente
 server.post('/payment/tef/approve', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const body = request.body as { transactionId: string };
 
-  console.log('✅ [PAYMENT TEF] Aprovando transação manualmente:', body.transactionId);
+  console.log('âœ… [PAYMENT TEF] Aprovando transaÃ§Ã£o manualmente:', body.transactionId);
 
   try {
     const response = await paymentService.approveTransaction(body.transactionId);
-    console.log('✅ [PAYMENT TEF] Transação aprovada:', response);
+    console.log('âœ… [PAYMENT TEF] TransaÃ§Ã£o aprovada:', response);
     return reply.status(200).send(response);
   } catch (error) {
-    console.error('❌ [PAYMENT TEF] Erro ao aprovar transação:', error);
-    server.log.error({ error }, 'Erro ao aprovar transação TEF');
+    console.error('âŒ [PAYMENT TEF] Erro ao aprovar transaÃ§Ã£o:', error);
+    server.log.error({ error }, 'Erro ao aprovar transaÃ§Ã£o TEF');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// POST /payment/tef/decline - Recusar transação TEF manualmente
+// POST /payment/tef/decline - Recusar transaÃ§Ã£o TEF manualmente
 server.post('/payment/tef/decline', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const body = request.body as { transactionId: string };
 
-  console.log('❌ [PAYMENT TEF] Recusando transação manualmente:', body.transactionId);
+  console.log('âŒ [PAYMENT TEF] Recusando transaÃ§Ã£o manualmente:', body.transactionId);
 
   try {
     const response = await paymentService.declineTransaction(body.transactionId);
-    console.log('❌ [PAYMENT TEF] Transação recusada:', response);
+    console.log('âŒ [PAYMENT TEF] TransaÃ§Ã£o recusada:', response);
     return reply.status(200).send(response);
   } catch (error) {
-    console.error('❌ [PAYMENT TEF] Erro ao recusar transação:', error);
-    server.log.error({ error }, 'Erro ao recusar transação TEF');
+    console.error('âŒ [PAYMENT TEF] Erro ao recusar transaÃ§Ã£o:', error);
+    server.log.error({ error }, 'Erro ao recusar transaÃ§Ã£o TEF');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
 // ============================================================================
-// ROTAS CLISITEF - Integração com DLL CliSiTef32I
+// ROTAS CLISITEF - IntegraÃ§Ã£o com DLL CliSiTef32I
 // ============================================================================
 
-// POST /payment/clisitef/transacao - Realizar transação TEF via CliSiTef
+// POST /payment/clisitef/transacao - Realizar transaÃ§Ã£o TEF via CliSiTef
 server.post('/payment/clisitef/transacao', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const body = request.body as {
     tipo: 'CREDITO' | 'DEBITO';
@@ -7947,12 +8905,12 @@ server.post('/payment/clisitef/transacao', { preHandler: [authenticateToken, req
     operador?: string;
   };
 
-  console.log('💳 [CLISITEF] Iniciando transação:', body);
+  console.log('ðŸ’³ [CLISITEF] Iniciando transaÃ§Ã£o:', body);
 
   try {
     const cliSitef = getCliSitefService();
     
-    // Configurar (se ainda não foi configurado)
+    // Configurar (se ainda nÃ£o foi configurado)
     await cliSitef.configurar();
 
     // Realizar pagamento
@@ -7963,7 +8921,7 @@ server.post('/payment/clisitef/transacao', { preHandler: [authenticateToken, req
       body.operador
     );
 
-    console.log('✅ [CLISITEF] Resultado:', resultado);
+    console.log('âœ… [CLISITEF] Resultado:', resultado);
     
     if (resultado.sucesso) {
       // Auto-confirmar se sucesso
@@ -7972,7 +8930,7 @@ server.post('/payment/clisitef/transacao', { preHandler: [authenticateToken, req
 
     return reply.status(200).send(resultado);
   } catch (error) {
-    console.error('❌ [CLISITEF] Erro na transação:', error);
+    console.error('âŒ [CLISITEF] Erro na transaÃ§Ã£o:', error);
     return reply.status(500).send({ 
       sucesso: false,
       codigo: -1,
@@ -7981,14 +8939,14 @@ server.post('/payment/clisitef/transacao', { preHandler: [authenticateToken, req
   }
 });
 
-// POST /payment/clisitef/confirmar - Confirmar transação TEF
+// POST /payment/clisitef/confirmar - Confirmar transaÃ§Ã£o TEF
 server.post('/payment/clisitef/confirmar', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const body = request.body as {
     confirma: boolean;
     cupomFiscal?: string;
   };
 
-  console.log(`💳 [CLISITEF] ${body.confirma ? 'Confirmando' : 'Desfazendo'} transação...`);
+  console.log(`ðŸ’³ [CLISITEF] ${body.confirma ? 'Confirmando' : 'Desfazendo'} transaÃ§Ã£o...`);
 
   try {
     const cliSitef = getCliSitefService();
@@ -7996,10 +8954,10 @@ server.post('/payment/clisitef/confirmar', { preHandler: [authenticateToken, req
 
     return reply.status(200).send({ 
       sucesso: true,
-      mensagem: body.confirma ? 'Transação confirmada' : 'Transação desfeita'
+      mensagem: body.confirma ? 'TransaÃ§Ã£o confirmada' : 'TransaÃ§Ã£o desfeita'
     });
   } catch (error) {
-    console.error('❌ [CLISITEF] Erro ao confirmar/desfazer:', error);
+    console.error('âŒ [CLISITEF] Erro ao confirmar/desfazer:', error);
     return reply.status(500).send({ 
       sucesso: false,
       mensagem: (error as Error).message 
@@ -8011,23 +8969,23 @@ server.post('/payment/clisitef/confirmar', { preHandler: [authenticateToken, req
 // ROTAS ANTIGAS (PinPad direto) - Manter para compatibilidade
 // ============================================================================
 
-// POST /hardware/pinpad/read-card - Leitura de cartão via PinPad (DEPRECATED - usar CliSiTef)
+// POST /hardware/pinpad/read-card - Leitura de cartÃ£o via PinPad (DEPRECATED - usar CliSiTef)
 server.post('/hardware/pinpad/read-card', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const body = request.body as {
     amount: number;
     transactionType: 'CREDITO' | 'DEBITO';
   };
 
-  console.log('⚠️  [PINPAD] Rota deprecated - use /payment/clisitef/transacao');
-  console.log('💳 [PINPAD] Iniciando leitura de cartão:', body);
+  console.log('âš ï¸  [PINPAD] Rota deprecated - use /payment/clisitef/transacao');
+  console.log('ðŸ’³ [PINPAD] Iniciando leitura de cartÃ£o:', body);
 
   try {
     const cardData = await pinpadService.iniciarLeituraCartao(body.amount, body.transactionType);
     
-    console.log('✅ [PINPAD] Cartão lido com sucesso:', cardData.pan);
+    console.log('âœ… [PINPAD] CartÃ£o lido com sucesso:', cardData.pan);
     return reply.status(200).send({ success: true, cardData });
   } catch (error) {
-    console.error('❌ [PINPAD] Erro ao ler cartão:', error);
+    console.error('âŒ [PINPAD] Erro ao ler cartÃ£o:', error);
     return reply.status(500).send({ 
       success: false, 
       error: (error as Error).message 
@@ -8035,16 +8993,16 @@ server.post('/hardware/pinpad/read-card', { preHandler: [authenticateToken, requ
   }
 });
 
-// POST /hardware/pinpad/cancel - Cancelar operação de leitura
+// POST /hardware/pinpad/cancel - Cancelar operaÃ§Ã£o de leitura
 server.post('/hardware/pinpad/cancel', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
-  console.log('❌ [PINPAD] Cancelando operação...');
+  console.log('âŒ [PINPAD] Cancelando operaÃ§Ã£o...');
 
   try {
     await pinpadService.cancelarOperacao();
     
-    return reply.status(200).send({ success: true, message: 'Operação cancelada' });
+    return reply.status(200).send({ success: true, message: 'OperaÃ§Ã£o cancelada' });
   } catch (error) {
-    console.error('❌ [PINPAD] Erro ao cancelar:', error);
+    console.error('âŒ [PINPAD] Erro ao cancelar:', error);
     return reply.status(500).send({ 
       success: false, 
       error: (error as Error).message 
@@ -8067,7 +9025,7 @@ server.get('/hardware/pinpad/status', { preHandler: [authenticateToken, requireC
   }
 });
 
-// POST /payment/pix/webhook - Webhook para confirmação de PIX
+// POST /payment/pix/webhook - Webhook para confirmaÃ§Ã£o de PIX
 server.post('/payment/pix/webhook', async (request, reply) => {
   const body = request.body as {
     transactionId?: string;
@@ -8114,10 +9072,10 @@ server.post('/payment/pix/webhook', async (request, reply) => {
 });
 
 // ============================================================================
-// RELATÓRIOS AVANÇADOS - Para Gestão e Contabilidade
+// RELATÃ“RIOS AVANÃ‡ADOS - Para GestÃ£o e Contabilidade
 // ============================================================================
 
-// GET /reports/advanced/sales - Relatório de vendas por período
+// GET /reports/advanced/sales - RelatÃ³rio de vendas por perÃ­odo
 server.get('/reports/advanced/sales', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as {
     startDate: string;
@@ -8125,7 +9083,7 @@ server.get('/reports/advanced/sales', { preHandler: [authenticateToken, requireA
     format?: 'json' | 'csv' | 'pdf';
   };
 
-  console.log('[Reports] Gerando relatório de vendas:', query);
+  console.log('[Reports] Gerando relatÃ³rio de vendas:', query);
 
   try {
     const startDate = new Date(query.startDate);
@@ -8150,7 +9108,7 @@ server.get('/reports/advanced/sales', { preHandler: [authenticateToken, requireA
       return reply.send(fileStream);
     }
   } catch (error) {
-    console.error('[Reports] Erro ao gerar relatório de vendas:', error);
+    console.error('[Reports] Erro ao gerar relatÃ³rio de vendas:', error);
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -8191,7 +9149,112 @@ server.get('/reports/advanced/visitors-curve', { preHandler: [authenticateToken,
   }
 });
 
-// GET /reports/advanced/tax-summary - Resumo tributário mensal
+// GET /payment/pix/receipt/:orderId - Buscar comprovante PIX para impressao/reimpressao
+server.get('/payment/pix/receipt/:orderId', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const { orderId } = request.params as { orderId: string };
+
+  try {
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: {
+        Transaction: {
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+
+    if (!order) {
+      return reply.status(404).send({ error: 'Pedido nao encontrado' });
+    }
+
+    const pixTx = (order.Transaction || []).find((tx) => {
+      const method = String(tx.paymentMethod || '').toUpperCase();
+      return method === 'PIX';
+    });
+
+    if (!pixTx) {
+      return reply.status(404).send({ error: 'Pedido sem transacao PIX' });
+    }
+
+    const paymentTransactionId = extractPaymentTransactionId(pixTx.fiscalData);
+    const orchestrated = paymentTransactionId
+      ? await paymentService.getOrchestratedPayment(paymentTransactionId)
+      : null;
+
+    const providerTxId = orchestrated?.providerTransactionId || null;
+    const authorizationCode = orchestrated?.authorizationCode || null;
+    const status = (orchestrated?.providerStatus || pixTx.status || 'UNKNOWN').toUpperCase();
+    const value = Number(pixTx.amount || order.total || 0);
+    const createdAt = pixTx.createdAt || order.createdAt;
+
+    const lines = [
+      'AQUATICKET - COMPROVANTE PIX',
+      '--------------------------------',
+      `Pedido: ${order.id}`,
+      `Data/Hora: ${new Date(createdAt).toLocaleString('pt-BR')}`,
+      `Valor: R$ ${value.toFixed(2)}`,
+      `Status: ${status}`,
+      `Metodo: PIX`,
+      `Tx interna: ${pixTx.id}`,
+      `Tx pagamento: ${paymentTransactionId || '-'}`,
+      `Tx provedor: ${providerTxId || '-'}`,
+      `Autorizacao: ${authorizationCode || '-'}`,
+      '--------------------------------',
+      'Comprovante nao fiscal',
+    ];
+
+    return reply.status(200).send({
+      orderId: order.id,
+      transactionId: pixTx.id,
+      paymentTransactionId,
+      providerTransactionId: providerTxId,
+      authorizationCode,
+      amount: value,
+      status,
+      createdAt,
+      receipt: lines.join('\n'),
+    });
+  } catch (error) {
+    server.log.error({ error, orderId }, 'Erro ao gerar comprovante PIX');
+    return reply.status(500).send({ error: 'Falha ao gerar comprovante PIX' });
+  }
+});
+
+// GET /reports/advanced/operators - RelatÃ³rio de vendas por operador
+server.get('/reports/advanced/operators', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as {
+    startDate: string;
+    endDate: string;
+    format?: 'json' | 'pdf';
+  };
+
+  try {
+    const startDate = new Date(query.startDate);
+    const endDate = new Date(query.endDate);
+    const format = query.format || 'json';
+
+    if (format === 'json') {
+      const data = await reportsAdvancedService.getOperatorsSalesReport({ startDate, endDate });
+      return reply.status(200).send(data);
+    }
+
+    if (format === 'pdf') {
+      const filepath = await reportsAdvancedService.exportOperatorsSalesReportPDF({ startDate, endDate });
+      const filename = path.basename(filepath);
+      const fileStream = fs.createReadStream(filepath);
+      reply.header('Content-Disposition', `attachment; filename="${filename}"`);
+      reply.header('Content-Type', 'application/pdf');
+      return reply.send(fileStream);
+    }
+
+    return reply.status(400).send({ error: 'Formato invÃ¡lido' });
+  } catch (error) {
+    console.error('[Reports] Erro ao gerar relatÃ³rio de operadores:', error);
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// GET /reports/advanced/tax-summary - Resumo tributÃ¡rio mensal
 server.get('/reports/advanced/tax-summary', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as {
     year: string;
@@ -8199,7 +9262,7 @@ server.get('/reports/advanced/tax-summary', { preHandler: [authenticateToken, re
     format?: 'json' | 'csv' | 'pdf';
   };
 
-  console.log('[Reports] Gerando resumo tributário:', query);
+  console.log('[Reports] Gerando resumo tributÃ¡rio:', query);
 
   try {
     const year = parseInt(query.year);
@@ -8218,7 +9281,7 @@ server.get('/reports/advanced/tax-summary', { preHandler: [authenticateToken, re
       reply.header('Content-Type', 'text/csv');
       return reply.sendFile(filename);
     } else if (format === 'pdf') {
-      console.log('[Reports] Iniciando geração de PDF...');
+      console.log('[Reports] Iniciando geraÃ§Ã£o de PDF...');
       const filepath = await reportsAdvancedService.exportTaxSummaryPDF(year, month);
       console.log('[Reports] PDF gerado em:', filepath);
       const filename = path.basename(filepath);
@@ -8228,7 +9291,7 @@ server.get('/reports/advanced/tax-summary', { preHandler: [authenticateToken, re
       return reply.send(fileStream);
     }
   } catch (error) {
-    console.error('[Reports] Erro ao gerar resumo tributário:', error);
+    console.error('[Reports] Erro ao gerar resumo tributÃ¡rio:', error);
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -8568,7 +9631,7 @@ server.get('/tickets/config/:id', { preHandler: [authenticateToken, requireAdmin
     const ticket = await ticketConfigService.getTicketById(id);
     
     if (!ticket) {
-      return reply.status(404).send({ error: 'Ingresso não encontrado' });
+      return reply.status(404).send({ error: 'Ingresso nÃ£o encontrado' });
     }
 
     return reply.status(200).send(ticket);
@@ -8758,24 +9821,24 @@ server.post('/tickets/config/:id/duplicate', { preHandler: [authenticateToken, r
 // ROTAS DE MONITORAMENTO DE FILAS (BULLMQ)
 // ============================================================================
 
-// GET /queues/health - Status de saúde de todas as filas
+// GET /queues/health - Status de saÃºde de todas as filas
 server.get('/queues/health', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
     const health = await queuesMonitorService.getAllQueuesHealth();
     return reply.status(200).send(health);
   } catch (error) {
-    console.error('[Queues] Erro ao obter saúde das filas:', error);
+    console.error('[Queues] Erro ao obter saÃºde das filas:', error);
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /queues/metrics - Métricas detalhadas de todas as filas
+// GET /queues/metrics - MÃ©tricas detalhadas de todas as filas
 server.get('/queues/metrics', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
     const metrics = await queuesMonitorService.getAllQueuesMetrics();
     return reply.status(200).send(metrics);
   } catch (error) {
-    console.error('[Queues] Erro ao obter métricas das filas:', error);
+    console.error('[Queues] Erro ao obter mÃ©tricas das filas:', error);
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -8846,7 +9909,7 @@ server.post('/queues/:name/resume', { preHandler: [authenticateToken, requireAdm
   }
 });
 
-// GET /queues/redis/info - Informações do Redis
+// GET /queues/redis/info - InformaÃ§Ãµes do Redis
 server.get('/queues/redis/info', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
     const redisInfo = await queuesMonitorService.getRedisInfo();
@@ -8858,12 +9921,12 @@ server.get('/queues/redis/info', { preHandler: [authenticateToken, requireAdmin]
 });
 
 // ============================================================================
-// API PÚBLICA - E-COMMERCE (SEM AUTENTICAÇÃO JWT, USA API KEY)
+// API PÃšBLICA - E-COMMERCE (SEM AUTENTICAÃ‡ÃƒO JWT, USA API KEY)
 // ============================================================================
-// NOTA: Todas as rotas públicas agora estão em src/routes/public.routes.ts
+// NOTA: Todas as rotas pÃºblicas agora estÃ£o em src/routes/public.routes.ts
 
 // ============================================================================
-// AUTENTICAÇÃO DE CLIENTES (E-COMMERCE) - TEMPORARIAMENTE DESABILITADO
+// AUTENTICAÃ‡ÃƒO DE CLIENTES (E-COMMERCE) - TEMPORARIAMENTE DESABILITADO
 // ============================================================================
 /*
 // POST /api/customers/register - Registrar novo cliente
@@ -8921,7 +9984,7 @@ server.post('/api/customers/login', async (request, reply) => {
   }
 });
 
-// POST /api/customers/forgot-password - Solicitar recuperação de senha
+// POST /api/customers/forgot-password - Solicitar recuperaÃ§Ã£o de senha
 server.post('/api/customers/forgot-password', async (request, reply) => {
   const data = request.body as { email: string };
 
@@ -8929,11 +9992,11 @@ server.post('/api/customers/forgot-password', async (request, reply) => {
     await CustomerAuthService.requestPasswordReset(data.email);
     return reply.status(200).send({
       success: true,
-      message: 'Se o email existir, você receberá instruções para recuperação.',
+      message: 'Se o email existir, vocÃª receberÃ¡ instruÃ§Ãµes para recuperaÃ§Ã£o.',
     });
   } catch (error) {
-    console.error('[Customer Auth] Erro na recuperação:', error);
-    return reply.status(500).send({ error: 'Erro ao processar solicitação' });
+    console.error('[Customer Auth] Erro na recuperaÃ§Ã£o:', error);
+    return reply.status(500).send({ error: 'Erro ao processar solicitaÃ§Ã£o' });
   }
 });
 
@@ -9031,7 +10094,7 @@ server.get('/system/audit/logs', { preHandler: [authenticateToken, requireAdmin]
 
 // GET /relatorios/operador-turno - Relatorio operacional por operador e turno
 server.get('/relatorios/operador-turno', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
-  const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' };
+  const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' | 'xlsx' };
 
   try {
     const startDate = parseDateOnlyLocal(query.startDate);
@@ -9047,6 +10110,12 @@ server.get('/relatorios/operador-turno', { preHandler: [authenticateToken, requi
       reply.header('Content-Type', 'text/csv; charset=utf-8');
       reply.header('Content-Disposition', `attachment; filename=operador_turno_${query.startDate}_${query.endDate}.csv`);
       return reply.send(csv);
+    }
+    if (query.format === 'xlsx') {
+      const xlsx = await toXlsxBufferFromRows(data, 'OperadorTurno');
+      reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      reply.header('Content-Disposition', `attachment; filename=operador_turno_${query.startDate}_${query.endDate}.xlsx`);
+      return reply.send(xlsx);
     }
 
     return reply.status(200).send(data);
@@ -9378,6 +10447,18 @@ const start = async () => {
 
     await catracaMonitorServer.start(
       async (event) => {
+        const rawUpper = String(event.raw || '').toUpperCase();
+        const tokenUpper = String(event.token || '').toUpperCase();
+        if (
+          rawUpper.includes('|TESTE_TECNICO') ||
+          tokenUpper === 'TESTE_TECNICO'
+        ) {
+          return {
+            ok: true,
+            message: 'Teste tecnico recebido pela catraca (sem validar QR).',
+          };
+        }
+
         const response = await fetch(`http://127.0.0.1:${port}/check-in`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -9387,12 +10468,12 @@ const start = async () => {
         let message = `HTTP_${response.status}`;
         try {
           const payload = (await response.json()) as { message?: string; error?: string };
-          message = payload.message || payload.error || message;
+          message = toOperatorFriendlyCheckInMessage(payload.message || payload.error || message);
         } catch {
           // ignore parse errors
         }
 
-        return { ok: response.ok, message };
+        return { ok: response.ok, message: toOperatorFriendlyCheckInMessage(message) };
       },
       server.log
     );
