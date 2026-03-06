@@ -334,3 +334,13 @@ Para suporte, entre em contato com a equipe de TI do Aquário de Ubatuba.
 ---
 
 **Desenvolvido com ❤️ para o Aquário de Ubatuba**
+
+## Release automatizada (PowerShell)
+
+```powershell
+# Exemplo: gerar release 1.0.3 na branch homologacao
+.\scripts\release.ps1 -Version 1.0.3
+
+# Se a tag ja existir e precisar atualizar:
+.\scripts\release.ps1 -Version 1.0.3 -ForceTag
+```
