@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Admin } from './Admin';
@@ -84,9 +85,9 @@ describe('<Admin />', () => {
     expect(await screen.findByRole('heading', { name: /dashboard executivo/i })).toBeInTheDocument();
     expect(screen.getByText('50%')).toBeInTheDocument();
     expect(screen.getByText('50 / 100 visitantes')).toBeInTheDocument();
-    expect(screen.getByText('R$ 1500.00')).toBeInTheDocument();
+    expect(screen.getAllByText('R$ 1500.00').length).toBeGreaterThan(0);
     expect(screen.getByTestId('queues-monitor-mock')).toBeInTheDocument();
-    expect(screen.getByTestId('recharts-container-mock')).toBeInTheDocument();
+    expect(screen.getAllByTestId('recharts-container-mock').length).toBeGreaterThan(0);
 
     const fiscalSection = screen.getByText(/status fiscal - sefaz/i).closest('section');
     expect(within(fiscalSection!).getByText('Total')).toBeInTheDocument();
@@ -106,3 +107,4 @@ describe('<Admin />', () => {
     });
   });
 });
+

@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Cortesia } from './Cortesia';
@@ -75,11 +76,12 @@ describe('<Cortesia />', () => {
       );
     });
 
+    fireEvent.click(screen.getByRole('button', { name: /resultado/i }));
     expect(await screen.findByRole('heading', { name: /cortesias geradas com sucesso/i })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /imprimir ingressos/i }));
-
     await waitFor(() => {
-      expect(window.print).toHaveBeenCalled();
+      expect(document.getElementById('printWindow')).toBeInTheDocument();
     });
   });
 });
+

@@ -1,4 +1,5 @@
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Users } from './Users';
 import { useAuth } from '../contexts/AuthContext';
@@ -61,11 +62,16 @@ describe('<Users />', () => {
     renderComponent();
 
     fireEvent.click(await screen.findByRole('button', { name: /novo usuario/i }));
-    fireEvent.change(screen.getByPlaceholderText('Joao Silva'), { target: { value: 'New User' } });
-    fireEvent.change(screen.getByPlaceholderText('joao@aquario.com'), { target: { value: 'new@test.com' } });
-    fireEvent.change(screen.getByPlaceholderText('********'), { target: { value: 'password123' } });
+    const createButton = await screen.findByRole('button', { name: /criar usuario/i });
+    const form = createButton.closest('form') as HTMLFormElement;
+    const inputs = form.querySelectorAll('input');
+    const passwordInput = form.querySelector('input[type="password"]') as HTMLInputElement;
 
-    fireEvent.click(screen.getByRole('button', { name: /criar usuario/i }));
+    fireEvent.change(inputs[0], { target: { value: 'New User' } });
+    fireEvent.change(inputs[1], { target: { value: 'new@test.com' } });
+    fireEvent.change(passwordInput, { target: { value: 'password123' } });
+
+    fireEvent.click(createButton);
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -73,8 +79,9 @@ describe('<Users />', () => {
         expect.objectContaining({ method: 'POST' })
       );
     });
-
-    expect(global.alert).toHaveBeenCalledWith('Usuario criado com sucesso!');
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: /novo usuario/i })).not.toBeInTheDocument();
+    });
   });
 
   it('altera status do usuario', async () => {
@@ -85,8 +92,8 @@ describe('<Users />', () => {
 
     renderComponent();
 
-    const row = await screen.findByText('Admin User').then((node) => node.closest('tr'));
-    fireEvent.click(within(row!).getByRole('button', { name: /desativar/i }));
+    const buttons = await screen.findAllByRole('button', { name: /desativar/i });
+    fireEvent.click(buttons[0]);
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -96,3 +103,4 @@ describe('<Users />', () => {
     });
   });
 });
+

@@ -1768,7 +1768,7 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
       if (instance.usedCount >= instance.maxUses) {
         return reply.status(409).send({ 
           success: false, 
-          message: `Ingresso totalmente utilizado. Ãšltima entrada: ${instance.checkInAt?.toLocaleString('pt-BR') || 'N/A'}`,
+          message: `Ingresso totalmente utilizado. Última entrada: ${instance.checkInAt?.toLocaleString('pt-BR') || 'N/A'}`,
           usedCount: instance.usedCount,
           maxUses: instance.maxUses
         });
@@ -1891,7 +1891,7 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
       await redis.set(redisKey, JSON.stringify({ ...ticketData, status: 'USED' }));
       return reply.status(409).send({ 
         success: false, 
-        message: `Ingresso totalmente utilizado (${currentUsedCount}/${ticketData.maxUses} entradas jÃ¡ usadas).` 
+        message: `Ingresso totalmente utilizado (${currentUsedCount}/${ticketData.maxUses} entradas já usadas).` 
       });
     }
 
