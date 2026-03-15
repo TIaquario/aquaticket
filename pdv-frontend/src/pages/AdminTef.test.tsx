@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AdminTef } from './AdminTef';
@@ -80,3 +81,4 @@ describe('<AdminTef />', () => {
     });
   });
 });
+

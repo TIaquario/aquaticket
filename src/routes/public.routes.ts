@@ -4,6 +4,8 @@ import { EcommerceService } from '../services/EcommerceService';
 import { CustomerAuthService } from '../services/CustomerAuthService';
 import { authenticateCustomer } from '../middleware/customerAuth';
 import { PublicSiteThemeService } from '../services/PublicSiteThemeService';
+import { SettingsService } from '../services/SettingsService';
+import { PublicSiteThemeAnalyticsService } from '../services/PublicSiteThemeAnalyticsService';
 
 const prisma = new PrismaClient();
 
@@ -19,6 +21,25 @@ declare module 'fastify' {
  * Prefixo: /api/public
  */
 export async function publicRoutes(server: FastifyInstance) {
+  const normalizePaymentMethod = (raw: string): 'PIX' | 'CREDITO' | 'DEBITO' | null => {
+    const value = String(raw || '').trim().toUpperCase();
+    if (value === 'PIX') return 'PIX';
+    if (value === 'CREDIT' || value === 'CREDITO' || value === 'CREDIT_CARD') return 'CREDITO';
+    if (value === 'DEBIT' || value === 'DEBITO') return 'DEBITO';
+    return null;
+  };
+
+  const getEnabledSiteMethods = async (): Promise<Array<'PIX' | 'CREDITO' | 'DEBITO'>> => {
+    const settings = await SettingsService.getOperationalSettings();
+    const configured = Array.isArray((settings as any).sitePaymentMethodsEnabled)
+      ? (settings as any).sitePaymentMethodsEnabled
+      : ['PIX', 'CREDITO', 'DEBITO'];
+    const normalized = configured
+      .map((entry: string) => normalizePaymentMethod(entry))
+      .filter((entry: 'PIX' | 'CREDITO' | 'DEBITO' | null): entry is 'PIX' | 'CREDITO' | 'DEBITO' => !!entry);
+    return normalized.length > 0 ? Array.from(new Set(normalized)) : ['PIX', 'CREDITO', 'DEBITO'];
+  };
+
   server.get('/api/public/site-theme', async (_request, reply) => {
     try {
       const theme = await PublicSiteThemeService.getTheme();
@@ -29,24 +50,60 @@ export async function publicRoutes(server: FastifyInstance) {
     }
   });
 
+  server.post('/api/public/theme-analytics', async (request, reply) => {
+    try {
+      const body = request.body as { eventType?: string; variantId?: string };
+      const eventType = String(body?.eventType || '').trim();
+      if (!eventType) {
+        return reply.status(400).send({ error: 'eventType obrigatorio' });
+      }
+      await PublicSiteThemeAnalyticsService.track(eventType, String(body?.variantId || 'control'));
+      return reply.send({ ok: true });
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({ error: 'Erro ao registrar analytics do tema' });
+    }
+  });
+
   server.get<{ Querystring: { date?: string } }>('/api/public/operational-status', async (request, reply) => {
     try {
       const queryDate = request.query?.date;
       let status;
       if (queryDate) {
-        const [year, month, day] = String(queryDate).split('-').map((v) => Number(v));
-        const at = year && month && day ? new Date(year, month - 1, day, 12, 0, 0, 0) : new Date();
-        status = await EcommerceService.getPublicOperationalStatus(at);
+        const dateRaw = String(queryDate).trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateRaw)) {
+          return reply.status(400).send({ error: 'Parametro "date" invalido. Use YYYY-MM-DD.' });
+        }
+        const [year, month, day] = dateRaw.split('-').map((v) => Number(v));
+        const at = new Date(year, month - 1, day, 12, 0, 0, 0);
+        if (
+          Number.isNaN(at.getTime()) ||
+          at.getFullYear() !== year ||
+          at.getMonth() !== month - 1 ||
+          at.getDate() !== day
+        ) {
+          return reply.status(400).send({ error: 'Parametro "date" invalido. Use uma data real no formato YYYY-MM-DD.' });
+        }
+        status = await EcommerceService.getPublicVisitDateStatus(at);
       } else {
         status = await EcommerceService.getPublicSalesStatusNow();
       }
-      return reply.send(status);
+      const sitePaymentMethodsEnabled = await getEnabledSiteMethods();
+      const dateConstraints = await EcommerceService.getPublicDateConstraints();
+      return reply.send({ ...status, sitePaymentMethodsEnabled, dateConstraints });
     } catch (error) {
       server.log.error(error);
       return reply.status(500).send({
         isOpen: false,
         reason: 'SITE_DISABLED',
         message: 'Nao foi possivel verificar disponibilidade de vendas online.',
+        sitePaymentMethodsEnabled: ['PIX', 'CREDITO', 'DEBITO'],
+        dateConstraints: {
+          minDate: new Date().toISOString().slice(0, 10),
+          maxDate: null,
+          openWeekDays: [0, 1, 2, 3, 4, 5, 6],
+          blockedDates: [],
+        },
       });
     }
   });
@@ -57,9 +114,10 @@ export async function publicRoutes(server: FastifyInstance) {
    * GET /api/public/tickets
    * Lista todos os ingressos disponíveis para venda
    */
-  server.get('/api/public/tickets', async (request, reply) => {
+  server.get<{ Querystring: { date?: string } }>('/api/public/tickets', async (request, reply) => {
     try {
-      const tickets = await EcommerceService.listAvailableTickets();
+      const queryDate = request.query?.date ? String(request.query.date).trim() : '';
+      const tickets = await EcommerceService.listAvailableTickets(queryDate || undefined);
       return reply.send(tickets);
     } catch (error) {
       server.log.error(error);
@@ -414,9 +472,13 @@ export async function publicRoutes(server: FastifyInstance) {
       server.log.info({ apiKey, finalCustomerData }, 'Chamando EcommerceService.createPurchase');
       
       const rawMethod = String(paymentMethod || '').trim().toUpperCase();
-      const allowed = ['PIX', 'CREDIT', 'CREDITO', 'CREDIT_CARD', 'DEBIT', 'DEBITO'];
-      if (!allowed.includes(rawMethod)) {
+      const normalizedForValidation = normalizePaymentMethod(rawMethod);
+      if (!normalizedForValidation) {
         return reply.status(400).send({ error: 'Metodo de pagamento invalido. Use PIX, CREDIT ou DEBIT.' });
+      }
+      const enabledMethods = await getEnabledSiteMethods();
+      if (!enabledMethods.includes(normalizedForValidation)) {
+        return reply.status(400).send({ error: 'Metodo de pagamento desabilitado para o site publico.' });
       }
       const normalizedPaymentMethod =
         rawMethod === 'CREDIT_CARD' || rawMethod === 'CREDIT' || rawMethod === 'CREDITO'

@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+﻿import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { apiUrl } from '../lib/apiBase';
 
 interface CortesiaItem {
   tipo: string;
@@ -47,6 +48,7 @@ export function RelatorioCortesias() {
     if (token) {
       fetchRelatorio();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
   const fetchRelatorio = async () => {
@@ -57,14 +59,14 @@ export function RelatorioCortesias() {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!response.ok) {
-        throw new Error('Falha ao buscar relatorio de cortesias');
+        throw new Error('Falha ao buscar relatório de cortesias');
       }
       const data = await response.json();
       setRelatorio(data);
-      notify('success', 'Relatorio de cortesias atualizado.');
+      notify('success', 'Relatório de cortesias atualizado.');
     } catch (error) {
-      console.error('Erro ao buscar relatorio:', error);
-      notify('error', 'Erro ao carregar relatorio de cortesias.');
+      console.error('Erro ao buscar relatório:', error);
+      notify('error', 'Erro ao carregar relatório de cortesias.');
     } finally {
       setIsLoading(false);
     }
@@ -92,65 +94,70 @@ export function RelatorioCortesias() {
     return { total, ingressos, usados, pendentes, taxaUso };
   }, [relatorio]);
 
-  const exportCsv = () => {
+  const exportXlsx = async () => {
     if (!cortesiasFiltradas.length) {
-      notify('error', 'Nao ha dados para exportar CSV.');
+      notify('error', 'Não há dados para exportar XLSX.');
       return;
     }
+    if (!token) return;
 
-    const header = [
-      'data',
-      'pedido',
-      'tipos',
-      'quantidade_total',
-      'usados_total',
-      'pendentes_total',
-      'status',
-      'observacao',
-    ];
+    try {
+      const rows = cortesiasFiltradas.map((cortesia) => {
+        const totalUsados = cortesia.items.reduce((sum, i) => sum + i.usado, 0);
+        const totalIngressos = cortesia.items.reduce((sum, i) => sum + i.ticketsGerados, 0);
+        const pendentes = totalIngressos - totalUsados;
+        const status = totalUsados === totalIngressos ? 'USADO' : totalUsados > 0 ? 'PARCIAL' : 'PENDENTE';
+        const tipos = cortesia.items.map((item) => item.tipo).join(' | ');
 
-    const rows = cortesiasFiltradas.map((cortesia) => {
-      const totalUsados = cortesia.items.reduce((sum, i) => sum + i.usado, 0);
-      const totalIngressos = cortesia.items.reduce((sum, i) => sum + i.ticketsGerados, 0);
-      const pendentes = totalIngressos - totalUsados;
-      const status = totalUsados === totalIngressos ? 'USADO' : totalUsados > 0 ? 'PARCIAL' : 'PENDENTE';
-      const tipos = cortesia.items.map((item) => item.tipo).join(' | ');
+        return {
+          data: new Date(cortesia.data).toLocaleString('pt-BR'),
+          pedido: cortesia.id,
+          tipos,
+          quantidadeTotal: totalIngressos,
+          usadosTotal: totalUsados,
+          pendentesTotal: pendentes,
+          status,
+          observacao: (cortesia.observacao || '').replace(/[\r\n]+/g, ' '),
+        };
+      });
 
-      return [
-        new Date(cortesia.data).toLocaleString('pt-BR'),
-        cortesia.id,
-        tipos,
-        String(totalIngressos),
-        String(totalUsados),
-        String(pendentes),
-        status,
-        (cortesia.observacao || '').replace(/[\r\n]+/g, ' '),
-      ];
-    });
+      const response = await fetch(apiUrl('/relatorios/catalogo/xlsx-custom'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          reportTitle: 'Relatório de Cortesias',
+          data: rows,
+        }),
+      });
 
-    const csv = [header, ...rows]
-      .map((row) => row.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(','))
-      .join('\n');
+      if (!response.ok) throw new Error('Erro ao exportar XLSX de cortesias');
 
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `relatorio_cortesias_${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `relatorio_cortesias_${new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
 
-    notify('success', 'CSV de cortesias exportado.');
+      notify('success', 'XLSX de cortesias exportado.');
+    } catch (error) {
+      console.error('Erro ao exportar XLSX de cortesias:', error);
+      notify('error', 'Falha ao exportar XLSX de cortesias.');
+    }
   };
 
-  if (isLoading) return <div className="p-6 text-slate-600">Carregando relatorio de cortesias...</div>;
+  if (isLoading) return <div className="p-6 text-slate-600">Carregando relatório de cortesias...</div>;
 
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">Relatorio de Cortesias</h1>
+        <h1 className="text-2xl font-bold text-slate-900">Relatório de Cortesias</h1>
         <p className="text-sm text-slate-600 mt-1">Painel modular de monitoramento de ingressos gratuitos.</p>
       </div>
 
@@ -171,7 +178,7 @@ export function RelatorioCortesias() {
           {[
             { id: 'resumo', label: 'Resumo' },
             { id: 'listagem', label: `Listagem (${cortesiasFiltradas.length})` },
-            { id: 'exportacao', label: 'Exportacao' },
+            { id: 'exportacao', label: 'Exportação' },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -236,7 +243,7 @@ export function RelatorioCortesias() {
               <p className="font-bold text-blue-800 text-2xl">{resumo.ingressos}</p>
             </div>
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
-              <p className="text-emerald-700 text-sm">Ja usados</p>
+              <p className="text-emerald-700 text-sm">Já usados</p>
               <p className="font-bold text-emerald-800 text-2xl">{resumo.usados}</p>
             </div>
             <div className="rounded-lg border border-orange-200 bg-orange-50 p-3">
@@ -253,7 +260,7 @@ export function RelatorioCortesias() {
 
       {activeTab === 'listagem' && (
         <section className={card}>
-          <h2 className="text-lg font-semibold text-slate-900">Historico de Cortesias</h2>
+          <h2 className="text-lg font-semibold text-slate-900">Histórico de Cortesias</h2>
 
           {cortesiasFiltradas.length === 0 ? (
             <div className="text-center py-10 text-slate-500">Nenhuma cortesia encontrada para este filtro.</div>
@@ -267,7 +274,7 @@ export function RelatorioCortesias() {
                     <th className="px-4 py-3 text-left font-semibold">Tipo</th>
                     <th className="px-4 py-3 text-center font-semibold">Quantidade</th>
                     <th className="px-4 py-3 text-center font-semibold">Usados</th>
-                    <th className="px-4 py-3 text-left font-semibold">Observacao</th>
+                    <th className="px-4 py-3 text-left font-semibold">Observação</th>
                     <th className="px-4 py-3 text-center font-semibold">Status</th>
                   </tr>
                 </thead>
@@ -315,16 +322,16 @@ export function RelatorioCortesias() {
 
       {activeTab === 'exportacao' && (
         <section className={card}>
-          <h2 className="text-lg font-semibold text-slate-900">Exportacao</h2>
+          <h2 className="text-lg font-semibold text-slate-900">Exportação</h2>
           <p className="text-sm text-slate-600">
             Exporte a listagem atual de cortesias com o filtro aplicado para auditoria operacional.
           </p>
           <div className="flex flex-wrap gap-2">
             <button
-              onClick={exportCsv}
+              onClick={exportXlsx}
               className="bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 text-sm font-semibold"
             >
-              Exportar CSV
+              Exportar XLSX
             </button>
           </div>
         </section>
@@ -332,3 +339,5 @@ export function RelatorioCortesias() {
     </div>
   );
 }
+
+

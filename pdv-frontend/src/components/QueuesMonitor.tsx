@@ -21,7 +21,7 @@ interface QueueHealth {
 interface FailedJob {
   id: string;
   name: string;
-  data: any;
+  data: unknown;
   failedReason: string;
   stacktrace: string[];
   timestamp: number;
@@ -29,6 +29,13 @@ interface FailedJob {
 }
 
 const card = 'bg-white rounded-xl border border-gray-200 shadow-sm p-5';
+
+const getQueueHealthLabel = (status: QueueHealth['status']) => {
+  if (status === 'healthy') return 'Saudável';
+  if (status === 'warning') return 'Atenção';
+  if (status === 'critical') return 'Crítica';
+  return status;
+};
 
 export function QueuesMonitor() {
   const { token } = useAuth();
@@ -164,6 +171,7 @@ export function QueuesMonitor() {
   useEffect(() => {
     loadQueuesHealth();
     loadRedisInfo();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -173,6 +181,7 @@ export function QueuesMonitor() {
       loadRedisInfo();
     }, 5000);
     return () => clearInterval(interval);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoRefresh]);
 
   const getStatusTone = (status: string) => {
@@ -184,7 +193,7 @@ export function QueuesMonitor() {
 
   const getQueueLabel = (queueName: string) => {
     if (queueName === 'fiscalQueue') return 'Fila Fiscal (NFC-e)';
-    if (queueName === 'dbUpdateQueue') return 'Fila Atualizacao DB';
+    if (queueName === 'dbUpdateQueue') return 'Fila Atualização DB';
     return queueName;
   };
 
@@ -204,7 +213,7 @@ export function QueuesMonitor() {
                 onChange={(e) => setAutoRefresh(e.target.checked)}
                 className="w-4 h-4"
               />
-              Auto-refresh (5s)
+              Atualização automática (5s)
             </label>
             <button
               onClick={() => {
@@ -224,13 +233,13 @@ export function QueuesMonitor() {
           <h3 className="text-base font-bold text-slate-900 mb-3">Redis</h3>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-              <p className="text-xs text-slate-500">Conexao</p>
+              <p className="text-xs text-slate-500">Conexão</p>
               <p className={`text-lg font-bold ${redisInfo.connected ? 'text-emerald-700' : 'text-rose-700'}`}>
                 {redisInfo.connected ? 'Conectado' : 'Desconectado'}
               </p>
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-              <p className="text-xs text-slate-500">Memoria usada</p>
+              <p className="text-xs text-slate-500">Memória usada</p>
               <p className="text-lg font-bold text-blue-700">{redisInfo.memory}</p>
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -249,7 +258,7 @@ export function QueuesMonitor() {
                 <h3 className="text-lg font-bold">{getQueueLabel(queue.name)}</h3>
                 <p className="text-sm mt-1">{queue.message}</p>
               </div>
-              <span className="text-xs font-bold px-2 py-1 rounded bg-white/80 border border-slate-300">{queue.status.toUpperCase()}</span>
+              <span className="text-xs font-bold px-2 py-1 rounded bg-white/80 border border-slate-300">{getQueueHealthLabel(queue.status)}</span>
             </div>
 
             <div className="mt-3 grid grid-cols-3 gap-2 text-sm">

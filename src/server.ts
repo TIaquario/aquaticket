@@ -3,6 +3,7 @@ import fastify from 'fastify';
 import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import fastifyRateLimit from '@fastify/rate-limit';
+import fastifyMultipart from '@fastify/multipart';
 import path from 'path';
 import fs from 'fs';
 import * as crypto from 'crypto';
@@ -422,7 +423,7 @@ const toXlsxBufferFromRows = async (input: unknown, sheetName = 'Relatorio'): Pr
     titleRow.font = { bold: true, size: 16, color: { argb: 'FF0F172A' } };
 
     const periodoTexto = periodoObj
-      ? `PerÃ­odo: ${String(periodoObj.inicio || '-') } atÃ© ${String(periodoObj.fim || '-')}`
+      ? `Período: ${String(periodoObj.inicio || '-') } até ${String(periodoObj.fim || '-')}`
       : '';
     if (periodoTexto) {
       const pRow = ws.addRow([periodoTexto]);
@@ -566,6 +567,69 @@ const toXlsxBufferFromRows = async (input: unknown, sheetName = 'Relatorio'): Pr
 
   const buffer = await workbook.xlsx.writeBuffer();
   return Buffer.from(buffer);
+};
+
+const ensureGroupSchedulingTable = async () => {
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS group_scheduling_requests (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL DEFAULT 'SOLICITACAO',
+      status TEXT NOT NULL DEFAULT 'SOLICITADO',
+      source TEXT NOT NULL DEFAULT 'WHATSAPP',
+      contact_name TEXT NOT NULL,
+      contact_phone TEXT NOT NULL,
+      contact_email TEXT,
+      preferred_date DATE NOT NULL,
+      preferred_time TEXT,
+      group_size INT NOT NULL CHECK (group_size > 0),
+      notes TEXT,
+      internal_notes TEXT,
+      priority TEXT NOT NULL DEFAULT 'NORMAL',
+      sla_deadline TIMESTAMPTZ,
+      confirmation_data JSONB,
+      confirmed_at TIMESTAMPTZ,
+      confirmed_by TEXT,
+      created_by TEXT,
+      assigned_to TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE group_scheduling_requests
+    ADD COLUMN IF NOT EXISTS priority TEXT NOT NULL DEFAULT 'NORMAL';
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE group_scheduling_requests
+    ADD COLUMN IF NOT EXISTS sla_deadline TIMESTAMPTZ;
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE group_scheduling_requests
+    ADD COLUMN IF NOT EXISTS confirmation_data JSONB;
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE group_scheduling_requests
+    ADD COLUMN IF NOT EXISTS confirmed_at TIMESTAMPTZ;
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE group_scheduling_requests
+    ADD COLUMN IF NOT EXISTS confirmed_by TEXT;
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    CREATE INDEX IF NOT EXISTS idx_group_sched_status_date
+    ON group_scheduling_requests (status, preferred_date);
+  `);
+
+  await prisma.$executeRawUnsafe(`
+    CREATE INDEX IF NOT EXISTS idx_group_sched_created_at
+    ON group_scheduling_requests (created_at DESC);
+  `);
 };
 
 const toXlsxBufferFromSheets = async (
@@ -819,7 +883,7 @@ const fiscalQueue = new Queue('fiscalQueue', { connection: { host: 'localhost', 
 
 // Registrar o plugin de CORS
 server.register(cors, {
-  origin: '*', // Em produÃ§Ã£o, restrinja para o domÃ­nio do seu frontend
+  origin: '*', // Em produção, restrinja para o domínio do seu frontend
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key', 'x-idempotency-key'],
   credentials: true,
@@ -840,17 +904,25 @@ server.register(fastifyRateLimit, {
   }),
 });
 
-// Registrar plugin para servir arquivos estÃ¡ticos (relatÃ³rios)
+server.register(fastifyMultipart, {
+  attachFieldsToBody: false,
+  limits: {
+    fileSize: 200 * 1024 * 1024,
+    files: 1,
+  },
+});
+
+// Registrar plugin para servir arquivos estáticos (relatórios)
 server.register(fastifyStatic, {
   root: path.join(process.cwd(), 'reports'),
   prefix: '/reports/files/',
 });
 
-// Registrar rotas pÃºblicas da API
-// Rotas pÃºblicas (site e e-commerce)
+// Registrar rotas públicas da API
+// Rotas públicas (site e e-commerce)
 server.register(publicRoutes);
 
-// Rotas de configuraÃ§Ãµes
+// Rotas de configurações
 server.register(settingsRoutes);
 
 // Configurar Socket.IO para WebSocket
@@ -871,12 +943,14 @@ server.ready().then(() => {
   });
 });
 
-// Tipagens para as requisiÃ§Ãµes
+// Tipagens para as requisições
 interface CheckInBody {
   qrCodeToken: string;
 }
 
 const CHECKIN_TIMEZONE = process.env.CHECKIN_TIMEZONE?.trim() || 'America/Sao_Paulo';
+const VISITORS_ACTIVE_KEY = 'visitantes:atuais';
+const VISITORS_COUNTER_DAY_KEY = 'visitantes:atuais:day';
 
 const localDateKey = (value: Date): string => {
   return new Intl.DateTimeFormat('en-CA', {
@@ -885,6 +959,80 @@ const localDateKey = (value: Date): string => {
     month: '2-digit',
     day: '2-digit',
   }).format(value);
+};
+
+const getTimeZoneOffsetMinutes = (date: Date, timeZone: string): number => {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+  const parts = formatter.formatToParts(date);
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  const asUtc = Date.UTC(
+    Number(map.year),
+    Number(map.month) - 1,
+    Number(map.day),
+    Number(map.hour),
+    Number(map.minute),
+    Number(map.second)
+  );
+  return Math.round((asUtc - date.getTime()) / 60000);
+};
+
+const getUtcRangeForLocalDateKey = (
+  dateKey: string,
+  timeZone: string
+): { startUtc: Date; endUtcExclusive: Date } => {
+  const [y, m, d] = dateKey.split('-').map((v) => Number(v));
+  if (!y || !m || !d) {
+    const fallback = new Date(dateKey);
+    fallback.setHours(0, 0, 0, 0);
+    const end = new Date(fallback);
+    end.setDate(end.getDate() + 1);
+    return { startUtc: fallback, endUtcExclusive: end };
+  }
+
+  const utcGuess = Date.UTC(y, m - 1, d, 0, 0, 0, 0);
+  let offsetMinutes = getTimeZoneOffsetMinutes(new Date(utcGuess), timeZone);
+  let startMs = utcGuess - offsetMinutes * 60_000;
+  const offsetAfter = getTimeZoneOffsetMinutes(new Date(startMs), timeZone);
+  if (offsetAfter !== offsetMinutes) {
+    offsetMinutes = offsetAfter;
+    startMs = utcGuess - offsetMinutes * 60_000;
+  }
+
+  const endMs = startMs + 24 * 60 * 60 * 1000;
+  return {
+    startUtc: new Date(startMs),
+    endUtcExclusive: new Date(endMs),
+  };
+};
+
+const getLocalDayUtcRange = (now: Date = new Date()): { startUtc: Date; endUtcExclusive: Date } => {
+  return getUtcRangeForLocalDateKey(localDateKey(now), CHECKIN_TIMEZONE);
+};
+
+const ensureVisitorsCounterCurrentDay = async (now: Date = new Date()): Promise<void> => {
+  const todayKey = localDateKey(now);
+  const storedDay = await redis.get(VISITORS_COUNTER_DAY_KEY);
+  if (storedDay === todayKey) return;
+
+  await redis
+    .multi()
+    .set(VISITORS_ACTIVE_KEY, '0')
+    .set(VISITORS_COUNTER_DAY_KEY, todayKey)
+    .exec();
+
+  server.log.info(
+    { todayKey, previousDay: storedDay || null },
+    '[Visitantes] Contador diario reiniciado automaticamente'
+  );
 };
 
 async function resolvePurchaseDate(ticketInstanceId: string, ticketData?: any): Promise<Date | null> {
@@ -982,7 +1130,7 @@ interface OrderItemRequest {
 
 interface CreateOrderBody {
   items: OrderItemRequest[];
-  userId: string; // Em um sistema real, isso viria do token de autenticaÃ§Ã£o do operador
+  userId: string; // Em um sistema real, isso viria do token de autenticação do operador
   paymentMethod: string;
   transactionId?: string;
   splitPayments?: Array<{
@@ -998,9 +1146,9 @@ interface CreateCortesiaBody {
   observacao: string;
 }
 
-// ==================== ROTAS DE AUTENTICAÃ‡ÃƒO ====================
+// ==================== ROTAS DE AUTENTICAÇÃO ====================
 
-// POST /login - Login pÃºblico
+// POST /login - Login público
 server.post('/login', async (request, reply) => {
   const { email, password } = request.body as any;
   try {
@@ -1011,7 +1159,7 @@ server.post('/login', async (request, reply) => {
   }
 });
 
-// GET /me - Dados do usuÃ¡rio logado
+// GET /me - Dados do usuário logado
 server.get('/me', { preHandler: authenticateToken }, async (request, reply) => {
   try {
     const user = await AuthService.getUserById(request.user!.userId);
@@ -1152,7 +1300,7 @@ server.post('/catraca/test-raw-hex', { preHandler: [authenticateToken, requireAd
   }
 });
 
-// POST /users - Criar usuÃ¡rio (apenas ADMIN)
+// POST /users - Criar usuário (apenas ADMIN)
 server.post('/users', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const { email, name, password, role } = request.body as any;
   try {
@@ -1163,7 +1311,7 @@ server.post('/users', { preHandler: [authenticateToken, requireAdmin] }, async (
   }
 });
 
-// GET /users - Listar usuÃ¡rios (apenas ADMIN)
+// GET /users - Listar usuários (apenas ADMIN)
 server.get('/users', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
     const users = await AuthService.listUsers();
@@ -1173,7 +1321,7 @@ server.get('/users', { preHandler: [authenticateToken, requireAdmin] }, async (r
   }
 });
 
-// PATCH /users/:id/status - Ativar/desativar usuÃ¡rio (apenas ADMIN)
+// PATCH /users/:id/status - Ativar/desativar usuário (apenas ADMIN)
 server.patch('/users/:id/status', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const { id } = request.params as any;
   const { isActive } = request.body as any;
@@ -1263,7 +1411,31 @@ server.post('/change-password', { preHandler: authenticateToken }, async (reques
   }
 });
 
-// ==================== ROTAS PÃšBLICAS ====================
+// POST /admin/verify-password - Validar senha admin para acoes sensiveis no PDV
+server.post('/admin/verify-password', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const { adminPassword } = request.body as { adminPassword?: string };
+  const password = String(adminPassword || '').trim();
+
+  if (!password) {
+    return reply.status(400).send({ error: 'Senha admin obrigatoria.' });
+  }
+
+  try {
+    const admin = await AuthService.verifyActiveAdminPassword(password);
+    if (!admin) {
+      return reply.status(401).send({ error: 'Senha admin invalida.' });
+    }
+    return reply.status(200).send({
+      valid: true,
+      adminId: admin.id,
+      adminName: admin.name,
+    });
+  } catch {
+    return reply.status(401).send({ error: 'Senha admin invalida.' });
+  }
+});
+
+// ==================== ROTAS PÚBLICAS ====================
 
 // Endpoint para buscar as categorias de ingresso (novo)
 server.get('/ticket-categories', async (request, reply) => {
@@ -1302,18 +1474,152 @@ server.get('/ticket-categories', async (request, reply) => {
   }
 });
 
-// Endpoint para MÃ©tricas em Tempo Real
+type ComboPeriod = 'today' | '7d' | '30d';
+
+type ComboTempoRealMetrics = {
+  totalCombosVendidos: number;
+  totalEntradasCombo: number;
+  totalEntradasConsumidas: number;
+  totalEntradasPendentes: number;
+  taxaConsumoPct: number;
+  porProduto: Array<{
+    ticketId: string;
+    ticketNome: string;
+    combosVendidos: number;
+    entradasTotais: number;
+    entradasConsumidas: number;
+    entradasPendentes: number;
+    taxaConsumoPct: number;
+  }>;
+};
+
+const resolveComboPeriodStart = (period: ComboPeriod): Date => {
+  const base = getLocalDayUtcRange().startUtc;
+  if (period === '7d') {
+    base.setDate(base.getDate() - 6);
+  } else if (period === '30d') {
+    base.setDate(base.getDate() - 29);
+  }
+  return base;
+};
+
+const computeComboTempoRealMetrics = async (startDate: Date): Promise<ComboTempoRealMetrics> => {
+  const combosRaw = await prisma.$queryRaw<Array<{
+    ticket_id: string;
+    ticket_nome: string;
+    combos_vendidos: number;
+    entradas_totais: number;
+    entradas_consumidas: number;
+  }>>`
+    WITH combos_sold AS (
+      SELECT
+        t.id AS ticket_id,
+        t.name AS ticket_nome,
+        SUM(oi.quantity)::int AS combos_vendidos,
+        SUM((oi.quantity * COALESCE(t."ticketsPerUnit", 1)))::int AS entradas_totais
+      FROM "Order" o
+      JOIN "OrderItem" oi ON oi."orderId" = o.id
+      JOIN "Ticket" t ON t.id = oi."ticketId"
+      WHERE o.status = 'PAID'
+        AND o."createdAt" >= ${startDate}
+        AND COALESCE(t."ticketsPerUnit", 1) > 1
+      GROUP BY t.id, t.name
+    ),
+    combos_used AS (
+      SELECT
+        oi."ticketId" AS ticket_id,
+        COALESCE(SUM(ti."usedCount"), 0)::int AS entradas_consumidas
+      FROM "Order" o
+      JOIN "OrderItem" oi ON oi."orderId" = o.id
+      JOIN "Ticket" t ON t.id = oi."ticketId"
+      JOIN "TicketInstance" ti ON ti."orderItemId" = oi.id
+      WHERE o.status = 'PAID'
+        AND o."createdAt" >= ${startDate}
+        AND COALESCE(t."ticketsPerUnit", 1) > 1
+      GROUP BY oi."ticketId"
+    )
+    SELECT
+      cs.ticket_id,
+      cs.ticket_nome,
+      cs.combos_vendidos,
+      cs.entradas_totais,
+      COALESCE(cu.entradas_consumidas, 0)::int AS entradas_consumidas
+    FROM combos_sold cs
+    LEFT JOIN combos_used cu ON cu.ticket_id = cs.ticket_id
+    ORDER BY cs.entradas_totais DESC, cs.ticket_nome ASC
+  `;
+
+  const combosPorProduto = combosRaw.map((row) => {
+    const combosVendidos = Number(row.combos_vendidos || 0);
+    const entradasTotais = Number(row.entradas_totais || 0);
+    const entradasConsumidas = Number(row.entradas_consumidas || 0);
+    const entradasPendentes = Math.max(0, entradasTotais - entradasConsumidas);
+    const taxaConsumoPct = entradasTotais > 0 ? Number(((entradasConsumidas / entradasTotais) * 100).toFixed(2)) : 0;
+    return {
+      ticketId: String(row.ticket_id),
+      ticketNome: String(row.ticket_nome),
+      combosVendidos,
+      entradasTotais,
+      entradasConsumidas,
+      entradasPendentes,
+      taxaConsumoPct,
+    };
+  });
+
+  const totalCombosVendidos = combosPorProduto.reduce((acc, row) => acc + row.combosVendidos, 0);
+  const totalEntradasCombo = combosPorProduto.reduce((acc, row) => acc + row.entradasTotais, 0);
+  const totalEntradasConsumidas = combosPorProduto.reduce((acc, row) => acc + row.entradasConsumidas, 0);
+  const totalEntradasPendentes = Math.max(0, totalEntradasCombo - totalEntradasConsumidas);
+  const taxaConsumoPct = totalEntradasCombo > 0
+    ? Number(((totalEntradasConsumidas / totalEntradasCombo) * 100).toFixed(2))
+    : 0;
+
+  return {
+    totalCombosVendidos,
+    totalEntradasCombo,
+    totalEntradasConsumidas,
+    totalEntradasPendentes,
+    taxaConsumoPct,
+    porProduto: combosPorProduto,
+  };
+};
+
+server.get<{ Querystring: { period?: ComboPeriod } }>(
+  '/dashboard/combos-metrics',
+  { preHandler: [authenticateToken, requireAdmin] },
+  async (request, reply) => {
+    try {
+      const period = (request.query?.period || 'today') as ComboPeriod;
+      if (!['today', '7d', '30d'].includes(period)) {
+        return reply.status(400).send({ error: 'Periodo invalido. Use: today, 7d ou 30d.' });
+      }
+      const startDate = resolveComboPeriodStart(period);
+      const metrics = await computeComboTempoRealMetrics(startDate);
+      return reply.status(200).send({
+        period,
+        startDate: startDate.toISOString(),
+        ...metrics,
+      });
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({ error: 'Falha ao buscar metricas de combos.' });
+    }
+  }
+);
+
+// Endpoint para Métricas em Tempo Real
 server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const now = new Date();
+    const { startUtc: todayStartUtc, endUtcExclusive: todayEndUtcExclusive } = getLocalDayUtcRange(now);
+    await ensureVisitorsCounterCurrentDay(now);
 
-    const visitantesAtuais = await redis.get('visitantes:atuais') || '0';
+    const visitantesAtuais = await redis.get(VISITORS_ACTIVE_KEY) || '0';
     
     const vendasHoje = await prisma.order.aggregate({
       where: {
         status: 'PAID',
-        createdAt: { gte: today }
+        createdAt: { gte: todayStartUtc, lt: todayEndUtcExclusive }
       },
       _sum: { total: true },
       _count: true
@@ -1326,7 +1632,8 @@ server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin]
         COUNT(*) as count
       FROM "Order"
       WHERE status = 'PAID' 
-        AND "createdAt" >= ${today}
+        AND "createdAt" >= ${todayStartUtc}
+        AND "createdAt" < ${todayEndUtcExclusive}
       GROUP BY EXTRACT(HOUR FROM "createdAt")
       ORDER BY hora ASC
     `;
@@ -1340,13 +1647,13 @@ server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin]
       where: { status: 'ABERTO' },
     });
 
-    // Buscar usuÃ¡rio E-commerce
+    // Buscar usuário E-commerce
     const ecommerceUser = await prisma.user.findUnique({
       where: { email: 'ecommerce@aquaticket.com' },
       select: { id: true }
     });
 
-    // MÃ©tricas de vendas online vs fÃ­sica
+    // Métricas de vendas online vs física
     let vendasOnline = { total: 0, quantidade: 0 };
     let vendasFisica = { total: 0, quantidade: 0 };
     let vendasPorCategoria: Array<{
@@ -1366,12 +1673,35 @@ server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin]
       categoria: string;
       ingressosAtivosSemEstoque: number;
     }> = [];
+    let combosTempoReal: {
+      totalCombosVendidos: number;
+      totalEntradasCombo: number;
+      totalEntradasConsumidas: number;
+      totalEntradasPendentes: number;
+      taxaConsumoPct: number;
+      porProduto: Array<{
+        ticketId: string;
+        ticketNome: string;
+        combosVendidos: number;
+        entradasTotais: number;
+        entradasConsumidas: number;
+        entradasPendentes: number;
+        taxaConsumoPct: number;
+      }>;
+    } = {
+      totalCombosVendidos: 0,
+      totalEntradasCombo: 0,
+      totalEntradasConsumidas: 0,
+      totalEntradasPendentes: 0,
+      taxaConsumoPct: 0,
+      porProduto: [],
+    };
 
     if (ecommerceUser) {
       const vendasOnlineData = await prisma.order.aggregate({
         where: {
           status: 'PAID',
-          createdAt: { gte: today },
+          createdAt: { gte: todayStartUtc, lt: todayEndUtcExclusive },
           userId: ecommerceUser.id
         },
         _sum: { total: true },
@@ -1381,7 +1711,7 @@ server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin]
       const vendasFisicaData = await prisma.order.aggregate({
         where: {
           status: 'PAID',
-          createdAt: { gte: today },
+          createdAt: { gte: todayStartUtc, lt: todayEndUtcExclusive },
           userId: { not: ecommerceUser.id }
         },
         _sum: { total: true },
@@ -1414,7 +1744,8 @@ server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin]
       JOIN "OrderItem" oi ON oi."orderId" = o.id
       LEFT JOIN "Ticket" t ON t.id = oi."ticketId"
       WHERE o.status = 'PAID'
-        AND o."createdAt" >= ${today}
+        AND o."createdAt" >= ${todayStartUtc}
+        AND o."createdAt" < ${todayEndUtcExclusive}
       GROUP BY 1
       ORDER BY SUM(oi.price * oi.quantity) DESC
       LIMIT 10
@@ -1432,8 +1763,8 @@ server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin]
       };
     });
 
-    const seteDiasAtras = new Date(today);
-    seteDiasAtras.setDate(today.getDate() - 7);
+    const seteDiasAtras = new Date(todayStartUtc);
+    seteDiasAtras.setDate(todayStartUtc.getDate() - 7);
 
     const mixHistoricoRaw = await prisma.$queryRaw<Array<{
       categoria: string;
@@ -1449,7 +1780,7 @@ server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin]
         LEFT JOIN "Ticket" t ON t.id = oi."ticketId"
         WHERE o.status = 'PAID'
           AND o."createdAt" >= ${seteDiasAtras}
-          AND o."createdAt" < ${today}
+          AND o."createdAt" < ${todayStartUtc}
         GROUP BY 1, 2
       ),
       daily_with_pct AS (
@@ -1507,6 +1838,8 @@ server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin]
       ingressosAtivosSemEstoque: Number(row.ingressos_ativos_sem_estoque || 0),
     }));
 
+    combosTempoReal = await computeComboTempoRealMetrics(todayStartUtc);
+
     return reply.status(200).send({
       visitantesAtuais: visitantesAtivos,
       capacidadeMaxima,
@@ -1528,11 +1861,12 @@ server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin]
         total: Number(v.total),
         quantidade: Number(v.count)
       })),
+      combosTempoReal,
       vendasPausadas
     });
   } catch (error) {
     server.log.error(error);
-    return reply.status(500).send({ error: 'Falha ao buscar mÃ©tricas.' });
+    return reply.status(500).send({ error: 'Falha ao buscar métricas.' });
   }
 });
 
@@ -1550,7 +1884,7 @@ server.get('/pdv/status', { preHandler: [authenticateToken, requireCashier] }, a
   }
 });
 
-// Endpoint para Log de TransmissÃ£o SEFAZ
+// Endpoint para Log de Transmissão SEFAZ
 server.get('/fiscal/status', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
     const movimentacoes = await prisma.movimentacaoFiscal.findMany({
@@ -1650,7 +1984,7 @@ server.post<{ Body: { movimentacaoId: string; numeroNfse: string } }>('/fiscal/m
     const { movimentacaoId, numeroNfse } = request.body;
     
     if (!movimentacaoId || !numeroNfse) {
-      return reply.status(400).send({ error: 'Dados invÃ¡lidos.' });
+      return reply.status(400).send({ error: 'Dados inválidos.' });
     }
 
     await prisma.movimentacaoFiscal.update({
@@ -1684,12 +2018,12 @@ server.post<{ Body: { pausar: boolean } }>('/dashboard/toggle-vendas', { preHand
   }
 });
 
-// Endpoint para Atualizar Capacidade MÃ¡xima
+// Endpoint para Atualizar Capacidade Máxima
 server.post<{ Body: { capacidade: number } }>('/dashboard/capacidade', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
     const { capacidade } = request.body;
     if (!capacidade || capacidade <= 0) {
-      return reply.status(400).send({ error: 'Capacidade invÃ¡lida.' });
+      return reply.status(400).send({ error: 'Capacidade inválida.' });
     }
     await redis.set('capacidade:maxima', capacidade.toString());
     return reply.status(200).send({ success: true, capacidade });
@@ -1704,7 +2038,7 @@ server.post<{ Body: { capacidade: number } }>('/dashboard/capacidade', { preHand
 server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
   const { qrCodeToken } = request.body;
   if (!qrCodeToken) {
-    return reply.status(400).send({ error: 'QR Code token nÃ£o fornecido.' });
+    return reply.status(400).send({ error: 'QR Code token não fornecido.' });
   }
   
   try {
@@ -1734,7 +2068,7 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
         isRedisAvailable = false;
       }
     } catch (redisError) {
-      server.log.warn(`Redis indisponÃ­vel: ${(redisError as Error).message}. Usando fallback PostgreSQL.`);
+      server.log.warn(`Redis indisponível: ${(redisError as Error).message}. Usando fallback PostgreSQL.`);
       isRedisAvailable = false;
     }
 
@@ -1758,11 +2092,11 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
       });
 
       if (!instance) {
-        return reply.status(404).send({ success: false, message: 'Ingresso invÃ¡lido ou nÃ£o encontrado.' });
+        return reply.status(404).send({ success: false, message: 'Ingresso inválido ou não encontrado.' });
       }
 
       if (instance.status === 'INVALID') {
-        return reply.status(403).send({ success: false, message: 'Ingresso cancelado ou invÃ¡lido.' });
+        return reply.status(403).send({ success: false, message: 'Ingresso cancelado ou inválido.' });
       }
 
       if (instance.usedCount >= instance.maxUses) {
@@ -1849,7 +2183,7 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
         ? ` Aviso catraca: ${catracaResultFallback.message}`
         : '';
 
-      // Emitir evento WebSocket para fallback tambÃ©m
+      // Emitir evento WebSocket para fallback também
       if (io) {
         io.emit('check-in', {
           success: true,
@@ -1876,7 +2210,7 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
     }
 
     if (ticketData.status !== 'VALID_TO_ENTER') {
-      return reply.status(409).send({ success: false, message: 'Ingresso jÃ¡ totalmente utilizado.' });
+      return reply.status(409).send({ success: false, message: 'Ingresso já totalmente utilizado.' });
     }
 
     const purchaseDate = await resolvePurchaseDate(ticketInstanceId, ticketData);
@@ -1926,7 +2260,8 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
       maxUses: ticketData.maxUses
     });
     
-    await redis.incr('visitantes:atuais');
+    await ensureVisitorsCounterCurrentDay();
+    await redis.incr(VISITORS_ACTIVE_KEY);
 
     const remainingUses = Math.max(0, ticketData.maxUses - boundedUsedCount);
     const catracaWarning = !catracaResult.success
@@ -2396,22 +2731,22 @@ server.post<{ Body: CreateCortesiaBody }>('/cortesia', { preHandler: [authentica
   const { ticketId, quantity, observacao } = request.body;
 
   if (!ticketId || !quantity || quantity <= 0) {
-    return reply.status(400).send({ error: 'Dados invÃ¡lidos para gerar cortesia.' });
+    return reply.status(400).send({ error: 'Dados inválidos para gerar cortesia.' });
   }
 
   try {
-    server.log.info({ ticketId, quantity, observacao }, 'Iniciando geraÃ§Ã£o de cortesia');
+    server.log.info({ ticketId, quantity, observacao }, 'Iniciando geração de cortesia');
 
     const ticketDetail = await prisma.ticket.findUnique({
       where: { id: ticketId }
     });
 
     if (!ticketDetail) {
-      server.log.warn({ ticketId }, 'Tipo de ingresso nÃ£o encontrado');
-      return reply.status(404).send({ error: 'Tipo de ingresso nÃ£o encontrado.' });
+      server.log.warn({ ticketId }, 'Tipo de ingresso não encontrado');
+      return reply.status(404).send({ error: 'Tipo de ingresso não encontrado.' });
     }
 
-    // Garantir que existe um usuÃ¡rio de sistema para cortesias
+    // Garantir que existe um usuário de sistema para cortesias
     let systemUser = await prisma.user.findUnique({
       where: { email: 'sistema@cortesia.local' }
     });
@@ -2426,7 +2761,7 @@ server.post<{ Body: CreateCortesiaBody }>('/cortesia', { preHandler: [authentica
           role: 'ADMIN'
         }
       });
-      server.log.info('UsuÃ¡rio de sistema criado para cortesias');
+      server.log.info('Usuário de sistema criado para cortesias');
     }
 
     const ticketsPerUnit = ticketDetail.ticketsPerUnit || 1;
@@ -2505,10 +2840,10 @@ server.post<{ Body: CreateCortesiaBody }>('/cortesia', { preHandler: [authentica
 });
 
 
-// Endpoint para RELATÃ“RIO DE CORTESIAS
+// Endpoint para RELATÓRIO DE CORTESIAS
 server.get('/relatorio/cortesias', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
-    // Buscar usuÃ¡rio de sistema de cortesias
+    // Buscar usuário de sistema de cortesias
     const systemUser = await prisma.user.findUnique({
       where: { email: 'sistema@cortesia.local' }
     });
@@ -2574,9 +2909,9 @@ server.get('/relatorio/cortesias', { preHandler: [authenticateToken, requireAdmi
 
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Erro desconhecido';
-    server.log.error({ error }, `Erro ao gerar relatÃ³rio de cortesias: ${errorMessage}`);
+    server.log.error({ error }, `Erro ao gerar relatório de cortesias: ${errorMessage}`);
     return reply.status(500).send({ 
-      error: 'Falha ao gerar relatÃ³rio de cortesias.' 
+      error: 'Falha ao gerar relatório de cortesias.' 
     });
   }
 });
@@ -2584,7 +2919,7 @@ server.get('/relatorio/cortesias', { preHandler: [authenticateToken, requireAdmi
 
 // ==================== ROTAS DE CANCELAMENTO ====================
 
-// GET /orders/:id/cancel-info - Buscar informaÃ§Ãµes para confirmaÃ§Ã£o de cancelamento
+// GET /orders/:id/cancel-info - Buscar informações para confirmação de cancelamento
 server.get('/orders/:id/cancel-info', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const { id } = request.params as { id: string };
   try {
@@ -2613,18 +2948,118 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
   }
   
   if (!reason || reason.trim() === '') {
-    return reply.status(400).send({ error: 'Motivo do cancelamento Ã© obrigatÃ³rio' });
+    return reply.status(400).send({ error: 'Motivo do cancelamento é obrigatório' });
   }
-  if (effectivePermissions.requirements.managerPasswordForCancelOrder && (!adminPassword || adminPassword.trim() === '')) {
+  const requireManagerPassword = true;
+  if (requireManagerPassword && (!adminPassword || adminPassword.trim() === '')) {
     return reply.status(400).send({ error: 'Senha gerencial obrigatoria para cancelar pedido' });
   }
 
   try {
     let admin: { id: string } | null = null;
-    if (effectivePermissions.requirements.managerPasswordForCancelOrder) {
+    if (requireManagerPassword) {
       admin = await AuthService.verifyActiveAdminPassword(adminPassword!);
       if (!admin) {
         return reply.status(403).send({ error: 'Senha gerencial invalida' });
+      }
+    }
+
+    const cancelPreview = await OrderCancellationService.getOrderForCancellation(id);
+    if (!cancelPreview.canCancel) {
+      return reply.status(400).send({ error: cancelPreview.reason || 'Pedido não pode ser cancelado no momento' });
+    }
+
+    // Primeiro tenta estorno/cancelamento financeiro.
+    // Somente se tudo estiver OK, cancela o pedido.
+    const financialSync: Array<{
+      transactionId: string;
+      paymentMethod: string;
+      paymentTransactionId: string | null;
+      status: 'CANCELED' | 'REFUND_PENDING';
+      message: string;
+    }> = [];
+    const txList = Array.isArray(cancelPreview.order?.Transaction) ? cancelPreview.order.Transaction : [];
+
+    for (const tx of txList) {
+      const paymentMethod = String(tx.paymentMethod || '').toUpperCase();
+      const paymentTransactionId = extractPaymentTransactionId(tx.fiscalData);
+      const isTefMethod =
+        paymentMethod === 'CREDITO' ||
+        paymentMethod === 'CREDIT' ||
+        paymentMethod === 'DEBITO' ||
+        paymentMethod === 'DEBIT';
+      const fiscalData =
+        tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>)
+          : {};
+
+      // Dinheiro nao depende de provider para estorno/cancelamento externo.
+      if (paymentMethod === 'DINHEIRO' || paymentMethod === 'CASH') {
+        financialSync.push({
+          transactionId: tx.id,
+          paymentMethod,
+          paymentTransactionId: null,
+          status: 'CANCELED',
+          message: 'Transacao em dinheiro marcada como cancelada.',
+        });
+        continue;
+      }
+
+      if (!paymentTransactionId) {
+        return reply.status(409).send({
+          error: `Nao foi possivel cancelar: transacao ${paymentMethod} sem referencia financeira.`,
+        });
+      }
+
+      try {
+        let cancelResponse;
+        if (isTefMethod && paymentTransactionId.startsWith('tef_')) {
+          // Para TEF em venda cancelada, tentar cancelamento administrativo direto
+          // para garantir estorno da parcela de cartao em pagamento dividido.
+          cancelResponse = await paymentService.administrativeCancel(
+            paymentTransactionId,
+            adminPassword?.trim() || undefined
+          );
+        } else {
+          cancelResponse = await paymentService.cancelPayment({
+            transactionId: paymentTransactionId,
+            orderId: id,
+            reason: admin
+              ? `${reason.trim()} | aprovado_por_admin:${admin.id}`
+              : reason.trim(),
+          });
+        }
+
+        let nextStatus: 'CANCELED' | 'REFUND_PENDING' = cancelResponse.success
+          ? 'CANCELED'
+          : 'REFUND_PENDING';
+        if (!cancelResponse.success) {
+          const cancelMessage = String(cancelResponse.message || '').toLowerCase();
+          const isPixApprovedPendingRefund =
+            paymentMethod === 'PIX' &&
+            (cancelMessage.includes('ja aprovado') ||
+              cancelMessage.includes('já aprovado') ||
+              cancelMessage.includes('estorno'));
+
+          if (!isPixApprovedPendingRefund) {
+            return reply.status(409).send({
+              error: `Cancelamento financeiro recusado para ${paymentMethod}: ${String(cancelResponse.message || 'sem mensagem')}`,
+            });
+          }
+
+          nextStatus = 'REFUND_PENDING';
+        }
+        financialSync.push({
+          transactionId: tx.id,
+          paymentMethod,
+          paymentTransactionId,
+          status: nextStatus,
+          message: String(cancelResponse.message || '').trim() || 'Sincronizacao financeira concluida.',
+        });
+      } catch (syncError) {
+        return reply.status(409).send({
+          error: `Falha no cancelamento financeiro de ${paymentMethod}: ${(syncError as Error).message}`,
+        });
       }
     }
 
@@ -2633,6 +3068,31 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
       userId: request.user!.userId,
       reason: admin ? `${reason.trim()} | aprovado_por_admin:${admin.id}` : reason.trim(),
     });
+
+    // Pedido cancelado: persistir status financeiro final.
+    const canceledTxList = Array.isArray(result.order?.Transaction) ? result.order.Transaction : [];
+    for (const tx of canceledTxList) {
+      const fiscalData =
+        tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>)
+          : {};
+      const sync = financialSync.find((entry) => entry.transactionId === tx.id);
+      const nextStatus = sync?.status || 'CANCELED';
+      await prisma.transaction.update({
+        where: { id: tx.id },
+        data: {
+          status: nextStatus,
+          fiscalData: {
+            ...fiscalData,
+            refundStatus: nextStatus,
+            refundAt: new Date().toISOString(),
+            refundReason: reason.trim(),
+            refundMessage: sync?.message || 'Cancelamento financeiro concluido.',
+          } as any,
+        },
+      });
+    }
+
     await auditRequest(request, {
       action: 'PDV_ORDER_CANCEL',
       entityType: 'ORDER',
@@ -2640,6 +3100,7 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
       details: {
         reason: reason.trim(),
         approvedByAdminId: admin?.id || null,
+        financialSync,
       },
     });
     
@@ -2650,6 +3111,7 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
     
     return reply.status(200).send({
       message: 'Pedido cancelado com sucesso',
+      financialSync,
       ...result,
     });
   } catch (error) {
@@ -2665,6 +3127,193 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
     });
     server.log.error({ error, orderId: id }, 'Erro ao cancelar pedido');
     return reply.status(400).send({ error: (error as Error).message });
+  }
+});
+
+// GET /orders/:id/cancel-receipt - Comprovante de cancelamento (total/parcial)
+server.get('/orders/:id/cancel-receipt', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const { id } = request.params as { id: string };
+  try {
+    const order = await prisma.order.findUnique({
+      where: { id },
+      include: {
+        User: {
+          select: { name: true, email: true },
+        },
+        Transaction: true,
+      },
+    });
+
+    if (!order) {
+      return reply.status(404).send({ error: 'Pedido nao encontrado' });
+    }
+
+    const totalEntries: Array<{
+      method: string;
+      amount: number;
+      status: string;
+      message: string;
+      txid: string;
+    }> = [];
+    const partialEntries: Array<{
+      index: number;
+      at: string;
+      reason: string;
+      amount: number;
+      method: string;
+      items: Array<{
+        ticketName: string;
+        quantity: number;
+        unitPrice: number;
+        amount: number;
+      }>;
+    }> = [];
+    let hasAnyCancellationData = false;
+
+    for (const tx of order.Transaction || []) {
+      const fiscalData =
+        tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>)
+          : {};
+
+      const refundStatus = String(fiscalData.refundStatus || '').trim();
+      const refundMessage = String(fiscalData.refundMessage || fiscalData.refundError || '').trim();
+      const txid = String(fiscalData.paymentTransactionId || '').trim();
+      const partialHistory = Array.isArray(fiscalData.partialCancellations)
+        ? (fiscalData.partialCancellations as Array<Record<string, unknown>>)
+        : [];
+
+      if (refundStatus) {
+        hasAnyCancellationData = true;
+        totalEntries.push({
+          method: String(tx.paymentMethod || 'PAGAMENTO').toUpperCase(),
+          amount: Number(tx.amount || 0),
+          status: refundStatus,
+          message: refundMessage,
+          txid,
+        });
+      }
+
+      if (partialHistory.length) {
+        hasAnyCancellationData = true;
+        partialHistory.forEach((entry, idx) => {
+          const amount = Number(entry.amount || 0);
+          const reason = String(entry.reason || '').trim();
+          const at = String(entry.at || '').trim();
+          const items = Array.isArray(entry.items) ? (entry.items as Array<Record<string, unknown>>) : [];
+          partialEntries.push({
+            index: idx + 1,
+            at,
+            reason,
+            amount,
+            method: String(tx.paymentMethod || 'PAGAMENTO').toUpperCase(),
+            items: items.map((item) => ({
+              ticketName: String(item.ticketName || 'Item'),
+              quantity: Number(item.quantity || 0),
+              unitPrice: Number(item.unitPrice || 0),
+              amount: Number(item.amount || 0),
+            })),
+          });
+        });
+      }
+    }
+
+    if (order.status !== 'CANCELED' && !hasAnyCancellationData) {
+      return reply.status(404).send({ error: 'Pedido sem cancelamento registrado' });
+    }
+
+    const hasTotal = totalEntries.length > 0;
+    const hasPartial = partialEntries.length > 0;
+    const receiptType: 'TOTAL' | 'PARCIAL' | 'MISTO' =
+      hasTotal && hasPartial ? 'MISTO' : hasTotal ? 'TOTAL' : 'PARCIAL';
+    const separator = '------------------------------------------';
+    const brl = (value: number) => `R$ ${Number(value || 0).toFixed(2)}`;
+    const safe = (value: unknown) => String(value || '-');
+    const lines: string[] = [];
+
+    lines.push(`AQUATICKET - ${receiptType}`);
+    lines.push('COMPROVANTE DE CANCELAMENTO');
+    lines.push(separator);
+    lines.push(`PEDIDO: ${order.id}`);
+    lines.push(`EMISSAO: ${new Date().toLocaleString('pt-BR')}`);
+    lines.push(`STATUS: ${safe(order.status)}`);
+    lines.push(`OPERADOR: ${safe(order.User?.name || order.User?.email)}`);
+    lines.push(`CANCELADO EM: ${order.canceledAt ? new Date(order.canceledAt).toLocaleString('pt-BR') : '-'}`);
+    lines.push(`MOTIVO: ${safe(order.cancelReason)}`);
+    lines.push(separator);
+
+    let totalFinanceiroCancelado = 0;
+    if (hasTotal) {
+      lines.push('CANCELAMENTO TOTAL - FINANCEIRO');
+      lines.push(separator);
+      totalEntries.forEach((entry, idx) => {
+        totalFinanceiroCancelado += Number(entry.amount || 0);
+        lines.push(`${idx + 1}. ${entry.method} | ${brl(entry.amount)}`);
+        lines.push(`   STATUS: ${safe(entry.status)}`);
+        if (entry.txid) lines.push(`   TXID: ${entry.txid}`);
+        if (entry.message) lines.push(`   MSG: ${entry.message}`);
+        lines.push('');
+      });
+      lines.push(separator);
+    }
+
+    let totalParcialCancelado = 0;
+    if (hasPartial) {
+      lines.push('ESTORNO PARCIAL - ITENS');
+      lines.push(separator);
+      partialEntries.forEach((entry) => {
+        totalParcialCancelado += Number(entry.amount || 0);
+        lines.push(
+          `${entry.index}. ${entry.method} | ${brl(entry.amount)} | ${entry.at || '-'}`
+        );
+        if (entry.reason) lines.push(`   MOTIVO: ${entry.reason}`);
+        if (entry.items.length) {
+          entry.items.forEach((item) => {
+            lines.push(
+              `   - ${item.ticketName} x${item.quantity} | ${brl(item.unitPrice)} | ${brl(item.amount)}`
+            );
+          });
+        }
+        lines.push('');
+      });
+      lines.push(separator);
+    }
+
+    lines.push('RESUMO');
+    lines.push(separator);
+    if (hasTotal) lines.push(`TOTAL CANCELADO: ${brl(totalFinanceiroCancelado)}`);
+    if (hasPartial) lines.push(`TOTAL ESTORNO PARCIAL: ${brl(totalParcialCancelado)}`);
+    if (!hasTotal && !hasPartial) lines.push('SEM DETALHAMENTO FINANCEIRO DISPONIVEL');
+    lines.push(separator);
+    const protocolPayload = [
+      order.id,
+      receiptType,
+      order.status || '',
+      String(order.canceledAt ? new Date(order.canceledAt).toISOString() : ''),
+      Number(totalFinanceiroCancelado || 0).toFixed(2),
+      Number(totalParcialCancelado || 0).toFixed(2),
+      String(order.cancelReason || ''),
+    ].join('|');
+    const protocol = crypto
+      .createHash('sha1')
+      .update(protocolPayload)
+      .digest('hex')
+      .slice(0, 12)
+      .toUpperCase();
+    lines.push(`PROTOCOLO: ${protocol}`);
+    lines.push(separator);
+    lines.push('DOCUMENTO AUXILIAR - NAO FISCAL');
+
+    return reply.status(200).send({
+      orderId: order.id,
+      status: order.status,
+      receiptType,
+      protocol,
+      receipt: lines.join('\n'),
+    });
+  } catch (error) {
+    server.log.error({ error, orderId: id }, 'Erro ao gerar comprovante de cancelamento');
+    return reply.status(500).send({ error: 'Falha ao gerar comprovante de cancelamento' });
   }
 });
 
@@ -2889,7 +3538,7 @@ server.post('/caixa/abrir', { preHandler: [authenticateToken, requireCashier] },
     }
     if ((error as any)?.code === 'P2003') {
       return reply.status(401).send({
-        error: 'Sessao invalida para abertura de caixa. FaÃ§a login novamente.',
+        error: 'Sessao invalida para abertura de caixa. Faça login novamente.',
       });
     }
     await auditRequest(request, {
@@ -2981,7 +3630,7 @@ server.post('/caixa/fechar', { preHandler: [authenticateToken, requireCashier] }
   }
 });
 
-// GET /caixa/historico - HistÃ³rico de fechamentos
+// GET /caixa/historico - Histórico de fechamentos
 server.get('/caixa/historico', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const query = request.query as {
     startDate?: string;
@@ -3000,7 +3649,7 @@ server.get('/caixa/historico', { preHandler: [authenticateToken, requireCashier]
       return reply.status(400).send({ error: 'Parametro clima invalido. Use SOL ou CHUVA.' });
     }
     
-    // Se o usuÃ¡rio for ADMIN e passar ?all=true, lista todos os fechamentos
+    // Se o usuário for ADMIN e passar ?all=true, lista todos os fechamentos
     const userId = request.user!.role === 'ADMIN' && query.all === 'true' 
       ? undefined 
       : request.user!.userId;
@@ -3018,14 +3667,14 @@ server.get('/caixa/historico', { preHandler: [authenticateToken, requireCashier]
   }
 });
 
-// GET /caixa/fechamento/:id - Detalhes de um fechamento especÃ­fico
+// GET /caixa/fechamento/:id - Detalhes de um fechamento específico
 server.get('/caixa/fechamento/:id', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const { id } = request.params as { id: string };
   
   try {
     const result = await FechamentoCaixaService.getFechamento(id);
     
-    // Verificar se o usuÃ¡rio tem permissÃ£o (apenas ADMIN ou dono do fechamento)
+    // Verificar se o usuário tem permissão (apenas ADMIN ou dono do fechamento)
     if (request.user!.role !== 'ADMIN' && result.fechamento.userId !== request.user!.userId) {
       return reply.status(403).send({ error: 'Acesso negado' });
     }
@@ -3037,16 +3686,16 @@ server.get('/caixa/fechamento/:id', { preHandler: [authenticateToken, requireCas
 });
 
 
-// ==================== ROTAS DE REIMPRESSÃƒO ====================
+// ==================== ROTAS DE REIMPRESSÃO ====================
 
-// GET /orders/recent - Lista pedidos recentes para reimpressÃ£o
+// GET /orders/recent - Lista pedidos recentes para reimpressão
 server.get('/orders/recent', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const query = request.query as { limit?: string; all?: string };
   
   try {
     const limit = query.limit ? parseInt(query.limit) : 20;
     
-    // Se o usuÃ¡rio for ADMIN e passar ?all=true, lista todos os pedidos
+    // Se o usuário for ADMIN e passar ?all=true, lista todos os pedidos
     const result = request.user!.role === 'ADMIN' && query.all === 'true'
       ? await ReprintService.getAllRecentOrders(limit)
       : await ReprintService.getRecentOrders(request.user!.userId, limit);
@@ -3068,7 +3717,7 @@ server.get('/orders/recent', { preHandler: [authenticateToken, requireCashier] }
   }
 });
 
-// GET /orders/:id/reprint - Buscar dados para reimpressÃ£o
+// GET /orders/:id/reprint - Buscar dados para reimpressão
 server.get('/orders/:id/reprint', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const { id } = request.params as { id: string };
   
@@ -3084,7 +3733,7 @@ server.get('/orders/:id/reprint', { preHandler: [authenticateToken, requireCashi
 
     const order = await ReprintService.getOrderForReprint(id);
     
-    // Verificar se o usuÃ¡rio tem permissÃ£o (apenas ADMIN ou dono do pedido)
+    // Verificar se o usuário tem permissão (apenas ADMIN ou dono do pedido)
     
     return reply.status(200).send(order);
   } catch (error) {
@@ -3092,7 +3741,7 @@ server.get('/orders/:id/reprint', { preHandler: [authenticateToken, requireCashi
   }
 });
 
-// POST /orders/:id/reprint - Registrar reimpressÃ£o
+// POST /orders/:id/reprint - Registrar reimpressão
 server.post('/orders/:id/reprint', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const canReprint = await hasOperationalPermission(
     request.user!.userId,
@@ -3109,7 +3758,7 @@ server.post('/orders/:id/reprint', { preHandler: [authenticateToken, requireCash
   try {
     const order = await ReprintService.getOrderForReprint(id);
     
-    // Verificar permissÃ£o
+    // Verificar permissão
     
     const log = await ReprintService.logReprint(id, request.user!.userId, reason);
     await auditRequest(request, {
@@ -3119,10 +3768,10 @@ server.post('/orders/:id/reprint', { preHandler: [authenticateToken, requireCash
       details: { reason: reason || null },
     });
 
-    server.log.info({ orderId: id, userId: request.user!.userId, reason }, 'ReimpressÃ£o registrada');
+    server.log.info({ orderId: id, userId: request.user!.userId, reason }, 'Reimpressão registrada');
     
     return reply.status(200).send({
-      message: 'ReimpressÃ£o registrada com sucesso',
+      message: 'Reimpressão registrada com sucesso',
       order,
       log,
     });
@@ -3172,7 +3821,8 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
   if (!reason) {
     return reply.status(400).send({ error: 'Motivo do cancelamento parcial e obrigatorio' });
   }
-  if (effectivePermissions.requirements.managerPasswordForCancelOrder && !adminPassword) {
+  const requireManagerPassword = true;
+  if (requireManagerPassword && !adminPassword) {
     return reply.status(400).send({ error: 'Senha gerencial obrigatoria para cancelamento parcial' });
   }
   if (!items.length) {
@@ -3181,7 +3831,7 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
 
   try {
     let admin: { id: string } | null = null;
-    if (effectivePermissions.requirements.managerPasswordForCancelOrder) {
+    if (requireManagerPassword) {
       admin = await AuthService.verifyActiveAdminPassword(adminPassword);
       if (!admin) {
         return reply.status(403).send({ error: 'Senha gerencial invalida' });
@@ -3228,9 +3878,9 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
 });
 
 
-// ==================== ROTAS DE RELATÃ“RIOS ====================
+// ==================== ROTAS DE RELATÓRIOS ====================
 
-// GET /relatorios/vendas - RelatÃ³rio de vendas por perÃ­odo
+// GET /relatorios/vendas - Relatório de vendas por período
 server.get('/relatorios/vendas', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as { startDate: string; endDate: string; agruparPor?: 'dia' | 'semana' | 'mes'; format?: 'json' | 'csv' | 'xlsx' };
   
@@ -3243,11 +3893,11 @@ server.get('/relatorios/vendas', { preHandler: [authenticateToken, requireAdmin]
     
     const agruparPor = query.agruparPor || 'dia';
     
-    server.log.info({ startDate, endDate, agruparPor }, 'Gerando relatÃ³rio de vendas');
+    server.log.info({ startDate, endDate, agruparPor }, 'Gerando relatório de vendas');
     
     const data = await ReportsService.getRelatorioVendas(startDate, endDate, agruparPor);
     
-    server.log.info({ resultCount: data.length }, 'RelatÃ³rio gerado');
+    server.log.info({ resultCount: data.length }, 'Relatório gerado');
     
     if (query.format === 'csv') {
       const csv = await ExportService.exportVendasCSV(data);
@@ -3264,21 +3914,26 @@ server.get('/relatorios/vendas', { preHandler: [authenticateToken, requireAdmin]
     
     return reply.status(200).send(data);
   } catch (error) {
-    server.log.error({ error }, 'Erro ao gerar relatÃ³rio de vendas');
+    server.log.error({ error }, 'Erro ao gerar relatório de vendas');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /relatorios/visitantes-hora - RelatÃ³rio de visitantes por hora
+// GET /relatorios/visitantes-hora - Relatório de visitantes por hora
 server.get('/relatorios/visitantes-hora', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' | 'xlsx' };
   
   try {
-    const startDate = parseDateOnlyLocal(query.startDate);
-    startDate.setHours(0, 0, 0, 0);
-    
-    const endDate = parseDateOnlyLocal(query.endDate);
-    endDate.setHours(23, 59, 59, 999);
+    const startDateKey = String(query.startDate || '').trim();
+    const endDateKey = String(query.endDate || '').trim();
+    if (!startDateKey || !endDateKey) {
+      return reply.status(400).send({ error: 'startDate e endDate são obrigatórios (YYYY-MM-DD).' });
+    }
+
+    const startRange = getUtcRangeForLocalDateKey(startDateKey, CHECKIN_TIMEZONE);
+    const endRange = getUtcRangeForLocalDateKey(endDateKey, CHECKIN_TIMEZONE);
+    const startDate = startRange.startUtc;
+    const endDate = new Date(endRange.endUtcExclusive.getTime() - 1);
     
     const data = await ReportsService.getRelatorioVisitantesPorHora(startDate, endDate);
     
@@ -3297,12 +3952,12 @@ server.get('/relatorios/visitantes-hora', { preHandler: [authenticateToken, requ
     
     return reply.status(200).send(data);
   } catch (error) {
-    server.log.error({ error }, 'Erro ao gerar relatÃ³rio de visitantes');
+    server.log.error({ error }, 'Erro ao gerar relatório de visitantes');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /relatorios/tributario - RelatÃ³rio tributÃ¡rio
+// GET /relatorios/tributario - Relatório tributário
 server.get('/relatorios/tributario', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' | 'xlsx' };
   
@@ -3348,12 +4003,12 @@ server.get('/relatorios/tributario', { preHandler: [authenticateToken, requireAd
     
     return reply.status(200).send(data);
   } catch (error) {
-    server.log.error({ error }, 'Erro ao gerar relatÃ³rio tributÃ¡rio');
+    server.log.error({ error }, 'Erro ao gerar relatório tributário');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /relatorios/vendas-operador - RelatÃ³rio de vendas por operador
+// GET /relatorios/vendas-operador - Relatório de vendas por operador
 server.get('/relatorios/vendas-operador', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' | 'xlsx' };
   
@@ -3381,7 +4036,7 @@ server.get('/relatorios/vendas-operador', { preHandler: [authenticateToken, requ
     
     return reply.status(200).send(data);
   } catch (error) {
-    server.log.error({ error }, 'Erro ao gerar relatÃ³rio de vendas por operador');
+    server.log.error({ error }, 'Erro ao gerar relatório de vendas por operador');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -3431,29 +4086,29 @@ server.get('/relatorios/catalogo', { preHandler: [authenticateToken, requireAdmi
       const titleMap: Record<string, string> = {
         'resumo-vendas': 'Resumo de Vendas',
         'receita-cupom-desconto': 'Receita por Cupom de Desconto',
-        'padrao-de-carrinho': 'PadrÃ£o de Carrinho',
-        'predicao-de-visitacao': 'PrediÃ§Ã£o de VisitaÃ§Ã£o',
-        'horario-de-vendas': 'HorÃ¡rio de Vendas',
-        'previsao-de-publico': 'PrevisÃ£o de PÃºblico',
+        'padrao-de-carrinho': 'Padrão de Carrinho',
+        'predicao-de-visitacao': 'Predição de Visitação',
+        'horario-de-vendas': 'Horário de Vendas',
+        'previsao-de-publico': 'Previsão de Público',
         'ranking-de-vendedores': 'Ranking de Vendedores',
         'ranking-de-parceiros': 'Ranking de Parceiros',
         'ingressos-emitidos-por-grupo-categoria': 'Ingressos Emitidos por Grupo e Categoria',
         'origem-do-visitante': 'Origem do Visitante',
-        'vendas-por-ponto-venda-usuario': 'Vendas por Ponto de Venda e UsuÃ¡rio',
+        'vendas-por-ponto-venda-usuario': 'Vendas por Ponto de Venda e Usuário',
         'faturamento-por-meio-venda': 'Faturamento por Meio de Venda',
         'vendas-por-cupom-desconto': 'Vendas por Cupom de Desconto',
-        'vendas-por-codigo-promocional': 'Vendas por CÃ³digo Promocional',
+        'vendas-por-codigo-promocional': 'Vendas por Código Promocional',
         'detalhamento-de-receita-reconhecida': 'Detalhamento de Receita Reconhecida',
         'detalhamento-de-vendas': 'Detalhamento de Vendas',
-        vendas: 'Vendas por PerÃ­odo',
+        vendas: 'Vendas por Período',
         'visitantes-hora': 'Visitantes por Hora',
-        tributario: 'RelatÃ³rio TributÃ¡rio',
+        tributario: 'Relatório Tributário',
         'vendas-operador': 'Vendas por Operador',
         'vendas-categoria': 'Vendas por Categoria',
         'operador-turno': 'Operador por Turno',
       };
       const filepath = await reportsAdvancedService.exportGenericReportPDF(
-        titleMap[query.report] || `RelatÃ³rio: ${query.report}`,
+        titleMap[query.report] || `Relatório: ${query.report}`,
         data,
         { startDate, endDate }
       );
@@ -3483,7 +4138,7 @@ server.post('/relatorios/catalogo/pdf-custom', { preHandler: [authenticateToken,
 
   try {
     if (!body?.data) {
-      return reply.status(400).send({ error: 'Dados do relatÃ³rio sÃ£o obrigatÃ³rios' });
+      return reply.status(400).send({ error: 'Dados do relatório são obrigatórios' });
     }
 
     const startDate = body.startDate ? parseDateOnlyLocal(body.startDate) : undefined;
@@ -3493,7 +4148,7 @@ server.post('/relatorios/catalogo/pdf-custom', { preHandler: [authenticateToken,
     if (endDate) endDate.setHours(23, 59, 59, 999);
 
     const filepath = await reportsAdvancedService.exportGenericReportPDF(
-      body.reportTitle || 'RelatÃ³rio',
+      body.reportTitle || 'Relatório',
       body.data,
       { startDate, endDate },
       { selectedColumns: Array.isArray(body.selectedColumns) ? body.selectedColumns : [] }
@@ -3510,7 +4165,7 @@ server.post('/relatorios/catalogo/pdf-custom', { preHandler: [authenticateToken,
   }
 });
 
-// POST /relatorios/catalogo/xlsx-custom - Exporta XLSX com dados jÃ¡ filtrados da tela
+// POST /relatorios/catalogo/xlsx-custom - Exporta XLSX com dados já filtrados da tela
 server.post('/relatorios/catalogo/xlsx-custom', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const body = request.body as {
     reportTitle?: string;
@@ -3525,7 +4180,7 @@ server.post('/relatorios/catalogo/xlsx-custom', { preHandler: [authenticateToken
   try {
     const hasMultiSheets = Array.isArray(body?.sheets) && body.sheets.length > 0;
     if (!hasMultiSheets && body?.data === undefined) {
-      return reply.status(400).send({ error: 'Dados do relatÃ³rio sÃ£o obrigatÃ³rios' });
+      return reply.status(400).send({ error: 'Dados do relatório são obrigatórios' });
     }
 
     let xlsx: Buffer;
@@ -3579,6 +4234,16 @@ server.post('/payment/initiate', { preHandler: [authenticateToken, requireCashie
   const idempotencyKey = idempotencyKeyHeader || idempotencyKeyBody;
 
   try {
+    if (!body?.orderId || typeof body.orderId !== 'string') {
+      return reply.status(400).send({ error: 'orderId invalido' });
+    }
+    if (!Number.isFinite(Number(body?.amount)) || Number(body.amount) <= 0) {
+      return reply.status(400).send({ error: 'amount invalido' });
+    }
+    if (!body?.method || typeof body.method !== 'string') {
+      return reply.status(400).send({ error: 'method invalido' });
+    }
+
     const paymentMethod = body.method.toUpperCase() as PaymentMethod;
 
     if (!Object.values(PaymentMethod).includes(paymentMethod)) {
@@ -3630,7 +4295,11 @@ server.post('/payment/initiate', { preHandler: [authenticateToken, requireCashie
     });
   } catch (error) {
     server.log.error({ error }, 'Erro ao iniciar pagamento');
-    return reply.status(500).send({ error: (error as Error).message });
+    const message = (error as Error).message || 'Erro ao iniciar pagamento';
+    if (/transa.c.a.o em andamento/i.test(message)) {
+      return reply.status(409).send({ error: message });
+    }
+    return reply.status(500).send({ error: message });
   }
 });
 
@@ -3647,7 +4316,7 @@ server.get('/payment/status/:transactionId', { preHandler: [authenticateToken, r
   }
 });
 
-// GET /relatorios/vendas-categoria - RelatÃ³rio de vendas por categoria
+// GET /relatorios/vendas-categoria - Relatório de vendas por categoria
 server.get('/relatorios/vendas-categoria', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' | 'xlsx' };
 
@@ -4585,7 +5254,7 @@ const ensureFinanceiroEstruturaTables = async () => {
     'financeiro_extrato_bancario',
   ]);
 
-  // Compatibilidade entre versÃµes de schema financeiro.
+  // Compatibilidade entre versões de schema financeiro.
   await prisma.$executeRawUnsafe(
     `
     ALTER TABLE financeiro_plano_contas
@@ -4659,7 +5328,7 @@ const ensureFinanceiroEstruturaTables = async () => {
     `
   );
 
-  // Estrutura de conciliaÃ§Ã£o bancÃ¡ria persistida (compatÃ­vel com versÃµes antigas).
+  // Estrutura de conciliação bancária persistida (compatível com versões antigas).
   await prisma.$executeRawUnsafe(
     `
     ALTER TABLE financeiro_extrato_bancario
@@ -4802,7 +5471,7 @@ const assertFinanceMonthOpen = async (referenceDate: Date, actionLabel: string) 
   const { year, month } = getYearMonthFromDate(referenceDate);
   const closed = await isFinanceMonthClosed(year, month);
   if (closed) {
-    throw new Error(`${actionLabel} bloqueado: perÃ­odo ${String(month).padStart(2, '0')}/${year} estÃ¡ fechado`);
+    throw new Error(`${actionLabel} bloqueado: período ${String(month).padStart(2, '0')}/${year} está fechado`);
   }
 };
 
@@ -4875,7 +5544,7 @@ const parseOfxTransactions = (ofxText: string): ParsedOfxTransaction[] => {
     const amountRaw = parseMoneyValue(trnAmt ?? '', NaN);
     if (!txDate || !Number.isFinite(amountRaw) || amountRaw === 0) continue;
 
-    const description = [memo, name, trnType].filter(Boolean).join(' - ').trim() || 'LanÃ§amento OFX';
+    const description = [memo, name, trnType].filter(Boolean).join(' - ').trim() || 'Lançamento OFX';
     const direction: 'IN' | 'OUT' = amountRaw < 0 ? 'OUT' : 'IN';
     const amount = Math.abs(Number(amountRaw.toFixed(2)));
     const documentRef = (fitId || checkNum || null);
@@ -6073,7 +6742,7 @@ server.patch('/financeiro/contas/:id', { preHandler: [authenticateToken, require
     const nextDueDate = body.dueDate?.trim()
       ? parseDateOnlyLocal(body.dueDate.trim()).toISOString().slice(0, 10)
       : existing[0].due_date.toISOString().slice(0, 10);
-    await assertFinanceMonthOpen(parseDateOnlyLocal(nextDueDate), 'EdiÃ§Ã£o de conta');
+    await assertFinanceMonthOpen(parseDateOnlyLocal(nextDueDate), 'Edição de conta');
 
     const nextCounterparty = body.counterparty !== undefined ? body.counterparty.trim() || null : existing[0].counterparty;
     const nextCategory = body.category !== undefined ? body.category.trim() || null : existing[0].category;
@@ -6322,7 +6991,7 @@ server.patch('/financeiro/contas/:id/status', { preHandler: [authenticateToken, 
       params.id
     );
     if (ref[0]) {
-      await assertFinanceMonthOpen(ref[0].due_date, 'AtualizaÃ§Ã£o de status');
+      await assertFinanceMonthOpen(ref[0].due_date, 'Atualização de status');
     }
 
     await prisma.$executeRawUnsafe(
@@ -6400,6 +7069,24 @@ server.get('/financeiro/fluxo-caixa', { preHandler: [authenticateToken, requireA
       end.toISOString()
     );
 
+    // Fallback para vendas pagas legadas/alternativas que não geraram payment_orchestrations.
+    // Evita fluxo zerado quando existem pedidos pagos no período.
+    const paidOrdersFallbackByDay = await prisma.$queryRawUnsafe<Array<{ day: Date; amount: string | number }>>(
+      `
+      SELECT DATE(o."updatedAt") AS day, COALESCE(SUM(o.total), 0)::numeric(14,2) AS amount
+      FROM "Order" o
+      LEFT JOIN payment_orchestrations po
+        ON po.order_id = o.id
+       AND po.lifecycle_state = 'COMPLETED'
+      WHERE o.status = 'PAID'
+        AND po.transaction_id IS NULL
+        AND o."updatedAt" BETWEEN $1::timestamptz AND $2::timestamptz
+      GROUP BY DATE(o."updatedAt")
+      `,
+      start.toISOString(),
+      end.toISOString()
+    );
+
     const contasPaidByDay = await prisma.$queryRawUnsafe<Array<{ day: Date; inflow: string | number; outflow: string | number }>>(
       `
       SELECT
@@ -6459,6 +7146,13 @@ server.get('/financeiro/fluxo-caixa', { preHandler: [authenticateToken, requireA
     }
 
     paidOrdersByDay.forEach((row) => {
+      const day = row.day.toISOString().slice(0, 10);
+      const bucket = byDay.get(day);
+      if (!bucket) return;
+      bucket.salesInflow += toNumber(row.amount);
+    });
+
+    paidOrdersFallbackByDay.forEach((row) => {
       const day = row.day.toISOString().slice(0, 10);
       const bucket = byDay.get(day);
       if (!bucket) return;
@@ -6798,7 +7492,7 @@ server.get('/financeiro/plano-contas', { preHandler: [authenticateToken, require
   }
 });
 
-// POST /financeiro/plano-contas - Cadastra conta contÃ¡bil
+// POST /financeiro/plano-contas - Cadastra conta contábil
 server.post('/financeiro/plano-contas', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const body = (request.body || {}) as {
     code?: string;
@@ -7036,7 +7730,7 @@ server.patch('/financeiro/centros-custo/:id', { preHandler: [authenticateToken, 
   }
 });
 
-// POST /financeiro/lancamentos - LanÃ§amento manual (gera conta vinculada)
+// POST /financeiro/lancamentos - Lançamento manual (gera conta vinculada)
 server.post('/financeiro/lancamentos', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const body = (request.body || {}) as {
     kind: string;
@@ -7070,7 +7764,7 @@ server.post('/financeiro/lancamentos', { preHandler: [authenticateToken, require
     const normalizedCategory = await validateFinanceiroCategoryRef(category);
 
     const parsedDueDate = parseDateOnlyLocal(dueDate);
-    await assertFinanceMonthOpen(parsedDueDate, 'LanÃ§amento manual');
+    await assertFinanceMonthOpen(parsedDueDate, 'Lançamento manual');
     const lancamentoId = `lanc_${crypto.randomUUID().slice(0, 12)}`;
     const contaId = `conta_${crypto.randomUUID().slice(0, 12)}`;
     const normalizedAmount = Number(amount.toFixed(2));
@@ -7128,7 +7822,7 @@ server.post('/financeiro/lancamentos', { preHandler: [authenticateToken, require
   }
 });
 
-// GET /financeiro/lancamentos - Lista lanÃ§amentos manuais
+// GET /financeiro/lancamentos - Lista lançamentos manuais
 server.get('/financeiro/lancamentos', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as {
     kind?: string;
@@ -7221,7 +7915,7 @@ server.get('/financeiro/lancamentos', { preHandler: [authenticateToken, requireA
   }
 });
 
-// GET /financeiro/estrutura/resumo - ConsolidaÃ§Ã£o por plano de contas e centro de custo
+// GET /financeiro/estrutura/resumo - Consolidação por plano de contas e centro de custo
 server.get('/financeiro/estrutura/resumo', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as { startDate?: string; endDate?: string };
 
@@ -7330,7 +8024,7 @@ server.get('/financeiro/estrutura/resumo', { preHandler: [authenticateToken, req
   }
 });
 
-// GET /financeiro/orcamento - OrÃ§amento mensal
+// GET /financeiro/orcamento - Orçamento mensal
 server.get('/financeiro/orcamento', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as { year?: string; month?: string };
   const now = new Date();
@@ -7338,7 +8032,7 @@ server.get('/financeiro/orcamento', { preHandler: [authenticateToken, requireAdm
   const month = Number(query.month || now.getMonth() + 1);
 
   if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
-    return reply.status(400).send({ error: 'ParÃ¢metros year/month invÃ¡lidos' });
+    return reply.status(400).send({ error: 'ParÃ¢metros year/month inválidos' });
   }
 
   try {
@@ -7406,12 +8100,12 @@ server.get('/financeiro/orcamento', { preHandler: [authenticateToken, requireAdm
       })),
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao listar orÃ§amento mensal');
+    server.log.error({ error }, 'Erro ao listar orçamento mensal');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// POST /financeiro/orcamento - Upsert de orÃ§amento mensal
+// POST /financeiro/orcamento - Upsert de orçamento mensal
 server.post('/financeiro/orcamento', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const body = (request.body || {}) as {
     year: number | string;
@@ -7431,18 +8125,18 @@ server.post('/financeiro/orcamento', { preHandler: [authenticateToken, requireAd
   const costCenterId = (body.costCenterId || '').trim() || null;
 
   if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
-    return reply.status(400).send({ error: 'year/month invÃ¡lidos' });
+    return reply.status(400).send({ error: 'year/month inválidos' });
   }
   if (!kind) return reply.status(400).send({ error: 'kind deve ser RECEBER ou PAGAR' });
   if (!Number.isFinite(plannedAmount) || plannedAmount < 0) {
-    return reply.status(400).send({ error: 'plannedAmount invÃ¡lido' });
+    return reply.status(400).send({ error: 'plannedAmount inválido' });
   }
 
   try {
     await ensureFinanceiroEstruturaTables();
     await validateFinanceiroStructureRefs(accountId, costCenterId);
     const closed = await isFinanceMonthClosed(year, month);
-    if (closed) return reply.status(409).send({ error: 'PerÃ­odo fechado para orÃ§amento' });
+    if (closed) return reply.status(409).send({ error: 'Período fechado para orçamento' });
 
     const id = `orc_${crypto.randomUUID().slice(0, 12)}`;
     await prisma.$executeRawUnsafe(
@@ -7465,14 +8159,14 @@ server.post('/financeiro/orcamento', { preHandler: [authenticateToken, requireAd
       request.user?.userId || null
     );
 
-    return reply.status(201).send({ message: 'OrÃ§amento salvo com sucesso' });
+    return reply.status(201).send({ message: 'Orçamento salvo com sucesso' });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao salvar orÃ§amento mensal');
+    server.log.error({ error }, 'Erro ao salvar orçamento mensal');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /financeiro/orcamento-vs-realizado - Comparativo orÃ§amento x realizado
+// GET /financeiro/orcamento-vs-realizado - Comparativo orçamento x realizado
 server.get('/financeiro/orcamento-vs-realizado', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as { startDate?: string; endDate?: string };
   const startDate = query.startDate ? parseDateOnlyLocal(query.startDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
@@ -7543,7 +8237,7 @@ server.get('/financeiro/orcamento-vs-realizado', { preHandler: [authenticateToke
       },
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro no orÃ§amento vs realizado');
+    server.log.error({ error }, 'Erro no orçamento vs realizado');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -7590,13 +8284,13 @@ server.get('/financeiro/fechamento-status', { preHandler: [authenticateToken, re
   }
 });
 
-// POST /financeiro/fechamento/close - Fecha perÃ­odo mensal
+// POST /financeiro/fechamento/close - Fecha período mensal
 server.post('/financeiro/fechamento/close', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const body = (request.body || {}) as { year: number | string; month: number | string; notes?: string };
   const year = Number(body.year);
   const month = Number(body.month);
   if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
-    return reply.status(400).send({ error: 'year/month invÃ¡lidos' });
+    return reply.status(400).send({ error: 'year/month inválidos' });
   }
 
   try {
@@ -7615,20 +8309,20 @@ server.post('/financeiro/fechamento/close', { preHandler: [authenticateToken, re
       request.user?.userId || null,
       (body.notes || '').trim() || null
     );
-    return reply.status(200).send({ message: `PerÃ­odo ${String(month).padStart(2, '0')}/${year} fechado` });
+    return reply.status(200).send({ message: `Período ${String(month).padStart(2, '0')}/${year} fechado` });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao fechar perÃ­odo mensal');
+    server.log.error({ error }, 'Erro ao fechar período mensal');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// POST /financeiro/fechamento/reopen - Reabre perÃ­odo mensal
+// POST /financeiro/fechamento/reopen - Reabre período mensal
 server.post('/financeiro/fechamento/reopen', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const body = (request.body || {}) as { year: number | string; month: number | string; notes?: string };
   const year = Number(body.year);
   const month = Number(body.month);
   if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
-    return reply.status(400).send({ error: 'year/month invÃ¡lidos' });
+    return reply.status(400).send({ error: 'year/month inválidos' });
   }
 
   try {
@@ -7645,14 +8339,14 @@ server.post('/financeiro/fechamento/reopen', { preHandler: [authenticateToken, r
       month,
       (body.notes || '').trim() || null
     );
-    return reply.status(200).send({ message: `PerÃ­odo ${String(month).padStart(2, '0')}/${year} reaberto` });
+    return reply.status(200).send({ message: `Período ${String(month).padStart(2, '0')}/${year} reaberto` });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao reabrir perÃ­odo mensal');
+    server.log.error({ error }, 'Erro ao reabrir período mensal');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /financeiro/cobranca/receber - Carteira de cobranÃ§a para contas a receber
+// GET /financeiro/cobranca/receber - Carteira de cobrança para contas a receber
 server.get('/financeiro/cobranca/receber', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as { startDate?: string; endDate?: string; onlyOverdue?: string; limit?: string };
   const startDate = query.startDate ? parseDateOnlyLocal(query.startDate) : parseDateOnlyLocal(new Date().toISOString().slice(0, 10));
@@ -7710,12 +8404,12 @@ server.get('/financeiro/cobranca/receber', { preHandler: [authenticateToken, req
       })),
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao listar carteira de cobranÃ§a');
+    server.log.error({ error }, 'Erro ao listar carteira de cobrança');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// POST /financeiro/cobranca/receber/:id/registrar-contato - Registro de contato de cobranÃ§a
+// POST /financeiro/cobranca/receber/:id/registrar-contato - Registro de contato de cobrança
 server.post('/financeiro/cobranca/receber/:id/registrar-contato', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const params = request.params as { id: string };
   const body = (request.body || {}) as {
@@ -7728,9 +8422,9 @@ server.post('/financeiro/cobranca/receber/:id/registrar-contato', { preHandler: 
   const note = (body.note || '').trim();
   const nextActionDate = (body.nextActionDate || '').trim();
 
-  if (!note) return reply.status(400).send({ error: 'note Ã© obrigatÃ³rio' });
+  if (!note) return reply.status(400).send({ error: 'note é obrigatório' });
   if (!['WHATSAPP', 'EMAIL', 'PHONE', 'MANUAL'].includes(channel)) {
-    return reply.status(400).send({ error: 'channel invÃ¡lido' });
+    return reply.status(400).send({ error: 'channel inválido' });
   }
 
   try {
@@ -7739,9 +8433,9 @@ server.post('/financeiro/cobranca/receber/:id/registrar-contato', { preHandler: 
       `SELECT id, kind FROM financeiro_contas WHERE id = $1 LIMIT 1`,
       params.id
     );
-    if (!conta[0]) return reply.status(404).send({ error: 'Conta nÃ£o encontrada' });
+    if (!conta[0]) return reply.status(404).send({ error: 'Conta não encontrada' });
     if (conta[0].kind !== 'RECEBER') {
-      return reply.status(400).send({ error: 'CobranÃ§a disponÃ­vel apenas para RECEBER' });
+      return reply.status(400).send({ error: 'Cobrança disponível apenas para RECEBER' });
     }
 
     const id = `cob_${crypto.randomUUID().slice(0, 12)}`;
@@ -7758,14 +8452,14 @@ server.post('/financeiro/cobranca/receber/:id/registrar-contato', { preHandler: 
       request.user?.userId || null
     );
 
-    return reply.status(201).send({ message: 'Contato de cobranÃ§a registrado', id });
+    return reply.status(201).send({ message: 'Contato de cobrança registrado', id });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao registrar contato de cobranÃ§a');
+    server.log.error({ error }, 'Erro ao registrar contato de cobrança');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /financeiro/cobranca/receber/:id/historico - HistÃ³rico de cobranÃ§a por conta
+// GET /financeiro/cobranca/receber/:id/historico - Histórico de cobrança por conta
 server.get('/financeiro/cobranca/receber/:id/historico', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const params = request.params as { id: string };
   try {
@@ -7799,12 +8493,12 @@ server.get('/financeiro/cobranca/receber/:id/historico', { preHandler: [authenti
       })),
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao consultar histÃ³rico de cobranÃ§a');
+    server.log.error({ error }, 'Erro ao consultar histórico de cobrança');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// POST /financeiro/conciliacao-bancaria/import-csv - Importa extrato bancÃ¡rio em CSV
+// POST /financeiro/conciliacao-bancaria/import-csv - Importa extrato bancário em CSV
 server.post('/financeiro/conciliacao-bancaria/import-csv', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const body = (request.body || {}) as {
     csvText?: string;
@@ -7812,7 +8506,7 @@ server.post('/financeiro/conciliacao-bancaria/import-csv', { preHandler: [authen
   };
   const csvText = (body.csvText || '').trim();
   const delimiter = body.delimiter === ';' ? ';' : ',';
-  if (!csvText) return reply.status(400).send({ error: 'csvText Ã© obrigatÃ³rio' });
+  if (!csvText) return reply.status(400).send({ error: 'csvText é obrigatório' });
 
   try {
     await ensureFinanceiroEstruturaTables();
@@ -7821,13 +8515,13 @@ server.post('/financeiro/conciliacao-bancaria/import-csv', { preHandler: [authen
 
     const headers = splitCsvLine(lines[0], delimiter).map((h) => h.trim().toLowerCase());
     const dateIdx = headers.findIndex((h) => ['date', 'data', 'tx_date'].includes(h));
-    const descIdx = headers.findIndex((h) => ['description', 'descricao', 'histÃ³rico', 'historico'].includes(h));
+    const descIdx = headers.findIndex((h) => ['description', 'descricao', 'histórico', 'historico'].includes(h));
     const amountIdx = headers.findIndex((h) => ['amount', 'valor'].includes(h));
     const dirIdx = headers.findIndex((h) => ['direction', 'tipo', 'natureza'].includes(h));
     const docIdx = headers.findIndex((h) => ['document', 'documento', 'ref', 'referencia'].includes(h));
 
     if (dateIdx < 0 || descIdx < 0 || amountIdx < 0) {
-      return reply.status(400).send({ error: 'CSV precisa ter colunas de data, descriÃ§Ã£o e valor' });
+      return reply.status(400).send({ error: 'CSV precisa ter colunas de data, descrição e valor' });
     }
 
     let imported = 0;
@@ -7876,12 +8570,12 @@ server.post('/financeiro/conciliacao-bancaria/import-csv', { preHandler: [authen
 
     return reply.status(201).send({ message: 'Extrato importado', imported });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao importar extrato bancÃ¡rio CSV');
+    server.log.error({ error }, 'Erro ao importar extrato bancário CSV');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /financeiro/conciliacao-bancaria/extrato - Lista extrato bancÃ¡rio importado
+// GET /financeiro/conciliacao-bancaria/extrato - Lista extrato bancário importado
 // POST /financeiro/conciliacao-bancaria/import-ofx - Importa extrato bancario em OFX
 server.post('/financeiro/conciliacao-bancaria/import-ofx', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const body = (request.body || {}) as {
@@ -8199,7 +8893,7 @@ server.get('/financeiro/conciliacao-bancaria/extrato', { preHandler: [authentica
       })),
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao listar extrato bancÃ¡rio');
+    server.log.error({ error }, 'Erro ao listar extrato bancário');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -8259,7 +8953,7 @@ server.get('/financeiro/conciliacao-bancaria/resumo', { preHandler: [authenticat
       matchPct: total > 0 ? Number(((matched / total) * 100).toFixed(2)) : 0,
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro no resumo de conciliaÃ§Ã£o bancÃ¡ria');
+    server.log.error({ error }, 'Erro no resumo de conciliação bancária');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -8345,12 +9039,12 @@ server.get('/financeiro/conciliacao-bancaria/matches', { preHandler: [authentica
       })),
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao listar matches da conciliaÃ§Ã£o bancÃ¡ria');
+    server.log.error({ error }, 'Erro ao listar matches da conciliação bancária');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /financeiro/conciliacao-bancaria/export.csv - Exporta conciliaÃ§Ã£o bancÃ¡ria detalhada
+// GET /financeiro/conciliacao-bancaria/export.csv - Exporta conciliação bancária detalhada
 server.get('/financeiro/conciliacao-bancaria/export.csv', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as {
     startDate?: string;
@@ -8466,12 +9160,12 @@ server.get('/financeiro/conciliacao-bancaria/export.csv', { preHandler: [authent
       .header('Content-Disposition', `attachment; filename="${filename}"`)
       .send(csv);
   } catch (error) {
-    server.log.error({ error }, 'Erro ao exportar conciliaÃ§Ã£o bancÃ¡ria CSV');
+    server.log.error({ error }, 'Erro ao exportar conciliação bancária CSV');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// POST /financeiro/conciliacao-bancaria/auto-match - ConciliaÃ§Ã£o automÃ¡tica extrato x contas pagas
+// POST /financeiro/conciliacao-bancaria/auto-match - Conciliação automática extrato x contas pagas
 server.post('/financeiro/conciliacao-bancaria/auto-match', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const body = (request.body || {}) as {
     startDate?: string;
@@ -8600,14 +9294,14 @@ server.post('/financeiro/conciliacao-bancaria/auto-match', { preHandler: [authen
     }
 
     return reply.status(200).send({
-      message: 'ConciliaÃ§Ã£o automÃ¡tica executada',
+      message: 'Conciliação automática executada',
       matched: matchedRows.length,
       rows: matchedRows,
       toleranceAmount,
       maxDayDiff,
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro na conciliaÃ§Ã£o automÃ¡tica bancÃ¡ria');
+    server.log.error({ error }, 'Erro na conciliação automática bancária');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -8645,7 +9339,7 @@ server.post('/financeiro/conciliacao-bancaria/manual-match', { preHandler: [auth
       `,
       extratoId
     );
-    if (!extrato[0]) return reply.status(404).send({ error: 'LanÃ§amento de extrato nao encontrado' });
+    if (!extrato[0]) return reply.status(404).send({ error: 'Lançamento de extrato nao encontrado' });
 
     const conta = await prisma.$queryRawUnsafe<Array<{
       id: string;
@@ -8672,10 +9366,10 @@ server.post('/financeiro/conciliacao-bancaria/manual-match', { preHandler: [auth
     const amountDiff = Math.abs(toNumber(extrato[0].amount) - toNumber(conta[0].paid_amount ?? conta[0].amount));
     if (!force) {
       if (conta[0].kind !== expectedKind) {
-        return reply.status(409).send({ error: 'DireÃ§Ã£o do extrato incompatÃ­vel com natureza da conta. Use force=true para sobrescrever.' });
+        return reply.status(409).send({ error: 'Direção do extrato incompatível com natureza da conta. Use force=true para sobrescrever.' });
       }
       if (amountDiff > 0.01) {
-        return reply.status(409).send({ error: 'Valor incompatÃ­vel entre extrato e conta. Use force=true para sobrescrever.' });
+        return reply.status(409).send({ error: 'Valor incompatível entre extrato e conta. Use force=true para sobrescrever.' });
       }
     }
 
@@ -8704,7 +9398,7 @@ server.post('/financeiro/conciliacao-bancaria/manual-match', { preHandler: [auth
       forced: force,
     });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao registrar match manual bancÃ¡rio');
+    server.log.error({ error }, 'Erro ao registrar match manual bancário');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -8734,6 +9428,35 @@ server.post('/payment/cancel', { preHandler: [authenticateToken, requireCashier]
   try {
     if (effectivePermissions.requirements.managerPasswordForCancelPayment && (!body.adminPassword || body.adminPassword.trim() === '')) {
       return reply.status(400).send({ error: 'Senha gerencial obrigatoria para cancelar pagamento' });
+    }
+
+    // Regra de estorno: nunca permitir cancelamento de pagamento
+    // se houver qualquer ingresso já utilizado na venda.
+    const orderForRefundGuard = await prisma.order.findUnique({
+      where: { id: body.orderId },
+      select: {
+        id: true,
+        OrderItem: {
+          select: {
+            TicketInstance: {
+              select: {
+                usedCount: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (orderForRefundGuard) {
+      const hasUsedTickets = orderForRefundGuard.OrderItem.some((item) =>
+        item.TicketInstance.some((instance) => Number(instance.usedCount || 0) > 0)
+      );
+      if (hasUsedTickets) {
+        return reply.status(409).send({
+          error: 'Não é possível estornar pagamento de venda com ingresso já utilizado',
+        });
+      }
     }
 
     let admin: { id: string } | null = null;
@@ -8779,15 +9502,54 @@ server.post('/payment/cancel', { preHandler: [authenticateToken, requireCashier]
   }
 });
 
-// POST /payment/tef/reprint - ReimpressÃ£o de comprovante TEF
+// POST /payment/tef/reprint - Reimpressão de comprovante TEF
 server.post('/payment/tef/reprint', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const body = request.body as { transactionId: string };
 
   try {
+    if (!body?.transactionId || typeof body.transactionId !== 'string') {
+      return reply.status(400).send({ error: 'transactionId obrigatorio' });
+    }
     const receipt = await paymentService.reprintReceipt(body.transactionId);
     return reply.status(200).send({ receipt });
   } catch (error) {
     server.log.error({ error }, 'Erro ao reimprimir comprovante');
+    const message = (error as Error).message || 'Erro ao reimprimir comprovante';
+    if (/nao encontrado|não encontrado/i.test(message)) {
+      return reply.status(404).send({ error: message });
+    }
+    if (/obrigatorio|obrigatório|invalido|inválido/i.test(message)) {
+      return reply.status(400).send({ error: message });
+    }
+    return reply.status(500).send({ error: message });
+  }
+});
+
+// POST /payment/mock/confirm/:transactionId - Forcar confirmacao PIX em mock (homologacao)
+server.post('/payment/mock/confirm/:transactionId', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const { transactionId } = request.params as { transactionId: string };
+  const pixMode = (process.env.PIX_MODE || 'mock').trim().toLowerCase();
+  const pixProvider = (process.env.PIX_PROVIDER || 'mock').trim().toLowerCase();
+
+  if (!(pixMode === 'mock' || pixProvider === 'mock')) {
+    return reply.status(409).send({ error: 'Confirmacao mock disponivel apenas em PIX mock' });
+  }
+
+  if (!transactionId || !transactionId.startsWith('pix_')) {
+    return reply.status(400).send({ error: 'transactionId PIX invalido' });
+  }
+
+  try {
+    await paymentService.handlePixWebhook(transactionId);
+    const status = await paymentService.queryPayment(transactionId);
+    return reply.status(200).send({
+      success: true,
+      transactionId,
+      status: status.status,
+      message: status.message || 'PIX mock confirmado',
+    });
+  } catch (error) {
+    server.log.error({ error, transactionId }, 'Erro ao forcar confirmacao PIX mock');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -8800,9 +9562,18 @@ server.post('/payment/tef/admin-cancel', { preHandler: [authenticateToken, requi
   };
 
   try {
+    const password = String(body.password || '').trim();
+    if (!password) {
+      return reply.status(400).send({ error: 'Senha gerencial obrigatoria' });
+    }
+    const admin = await AuthService.verifyActiveAdminPassword(password);
+    if (!admin) {
+      return reply.status(403).send({ error: 'Senha gerencial invalida' });
+    }
+
     const response = await paymentService.administrativeCancel(
       body.transactionId,
-      body.password
+      password
     );
     await auditRequest(request, {
       action: 'TEF_ADMIN_CANCEL',
@@ -8847,56 +9618,56 @@ server.post('/payment/tef/close-batch', { preHandler: [authenticateToken, requir
   }
 });
 
-// GET /payment/tef/pending - Consultar transaÃ§Ãµes TEF pendentes
+// GET /payment/tef/pending - Consultar transações TEF pendentes
 server.get('/payment/tef/pending', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   try {
     const pending = await paymentService.queryPendingTefTransactions();
     return reply.status(200).send({ transactions: pending });
   } catch (error) {
-    server.log.error({ error }, 'Erro ao consultar transaÃ§Ãµes pendentes');
+    server.log.error({ error }, 'Erro ao consultar transações pendentes');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// POST /payment/tef/approve - Aprovar transaÃ§Ã£o TEF manualmente
+// POST /payment/tef/approve - Aprovar transação TEF manualmente
 server.post('/payment/tef/approve', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const body = request.body as { transactionId: string };
 
-  console.log('âœ… [PAYMENT TEF] Aprovando transaÃ§Ã£o manualmente:', body.transactionId);
+  console.log('✅ [PAYMENT TEF] Aprovando transação manualmente:', body.transactionId);
 
   try {
     const response = await paymentService.approveTransaction(body.transactionId);
-    console.log('âœ… [PAYMENT TEF] TransaÃ§Ã£o aprovada:', response);
+    console.log('✅ [PAYMENT TEF] Transação aprovada:', response);
     return reply.status(200).send(response);
   } catch (error) {
-    console.error('âŒ [PAYMENT TEF] Erro ao aprovar transaÃ§Ã£o:', error);
-    server.log.error({ error }, 'Erro ao aprovar transaÃ§Ã£o TEF');
+    console.error('❌ [PAYMENT TEF] Erro ao aprovar transação:', error);
+    server.log.error({ error }, 'Erro ao aprovar transação TEF');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// POST /payment/tef/decline - Recusar transaÃ§Ã£o TEF manualmente
+// POST /payment/tef/decline - Recusar transação TEF manualmente
 server.post('/payment/tef/decline', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const body = request.body as { transactionId: string };
 
-  console.log('âŒ [PAYMENT TEF] Recusando transaÃ§Ã£o manualmente:', body.transactionId);
+  console.log('❌ [PAYMENT TEF] Recusando transação manualmente:', body.transactionId);
 
   try {
     const response = await paymentService.declineTransaction(body.transactionId);
-    console.log('âŒ [PAYMENT TEF] TransaÃ§Ã£o recusada:', response);
+    console.log('❌ [PAYMENT TEF] Transação recusada:', response);
     return reply.status(200).send(response);
   } catch (error) {
-    console.error('âŒ [PAYMENT TEF] Erro ao recusar transaÃ§Ã£o:', error);
-    server.log.error({ error }, 'Erro ao recusar transaÃ§Ã£o TEF');
+    console.error('❌ [PAYMENT TEF] Erro ao recusar transação:', error);
+    server.log.error({ error }, 'Erro ao recusar transação TEF');
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
 // ============================================================================
-// ROTAS CLISITEF - IntegraÃ§Ã£o com DLL CliSiTef32I
+// ROTAS CLISITEF - Integração com DLL CliSiTef32I
 // ============================================================================
 
-// POST /payment/clisitef/transacao - Realizar transaÃ§Ã£o TEF via CliSiTef
+// POST /payment/clisitef/transacao - Realizar transação TEF via CliSiTef
 server.post('/payment/clisitef/transacao', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const body = request.body as {
     tipo: 'CREDITO' | 'DEBITO';
@@ -8905,12 +9676,12 @@ server.post('/payment/clisitef/transacao', { preHandler: [authenticateToken, req
     operador?: string;
   };
 
-  console.log('ðŸ’³ [CLISITEF] Iniciando transaÃ§Ã£o:', body);
+  console.log('💳 [CLISITEF] Iniciando transação:', body);
 
   try {
     const cliSitef = getCliSitefService();
     
-    // Configurar (se ainda nÃ£o foi configurado)
+    // Configurar (se ainda não foi configurado)
     await cliSitef.configurar();
 
     // Realizar pagamento
@@ -8921,7 +9692,7 @@ server.post('/payment/clisitef/transacao', { preHandler: [authenticateToken, req
       body.operador
     );
 
-    console.log('âœ… [CLISITEF] Resultado:', resultado);
+    console.log('✅ [CLISITEF] Resultado:', resultado);
     
     if (resultado.sucesso) {
       // Auto-confirmar se sucesso
@@ -8930,7 +9701,7 @@ server.post('/payment/clisitef/transacao', { preHandler: [authenticateToken, req
 
     return reply.status(200).send(resultado);
   } catch (error) {
-    console.error('âŒ [CLISITEF] Erro na transaÃ§Ã£o:', error);
+    console.error('❌ [CLISITEF] Erro na transação:', error);
     return reply.status(500).send({ 
       sucesso: false,
       codigo: -1,
@@ -8939,14 +9710,14 @@ server.post('/payment/clisitef/transacao', { preHandler: [authenticateToken, req
   }
 });
 
-// POST /payment/clisitef/confirmar - Confirmar transaÃ§Ã£o TEF
+// POST /payment/clisitef/confirmar - Confirmar transação TEF
 server.post('/payment/clisitef/confirmar', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const body = request.body as {
     confirma: boolean;
     cupomFiscal?: string;
   };
 
-  console.log(`ðŸ’³ [CLISITEF] ${body.confirma ? 'Confirmando' : 'Desfazendo'} transaÃ§Ã£o...`);
+  console.log(`💳 [CLISITEF] ${body.confirma ? 'Confirmando' : 'Desfazendo'} transação...`);
 
   try {
     const cliSitef = getCliSitefService();
@@ -8954,10 +9725,10 @@ server.post('/payment/clisitef/confirmar', { preHandler: [authenticateToken, req
 
     return reply.status(200).send({ 
       sucesso: true,
-      mensagem: body.confirma ? 'TransaÃ§Ã£o confirmada' : 'TransaÃ§Ã£o desfeita'
+      mensagem: body.confirma ? 'Transação confirmada' : 'Transação desfeita'
     });
   } catch (error) {
-    console.error('âŒ [CLISITEF] Erro ao confirmar/desfazer:', error);
+    console.error('❌ [CLISITEF] Erro ao confirmar/desfazer:', error);
     return reply.status(500).send({ 
       sucesso: false,
       mensagem: (error as Error).message 
@@ -8969,7 +9740,7 @@ server.post('/payment/clisitef/confirmar', { preHandler: [authenticateToken, req
 // ROTAS ANTIGAS (PinPad direto) - Manter para compatibilidade
 // ============================================================================
 
-// POST /hardware/pinpad/read-card - Leitura de cartÃ£o via PinPad (DEPRECATED - usar CliSiTef)
+// POST /hardware/pinpad/read-card - Leitura de cartão via PinPad (DEPRECATED - usar CliSiTef)
 server.post('/hardware/pinpad/read-card', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const body = request.body as {
     amount: number;
@@ -8977,15 +9748,15 @@ server.post('/hardware/pinpad/read-card', { preHandler: [authenticateToken, requ
   };
 
   console.log('âš ï¸  [PINPAD] Rota deprecated - use /payment/clisitef/transacao');
-  console.log('ðŸ’³ [PINPAD] Iniciando leitura de cartÃ£o:', body);
+  console.log('💳 [PINPAD] Iniciando leitura de cartão:', body);
 
   try {
     const cardData = await pinpadService.iniciarLeituraCartao(body.amount, body.transactionType);
     
-    console.log('âœ… [PINPAD] CartÃ£o lido com sucesso:', cardData.pan);
+    console.log('✅ [PINPAD] Cartão lido com sucesso:', cardData.pan);
     return reply.status(200).send({ success: true, cardData });
   } catch (error) {
-    console.error('âŒ [PINPAD] Erro ao ler cartÃ£o:', error);
+    console.error('❌ [PINPAD] Erro ao ler cartão:', error);
     return reply.status(500).send({ 
       success: false, 
       error: (error as Error).message 
@@ -8993,16 +9764,16 @@ server.post('/hardware/pinpad/read-card', { preHandler: [authenticateToken, requ
   }
 });
 
-// POST /hardware/pinpad/cancel - Cancelar operaÃ§Ã£o de leitura
+// POST /hardware/pinpad/cancel - Cancelar operação de leitura
 server.post('/hardware/pinpad/cancel', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
-  console.log('âŒ [PINPAD] Cancelando operaÃ§Ã£o...');
+  console.log('❌ [PINPAD] Cancelando operação...');
 
   try {
     await pinpadService.cancelarOperacao();
     
-    return reply.status(200).send({ success: true, message: 'OperaÃ§Ã£o cancelada' });
+    return reply.status(200).send({ success: true, message: 'Operação cancelada' });
   } catch (error) {
-    console.error('âŒ [PINPAD] Erro ao cancelar:', error);
+    console.error('❌ [PINPAD] Erro ao cancelar:', error);
     return reply.status(500).send({ 
       success: false, 
       error: (error as Error).message 
@@ -9025,7 +9796,57 @@ server.get('/hardware/pinpad/status', { preHandler: [authenticateToken, requireC
   }
 });
 
-// POST /payment/pix/webhook - Webhook para confirmaÃ§Ã£o de PIX
+// POST /hardware/pinpad/simulate - Simular comunicacao com PinPad (modo real ou mock)
+server.post('/hardware/pinpad/simulate', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const body = (request.body || {}) as {
+    action?: 'read-card' | 'display-pix' | 'message';
+    amount?: number;
+    transactionType?: 'CREDITO' | 'DEBITO';
+    pixPayload?: string;
+    line1?: string;
+    line2?: string;
+  };
+
+  const action = String(body.action || '').trim().toLowerCase();
+
+  try {
+    if (action === 'read-card') {
+      const amount = Number(body.amount || 1);
+      const transactionType = body.transactionType === 'DEBITO' ? 'DEBITO' : 'CREDITO';
+      const cardData = await pinpadService.iniciarLeituraCartao(amount, transactionType, 20000);
+      return reply.status(200).send({ success: true, action: 'read-card', cardData, status: pinpadService.getStatus() });
+    }
+
+    if (action === 'display-pix') {
+      const amount = Number(body.amount || 1);
+      const pixPayload =
+        (body.pixPayload && String(body.pixPayload).trim()) ||
+        '00020126580014BR.GOV.BCB.PIX0136SIMULACAO-PINPAD-PIX52040000530398654041.005802BR5925AQUATICKET SIMULACAO6009SAO PAULO62070503***6304ABCD';
+      const result = await pinpadService.exibirPixQrCode(pixPayload, amount);
+      return reply.status(200).send({ success: true, action: 'display-pix', result, status: pinpadService.getStatus() });
+    }
+
+    if (action === 'message') {
+      const line1 = String(body.line1 || 'PINPAD CONECTADO').slice(0, 32);
+      const line2 = body.line2 ? String(body.line2).slice(0, 32) : undefined;
+      await pinpadService.exibirMensagem(line1, line2);
+      return reply.status(200).send({ success: true, action: 'message', status: pinpadService.getStatus() });
+    }
+
+    return reply.status(400).send({
+      success: false,
+      error: 'Acao invalida. Use: read-card, display-pix ou message',
+    });
+  } catch (error) {
+    return reply.status(500).send({
+      success: false,
+      error: (error as Error).message,
+      status: pinpadService.getStatus(),
+    });
+  }
+});
+
+// POST /payment/pix/webhook - Webhook para confirmação de PIX
 server.post('/payment/pix/webhook', async (request, reply) => {
   const body = request.body as {
     transactionId?: string;
@@ -9072,10 +9893,10 @@ server.post('/payment/pix/webhook', async (request, reply) => {
 });
 
 // ============================================================================
-// RELATÃ“RIOS AVANÃ‡ADOS - Para GestÃ£o e Contabilidade
+// RELATÓRIOS AVANÇADOS - Para Gestão e Contabilidade
 // ============================================================================
 
-// GET /reports/advanced/sales - RelatÃ³rio de vendas por perÃ­odo
+// GET /reports/advanced/sales - Relatório de vendas por período
 server.get('/reports/advanced/sales', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as {
     startDate: string;
@@ -9083,7 +9904,7 @@ server.get('/reports/advanced/sales', { preHandler: [authenticateToken, requireA
     format?: 'json' | 'csv' | 'pdf';
   };
 
-  console.log('[Reports] Gerando relatÃ³rio de vendas:', query);
+  console.log('[Reports] Gerando relatório de vendas:', query);
 
   try {
     const startDate = new Date(query.startDate);
@@ -9108,7 +9929,7 @@ server.get('/reports/advanced/sales', { preHandler: [authenticateToken, requireA
       return reply.send(fileStream);
     }
   } catch (error) {
-    console.error('[Reports] Erro ao gerar relatÃ³rio de vendas:', error);
+    console.error('[Reports] Erro ao gerar relatório de vendas:', error);
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -9220,7 +10041,7 @@ server.get('/payment/pix/receipt/:orderId', { preHandler: [authenticateToken, re
   }
 });
 
-// GET /reports/advanced/operators - RelatÃ³rio de vendas por operador
+// GET /reports/advanced/operators - Relatório de vendas por operador
 server.get('/reports/advanced/operators', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as {
     startDate: string;
@@ -9247,14 +10068,14 @@ server.get('/reports/advanced/operators', { preHandler: [authenticateToken, requ
       return reply.send(fileStream);
     }
 
-    return reply.status(400).send({ error: 'Formato invÃ¡lido' });
+    return reply.status(400).send({ error: 'Formato inválido' });
   } catch (error) {
-    console.error('[Reports] Erro ao gerar relatÃ³rio de operadores:', error);
+    console.error('[Reports] Erro ao gerar relatório de operadores:', error);
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /reports/advanced/tax-summary - Resumo tributÃ¡rio mensal
+// GET /reports/advanced/tax-summary - Resumo tributário mensal
 server.get('/reports/advanced/tax-summary', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as {
     year: string;
@@ -9262,7 +10083,7 @@ server.get('/reports/advanced/tax-summary', { preHandler: [authenticateToken, re
     format?: 'json' | 'csv' | 'pdf';
   };
 
-  console.log('[Reports] Gerando resumo tributÃ¡rio:', query);
+  console.log('[Reports] Gerando resumo tributário:', query);
 
   try {
     const year = parseInt(query.year);
@@ -9281,7 +10102,7 @@ server.get('/reports/advanced/tax-summary', { preHandler: [authenticateToken, re
       reply.header('Content-Type', 'text/csv');
       return reply.sendFile(filename);
     } else if (format === 'pdf') {
-      console.log('[Reports] Iniciando geraÃ§Ã£o de PDF...');
+      console.log('[Reports] Iniciando geração de PDF...');
       const filepath = await reportsAdvancedService.exportTaxSummaryPDF(year, month);
       console.log('[Reports] PDF gerado em:', filepath);
       const filename = path.basename(filepath);
@@ -9291,7 +10112,7 @@ server.get('/reports/advanced/tax-summary', { preHandler: [authenticateToken, re
       return reply.send(fileStream);
     }
   } catch (error) {
-    console.error('[Reports] Erro ao gerar resumo tributÃ¡rio:', error);
+    console.error('[Reports] Erro ao gerar resumo tributário:', error);
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -9631,7 +10452,7 @@ server.get('/tickets/config/:id', { preHandler: [authenticateToken, requireAdmin
     const ticket = await ticketConfigService.getTicketById(id);
     
     if (!ticket) {
-      return reply.status(404).send({ error: 'Ingresso nÃ£o encontrado' });
+      return reply.status(404).send({ error: 'Ingresso não encontrado' });
     }
 
     return reply.status(200).send(ticket);
@@ -9821,24 +10642,24 @@ server.post('/tickets/config/:id/duplicate', { preHandler: [authenticateToken, r
 // ROTAS DE MONITORAMENTO DE FILAS (BULLMQ)
 // ============================================================================
 
-// GET /queues/health - Status de saÃºde de todas as filas
+// GET /queues/health - Status de saúde de todas as filas
 server.get('/queues/health', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
     const health = await queuesMonitorService.getAllQueuesHealth();
     return reply.status(200).send(health);
   } catch (error) {
-    console.error('[Queues] Erro ao obter saÃºde das filas:', error);
+    console.error('[Queues] Erro ao obter saúde das filas:', error);
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
 
-// GET /queues/metrics - MÃ©tricas detalhadas de todas as filas
+// GET /queues/metrics - Métricas detalhadas de todas as filas
 server.get('/queues/metrics', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
     const metrics = await queuesMonitorService.getAllQueuesMetrics();
     return reply.status(200).send(metrics);
   } catch (error) {
-    console.error('[Queues] Erro ao obter mÃ©tricas das filas:', error);
+    console.error('[Queues] Erro ao obter métricas das filas:', error);
     return reply.status(500).send({ error: (error as Error).message });
   }
 });
@@ -9909,7 +10730,7 @@ server.post('/queues/:name/resume', { preHandler: [authenticateToken, requireAdm
   }
 });
 
-// GET /queues/redis/info - InformaÃ§Ãµes do Redis
+// GET /queues/redis/info - Informações do Redis
 server.get('/queues/redis/info', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   try {
     const redisInfo = await queuesMonitorService.getRedisInfo();
@@ -9921,12 +10742,12 @@ server.get('/queues/redis/info', { preHandler: [authenticateToken, requireAdmin]
 });
 
 // ============================================================================
-// API PÃšBLICA - E-COMMERCE (SEM AUTENTICAÃ‡ÃƒO JWT, USA API KEY)
+// API PÚBLICA - E-COMMERCE (SEM AUTENTICAÇÃO JWT, USA API KEY)
 // ============================================================================
-// NOTA: Todas as rotas pÃºblicas agora estÃ£o em src/routes/public.routes.ts
+// NOTA: Todas as rotas públicas agora estão em src/routes/public.routes.ts
 
 // ============================================================================
-// AUTENTICAÃ‡ÃƒO DE CLIENTES (E-COMMERCE) - TEMPORARIAMENTE DESABILITADO
+// AUTENTICAÇÃO DE CLIENTES (E-COMMERCE) - TEMPORARIAMENTE DESABILITADO
 // ============================================================================
 /*
 // POST /api/customers/register - Registrar novo cliente
@@ -9984,7 +10805,7 @@ server.post('/api/customers/login', async (request, reply) => {
   }
 });
 
-// POST /api/customers/forgot-password - Solicitar recuperaÃ§Ã£o de senha
+// POST /api/customers/forgot-password - Solicitar recuperação de senha
 server.post('/api/customers/forgot-password', async (request, reply) => {
   const data = request.body as { email: string };
 
@@ -9992,11 +10813,11 @@ server.post('/api/customers/forgot-password', async (request, reply) => {
     await CustomerAuthService.requestPasswordReset(data.email);
     return reply.status(200).send({
       success: true,
-      message: 'Se o email existir, vocÃª receberÃ¡ instruÃ§Ãµes para recuperaÃ§Ã£o.',
+      message: 'Se o email existir, você receberá instruções para recuperação.',
     });
   } catch (error) {
-    console.error('[Customer Auth] Erro na recuperaÃ§Ã£o:', error);
-    return reply.status(500).send({ error: 'Erro ao processar solicitaÃ§Ã£o' });
+    console.error('[Customer Auth] Erro na recuperação:', error);
+    return reply.status(500).send({ error: 'Erro ao processar solicitação' });
   }
 });
 
@@ -10059,6 +10880,466 @@ server.put('/api/customers/profile', { preHandler: [authenticateCustomer] }, asy
 // ============================================================================
 // GERENCIAMENTO DE API KEYS (SOMENTE ADMIN)
 // ============================================================================
+
+const SCHEDULING_STATUS_ALLOWED = ['SOLICITADO', 'RESERVADO', 'CONFIRMADO', 'CANCELADO', 'CONCLUIDO'] as const;
+const SCHEDULING_KIND_ALLOWED = ['SOLICITACAO', 'RESERVA', 'AGENDAMENTO'] as const;
+const SCHEDULING_SOURCE_ALLOWED = ['WHATSAPP', 'SITE', 'TELEFONE', 'PRESENCIAL', 'OUTRO'] as const;
+const SCHEDULING_PRIORITY_ALLOWED = ['BAIXA', 'NORMAL', 'ALTA', 'URGENTE'] as const;
+
+const CRITICAL_ROUTE_SPECS: Array<{ method: string; url: string; tag: string }> = [
+  { method: 'GET', url: '/retaguarda/agendamentos', tag: 'GROUP_SCHEDULING_LIST' },
+  { method: 'POST', url: '/retaguarda/agendamentos', tag: 'GROUP_SCHEDULING_CREATE' },
+  { method: 'PATCH', url: '/retaguarda/agendamentos/:id/status', tag: 'GROUP_SCHEDULING_STATUS_UPDATE' },
+  { method: 'POST', url: '/retaguarda/agendamentos/:id/confirmar', tag: 'GROUP_SCHEDULING_CONFIRM' },
+];
+
+const getCriticalRoutesHealth = () => {
+  const hasRouteFn = (server as any).hasRoute as
+    | ((opts: { method: string; url: string }) => boolean)
+    | undefined;
+  const printRoutesText = server.printRoutes();
+
+  const routes = CRITICAL_ROUTE_SPECS.map((spec) => {
+    let registered = false;
+    if (typeof hasRouteFn === 'function') {
+      registered = hasRouteFn({ method: spec.method, url: spec.url });
+    } else {
+      registered = printRoutesText.includes(spec.url);
+    }
+    return { ...spec, registered };
+  });
+
+  const missing = routes.filter((route) => !route.registered);
+  return {
+    ok: missing.length === 0,
+    routes,
+    missing,
+  };
+};
+
+// GET /retaguarda/agendamentos - Lista solicitações e reservas de grupos
+server.get('/retaguarda/agendamentos', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const query = request.query as {
+    status?: string;
+    kind?: string;
+    source?: string;
+    fromDate?: string;
+    toDate?: string;
+    q?: string;
+    limit?: string;
+    offset?: string;
+  };
+
+  try {
+    await ensureGroupSchedulingTable();
+
+    const where: string[] = [];
+    const params: unknown[] = [];
+    let idx = 1;
+
+    const status = String(query.status || '').trim().toUpperCase();
+    const kind = String(query.kind || '').trim().toUpperCase();
+    const source = String(query.source || '').trim().toUpperCase();
+    const fromDate = String(query.fromDate || '').trim();
+    const toDate = String(query.toDate || '').trim();
+    const search = String(query.q || '').trim();
+    const limit = Math.max(1, Math.min(200, parseInt(String(query.limit || '100'), 10) || 100));
+    const offset = Math.max(0, parseInt(String(query.offset || '0'), 10) || 0);
+
+    if (status && SCHEDULING_STATUS_ALLOWED.includes(status as any)) {
+      where.push(`status = $${idx++}`);
+      params.push(status);
+    }
+    if (kind && SCHEDULING_KIND_ALLOWED.includes(kind as any)) {
+      where.push(`kind = $${idx++}`);
+      params.push(kind);
+    }
+    if (source && SCHEDULING_SOURCE_ALLOWED.includes(source as any)) {
+      where.push(`source = $${idx++}`);
+      params.push(source);
+    }
+    if (fromDate) {
+      where.push(`preferred_date >= $${idx++}::date`);
+      params.push(fromDate);
+    }
+    if (toDate) {
+      where.push(`preferred_date <= $${idx++}::date`);
+      params.push(toDate);
+    }
+    if (search) {
+      where.push(`(
+        contact_name ILIKE $${idx}
+        OR contact_phone ILIKE $${idx}
+        OR COALESCE(contact_email, '') ILIKE $${idx}
+      )`);
+      params.push(`%${search}%`);
+      idx += 1;
+    }
+
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+
+    const rows = await prisma.$queryRawUnsafe<Array<{
+      id: string;
+      kind: string;
+      status: string;
+      source: string;
+      contact_name: string;
+      contact_phone: string;
+      contact_email: string | null;
+      preferred_date: string;
+      preferred_time: string | null;
+      group_size: number;
+      notes: string | null;
+      internal_notes: string | null;
+      priority: string;
+      sla_deadline: Date | null;
+      confirmation_data: unknown;
+      confirmed_at: Date | null;
+      confirmed_by: string | null;
+      created_by: string | null;
+      assigned_to: string | null;
+      created_at: Date;
+      updated_at: Date;
+    }>>(
+      `
+      SELECT
+        id,
+        kind,
+        status,
+        source,
+        contact_name,
+        contact_phone,
+        contact_email,
+        preferred_date::text AS preferred_date,
+        preferred_time,
+        group_size,
+        notes,
+        internal_notes,
+        priority,
+        sla_deadline,
+        confirmation_data,
+        confirmed_at,
+        confirmed_by,
+        created_by,
+        assigned_to,
+        created_at,
+        updated_at
+      FROM group_scheduling_requests
+      ${whereSql}
+      ORDER BY preferred_date ASC, created_at DESC
+      LIMIT $${idx++} OFFSET $${idx}
+      `,
+      ...params,
+      limit,
+      offset
+    );
+
+    const totalRows = await prisma.$queryRawUnsafe<Array<{ total: number }>>(
+      `SELECT COUNT(*)::int AS total FROM group_scheduling_requests ${whereSql}`,
+      ...params
+    );
+
+    const items = rows.map((row) => ({
+      id: row.id,
+      kind: row.kind,
+      status: row.status,
+      source: row.source,
+      contactName: row.contact_name,
+      contactPhone: row.contact_phone,
+      contactEmail: row.contact_email,
+      preferredDate: row.preferred_date,
+      preferredTime: row.preferred_time,
+      groupSize: row.group_size,
+      notes: row.notes,
+      internalNotes: row.internal_notes,
+      priority: row.priority,
+      slaDeadline: row.sla_deadline,
+      confirmationChecklist:
+        row.confirmation_data && typeof row.confirmation_data === 'object' && !Array.isArray(row.confirmation_data)
+          ? row.confirmation_data
+          : null,
+      confirmedAt: row.confirmed_at,
+      confirmedBy: row.confirmed_by,
+      createdBy: row.created_by,
+      assignedTo: row.assigned_to,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
+
+    return reply.status(200).send({ items, total: totalRows[0]?.total || 0 });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao listar agendamentos de grupos');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /retaguarda/agendamentos - Cria solicitação/reserva de grupo
+server.post('/retaguarda/agendamentos', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const body = request.body as {
+    kind?: string;
+    source?: string;
+    contactName?: string;
+    contactPhone?: string;
+    contactEmail?: string;
+    preferredDate?: string;
+    preferredTime?: string;
+    groupSize?: number;
+    notes?: string;
+    internalNotes?: string;
+    assignedTo?: string;
+    priority?: string;
+    slaDeadline?: string;
+  };
+
+  const kind = String(body.kind || 'SOLICITACAO').trim().toUpperCase();
+  const source = String(body.source || 'WHATSAPP').trim().toUpperCase();
+  const contactName = String(body.contactName || '').trim();
+  const contactPhone = String(body.contactPhone || '').trim();
+  const contactEmail = String(body.contactEmail || '').trim();
+  const preferredDate = String(body.preferredDate || '').trim();
+  const preferredTime = String(body.preferredTime || '').trim();
+  const groupSize = Number(body.groupSize || 0);
+  const notes = String(body.notes || '').trim();
+  const internalNotes = String(body.internalNotes || '').trim();
+  const assignedTo = String(body.assignedTo || '').trim();
+  const priority = String(body.priority || 'NORMAL').trim().toUpperCase();
+  const slaDeadline = String(body.slaDeadline || '').trim();
+
+  if (!SCHEDULING_KIND_ALLOWED.includes(kind as any)) {
+    return reply.status(400).send({ error: 'Tipo inválido para agendamento.' });
+  }
+  if (!SCHEDULING_SOURCE_ALLOWED.includes(source as any)) {
+    return reply.status(400).send({ error: 'Origem inválida para agendamento.' });
+  }
+  if (!SCHEDULING_PRIORITY_ALLOWED.includes(priority as any)) {
+    return reply.status(400).send({ error: 'Prioridade inválida para agendamento.' });
+  }
+  if (!contactName || !contactPhone || !preferredDate || !Number.isFinite(groupSize) || groupSize <= 0) {
+    return reply.status(400).send({ error: 'Preencha responsável, telefone, data e quantidade do grupo.' });
+  }
+
+  try {
+    await ensureGroupSchedulingTable();
+    const id = crypto.randomUUID();
+    await prisma.$executeRawUnsafe(
+      `
+      INSERT INTO group_scheduling_requests (
+        id, kind, status, source, contact_name, contact_phone, contact_email,
+        preferred_date, preferred_time, group_size, notes, internal_notes, priority, sla_deadline, created_by, assigned_to, created_at, updated_at
+      ) VALUES (
+        $1, $2, 'SOLICITADO', $3, $4, $5, $6, $7::date, $8, $9, $10, $11, $12, $13::timestamptz, $14, $15, NOW(), NOW()
+      )
+      `,
+      id,
+      kind,
+      source,
+      contactName,
+      contactPhone,
+      contactEmail || null,
+      preferredDate,
+      preferredTime || null,
+      Math.floor(groupSize),
+      notes || null,
+      internalNotes || null,
+      priority,
+      slaDeadline || null,
+      request.user?.email || null,
+      assignedTo || null
+    );
+
+    await auditRequest(request, {
+      action: 'GROUP_SCHEDULING_CREATE',
+      entityType: 'GROUP_SCHEDULING',
+      entityId: id,
+      details: { kind, source, priority, preferredDate, slaDeadline: slaDeadline || null, groupSize: Math.floor(groupSize) },
+    });
+
+    return reply.status(201).send({ id, message: 'Agendamento criado com sucesso.' });
+  } catch (error) {
+    await auditRequest(request, {
+      action: 'GROUP_SCHEDULING_CREATE',
+      entityType: 'GROUP_SCHEDULING',
+      status: 'FAILURE',
+      details: { error: (error as Error).message },
+    });
+    server.log.error({ error }, 'Erro ao criar agendamento de grupo');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// PATCH /retaguarda/agendamentos/:id/status - Atualiza status operacional
+server.patch('/retaguarda/agendamentos/:id/status', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const { id } = request.params as { id: string };
+  const body = request.body as {
+    status?: string;
+    internalNotes?: string;
+    assignedTo?: string;
+    priority?: string;
+    slaDeadline?: string;
+  };
+
+  const status = String(body.status || '').trim().toUpperCase();
+  const internalNotes = String(body.internalNotes || '').trim();
+  const assignedTo = String(body.assignedTo || '').trim();
+  const priority = String(body.priority || '').trim().toUpperCase();
+  const slaDeadline = String(body.slaDeadline || '').trim();
+
+  if (!SCHEDULING_STATUS_ALLOWED.includes(status as any)) {
+    return reply.status(400).send({ error: 'Status inválido para agendamento.' });
+  }
+  if (status === 'CONFIRMADO') {
+    return reply.status(400).send({
+      error: 'Para confirmar a reserva use o fluxo de confirmação com checklist obrigatório.',
+      code: 'CONFIRMATION_CHECKLIST_REQUIRED',
+    });
+  }
+  if (priority && !SCHEDULING_PRIORITY_ALLOWED.includes(priority as any)) {
+    return reply.status(400).send({ error: 'Prioridade inválida para agendamento.' });
+  }
+
+  try {
+    await ensureGroupSchedulingTable();
+    const updatedCountRows = await prisma.$queryRawUnsafe<Array<{ updated_count: number }>>(
+      `
+      WITH updated AS (
+        UPDATE group_scheduling_requests
+        SET
+          status = $2,
+          internal_notes = CASE WHEN $3::text = '' THEN internal_notes ELSE $3 END,
+          assigned_to = CASE WHEN $4::text = '' THEN assigned_to ELSE $4 END,
+          priority = CASE WHEN $5::text = '' THEN priority ELSE $5 END,
+          sla_deadline = CASE WHEN $6::text = '' THEN sla_deadline ELSE $6::timestamptz END,
+          updated_at = NOW()
+        WHERE id = $1
+        RETURNING id
+      )
+      SELECT COUNT(*)::int AS updated_count FROM updated
+      `,
+      id,
+      status,
+      internalNotes,
+      assignedTo,
+      priority,
+      slaDeadline
+    );
+
+    const updatedCount = updatedCountRows[0]?.updated_count || 0;
+    if (updatedCount === 0) {
+      return reply.status(404).send({ error: 'Agendamento não encontrado.' });
+    }
+
+    await auditRequest(request, {
+      action: 'GROUP_SCHEDULING_STATUS_UPDATE',
+      entityType: 'GROUP_SCHEDULING',
+      entityId: id,
+      details: { status, priority: priority || undefined, assignedTo: assignedTo || undefined, slaDeadline: slaDeadline || undefined },
+    });
+
+    return reply.status(200).send({ message: 'Status atualizado com sucesso.' });
+  } catch (error) {
+    await auditRequest(request, {
+      action: 'GROUP_SCHEDULING_STATUS_UPDATE',
+      entityType: 'GROUP_SCHEDULING',
+      entityId: id,
+      status: 'FAILURE',
+      details: { error: (error as Error).message, status },
+    });
+    server.log.error({ error }, 'Erro ao atualizar status de agendamento');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
+// POST /retaguarda/agendamentos/:id/confirmar - Confirma reserva com checklist obrigatório
+server.post('/retaguarda/agendamentos/:id/confirmar', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const { id } = request.params as { id: string };
+  const body = request.body as {
+    finalGroupSize?: number;
+    signalPaymentReceived?: boolean;
+    responsibleApproved?: boolean;
+    confirmationNotes?: string;
+    assignedTo?: string;
+    slaDeadline?: string;
+  };
+
+  const finalGroupSize = Number(body.finalGroupSize || 0);
+  const signalPaymentReceived = body.signalPaymentReceived === true;
+  const responsibleApproved = body.responsibleApproved === true;
+  const confirmationNotes = String(body.confirmationNotes || '').trim();
+  const assignedTo = String(body.assignedTo || '').trim();
+  const slaDeadline = String(body.slaDeadline || '').trim();
+
+  if (!Number.isFinite(finalGroupSize) || finalGroupSize <= 0) {
+    return reply.status(400).send({ error: 'Informe o tamanho final do grupo para confirmar a reserva.' });
+  }
+  if (!signalPaymentReceived) {
+    return reply.status(400).send({ error: 'Confirmação exige sinal de pagamento recebido.' });
+  }
+  if (!responsibleApproved) {
+    return reply.status(400).send({ error: 'Confirmação exige aprovação do responsável.' });
+  }
+
+  try {
+    await ensureGroupSchedulingTable();
+    const checklist = {
+      signalPaymentReceived,
+      responsibleApproved,
+      finalGroupSize: Math.floor(finalGroupSize),
+      confirmationNotes: confirmationNotes || null,
+      confirmedBy: request.user?.email || null,
+      confirmedAt: new Date().toISOString(),
+    };
+
+    const updatedRows = await prisma.$queryRawUnsafe<Array<{ updated_count: number }>>(
+      `
+      WITH updated AS (
+        UPDATE group_scheduling_requests
+        SET
+          status = 'CONFIRMADO',
+          group_size = $2,
+          confirmation_data = $3::jsonb,
+          confirmed_at = NOW(),
+          confirmed_by = $4,
+          assigned_to = CASE WHEN $5::text = '' THEN assigned_to ELSE $5 END,
+          sla_deadline = CASE WHEN $6::text = '' THEN sla_deadline ELSE $6::timestamptz END,
+          updated_at = NOW()
+        WHERE id = $1
+        RETURNING id
+      )
+      SELECT COUNT(*)::int AS updated_count FROM updated
+      `,
+      id,
+      Math.floor(finalGroupSize),
+      JSON.stringify(checklist),
+      request.user?.email || null,
+      assignedTo,
+      slaDeadline
+    );
+
+    const updatedCount = updatedRows[0]?.updated_count || 0;
+    if (updatedCount === 0) {
+      return reply.status(404).send({ error: 'Agendamento não encontrado.' });
+    }
+
+    await auditRequest(request, {
+      action: 'GROUP_SCHEDULING_CONFIRM',
+      entityType: 'GROUP_SCHEDULING',
+      entityId: id,
+      details: checklist,
+    });
+
+    return reply.status(200).send({ message: 'Reserva confirmada com checklist completo.' });
+  } catch (error) {
+    await auditRequest(request, {
+      action: 'GROUP_SCHEDULING_CONFIRM',
+      entityType: 'GROUP_SCHEDULING',
+      entityId: id,
+      status: 'FAILURE',
+      details: { error: (error as Error).message },
+    });
+    server.log.error({ error }, 'Erro ao confirmar reserva com checklist');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
 
 // GET /system/audit/logs - Consulta trilha de auditoria (somente ADMIN)
 server.get('/system/audit/logs', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
@@ -10433,17 +11714,45 @@ server.get('/debug/orders', async (request, reply) => {
   }
 });
 
+// GET /system/health/routes - Diagnóstico de rotas críticas (somente ADMIN)
+server.get('/system/health/routes', { preHandler: [authenticateToken, requireAdmin] }, async (_request, reply) => {
+  try {
+    const health = getCriticalRoutesHealth();
+    return reply.status(200).send({
+      ok: health.ok,
+      checkedAt: new Date().toISOString(),
+      routes: health.routes,
+      missing: health.missing,
+    });
+  } catch (error) {
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
 
 const start = async () => {
   try {
     const host = String(process.env.HOST || '0.0.0.0').trim();
     const port = Number(String(process.env.PORT || 3000).trim());
     await AuditTrailService.ensureTable();
+    await ensureGroupSchedulingTable();
     await ensureFinanceiroDreSnapshotsTable();
     await ensureFinanceiroContasTable();
     scheduleDailyDreSnapshot();
+    await ensureVisitorsCounterCurrentDay();
     await server.listen({ host, port });
     server.log.info(`Servidor escutando em ${host}:${port}`);
+    const criticalRoutesHealth = getCriticalRoutesHealth();
+    if (!criticalRoutesHealth.ok) {
+      server.log.error(
+        {
+          missingRoutes: criticalRoutesHealth.missing,
+        },
+        'Rotas críticas ausentes no bootstrap'
+      );
+    } else {
+      server.log.info('Health de rotas críticas: OK');
+    }
 
     await catracaMonitorServer.start(
       async (event) => {

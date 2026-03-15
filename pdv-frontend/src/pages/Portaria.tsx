@@ -37,6 +37,14 @@ interface CatracaMonitorEvent {
   message: string;
 }
 
+type BrowserWindowWithDetectors = Window & {
+  AudioContext?: typeof AudioContext;
+  webkitAudioContext?: typeof AudioContext;
+  BarcodeDetector?: new (options?: { formats?: string[] }) => {
+    detect: (source: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
+  };
+};
+
 const card = 'bg-white rounded-xl border border-gray-200 shadow-sm p-5';
 const inputBase = 'w-full border border-gray-300 rounded-lg px-3 py-3 text-sm focus:ring-2 focus:ring-blue-500 outline-none';
 
@@ -89,26 +97,26 @@ export function Portaria() {
   }, []);
 
   const tabs: Array<{ id: PortariaTab; label: string }> = [
-    { id: 'operacao', label: 'Operacao' },
-    { id: 'checkin', label: 'Ultimo Check-in' },
+    { id: 'operacao', label: 'Operação' },
+    { id: 'checkin', label: 'Último Check-in' },
     { id: 'monitoramento', label: 'Monitoramento' },
   ];
 
   useEffect(() => {
-    const tab = (searchParams.get('tab') || 'operacao').toLowerCase();
-    if (tab === 'checkin' || tab === 'monitoramento' || tab === 'operacao') {
+    const tab = (searchParams.get('tab') || '').toLowerCase();
+    if ((tab === 'checkin' || tab === 'monitoramento' || tab === 'operacao') && tab !== activeTab) {
       setActiveTab(tab);
-      return;
     }
-    setActiveTab('operacao');
-  }, [searchParams]);
+  }, [searchParams, activeTab]);
 
   const handleTabChange = useCallback((tab: PortariaTab) => {
     setActiveTab(tab);
-    const next = new URLSearchParams(searchParams);
-    next.set('tab', tab);
-    setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.set('tab', tab);
+      return next;
+    }, { replace: true });
+  }, [setSearchParams]);
 
   const pushScanResult = useCallback((type: ScanResultType, rawMessage: string) => {
     const event: ScanResultEvent = {
@@ -128,7 +136,10 @@ export function Portaria() {
 
   const playSoftCriticalAlert = useCallback(() => {
     try {
-      const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const browserWindow = window as BrowserWindowWithDetectors;
+      const AudioCtor = browserWindow.AudioContext || browserWindow.webkitAudioContext;
+      if (!AudioCtor) return;
+      const audioCtx = new AudioCtor();
       const oscillator = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
       oscillator.type = 'sine';
@@ -220,7 +231,9 @@ export function Portaria() {
   }, [approvedCount, errorCount, lastResult, scanHistory, lastCheckIn, scanSessionStorageKey]);
 
   useEffect(() => {
-    audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
+    const browserWindow = window as BrowserWindowWithDetectors;
+    const AudioCtor = browserWindow.AudioContext || browserWindow.webkitAudioContext;
+    audioContextRef.current = AudioCtor ? new AudioCtor() : null;
     const socketBaseUrl = API_BASE_URL.startsWith('/api') ? window.location.origin : API_BASE_URL;
     const useProxyMode = API_BASE_URL.startsWith('/api');
 
@@ -230,7 +243,7 @@ export function Portaria() {
     });
 
     socketRef.current.on('disconnect', () => {
-      triggerCriticalNotice('ws_disconnected', 'Portaria sem conexao em tempo real (WebSocket).');
+      triggerCriticalNotice('ws_disconnected', 'Portaria sem conexão em tempo real (WebSocket).');
     });
 
     socketRef.current.on('connect_error', () => {
@@ -242,7 +255,9 @@ export function Portaria() {
       setLastCheckIn(data);
     });
 
-    inputRef.current?.focus();
+    if (activeTab === 'operacao') {
+      inputRef.current?.focus();
+    }
 
     return () => {
       if (scanRafRef.current) {
@@ -256,18 +271,20 @@ export function Portaria() {
       audioContextRef.current?.close();
       socketRef.current?.disconnect();
     };
-  }, []);
+  }, [activeTab, triggerCriticalNotice]);
 
   useEffect(() => {
     if (status !== 'idle') {
       const timer = setTimeout(() => {
         setStatus('idle');
         setMessage('');
-        inputRef.current?.focus();
+        if (activeTab === 'operacao') {
+          inputRef.current?.focus();
+        }
       }, 3000);
       return () => clearTimeout(timer);
     }
-  }, [status]);
+  }, [status, activeTab]);
 
   useEffect(() => {
     if (!token) return;
@@ -343,7 +360,22 @@ export function Portaria() {
     oscillator.stop(ctx.currentTime + 0.5);
   };
 
-  const handleCheckIn = async (qrToken: string) => {
+  const toOperatorFriendlyError = (rawMessage?: string) => {
+    const message = (rawMessage || '').trim();
+    if (!message) return 'Erro ao processar check-in.';
+
+    if (/valido apenas na data da compra/i.test(message)) {
+      return 'Ingresso vencido: válido apenas no dia da compra.';
+    }
+
+    if (/qr code invalido|token_invalido|invalido ou expirado/i.test(message)) {
+      return 'QR Code inválido ou expirado.';
+    }
+
+    return message;
+  };
+
+  const handleCheckIn = useCallback(async (qrToken: string) => {
     if (isProcessing || !qrToken.trim() || !token) return;
 
     setIsProcessing(true);
@@ -368,23 +400,24 @@ export function Portaria() {
         pushScanResult('ACEITO', data.message || 'Ingresso validado.');
         playBeep('success');
       } else {
+        const friendlyMessage = toOperatorFriendlyError(data.message);
         setStatus('error');
-        setMessage(data.message || 'Erro ao processar check-in');
-        pushScanResult('ERRO', data.message || 'Erro ao processar check-in.');
+        setMessage(friendlyMessage);
+        pushScanResult('ERRO', friendlyMessage);
         playBeep('error');
       }
     } catch (error) {
       setStatus('error');
-      setMessage('Erro de conexao. Verifique a rede.');
-      pushScanResult('ERRO', 'Erro de conexao. Verifique a rede.');
+      setMessage('Erro de conexão. Verifique a rede.');
+      pushScanResult('ERRO', 'Erro de conexão. Verifique a rede.');
       playBeep('error');
-      triggerCriticalNotice('checkin_http_error', 'Falha de conexao no endpoint de check-in.');
+      triggerCriticalNotice('checkin_http_error', 'Falha de conexão no endpoint de check-in.');
       console.error('Erro no check-in:', error);
     } finally {
       setIsProcessing(false);
       setQrCode('');
     }
-  };
+  }, [isProcessing, token, pushScanResult, triggerCriticalNotice]);
 
   const stopCameraScan = useCallback(() => {
     if (scanRafRef.current) {
@@ -405,11 +438,12 @@ export function Portaria() {
   const startCameraScan = useCallback(async () => {
     setCameraError(null);
     if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Camera nao suportada neste navegador/dispositivo.');
+      setCameraError('Câmera não suportada neste navegador/dispositivo.');
       return;
     }
 
-    const BarcodeDetectorCtor = (window as any).BarcodeDetector;
+    const browserWindow = window as BrowserWindowWithDetectors;
+    const BarcodeDetectorCtor = browserWindow.BarcodeDetector;
 
     try {
       setCameraBusy(true);
@@ -473,7 +507,7 @@ export function Portaria() {
       scanRafRef.current = requestAnimationFrame(scanFrame);
     } catch (error) {
       setCameraBusy(false);
-      setCameraError('Nao foi possivel abrir a camera. Verifique permissao no navegador.');
+      setCameraError('Não foi possível abrir a câmera. Verifique permissão no navegador.');
       console.error('Erro ao iniciar camera:', error);
       stopCameraScan();
     }
@@ -483,7 +517,8 @@ export function Portaria() {
     if (!file) return;
     setCameraError(null);
 
-    const BarcodeDetectorCtor = (window as any).BarcodeDetector;
+    const browserWindow = window as BrowserWindowWithDetectors;
+    const BarcodeDetectorCtor = browserWindow.BarcodeDetector;
 
     try {
       const imageBitmap = await createImageBitmap(file);
@@ -510,7 +545,7 @@ export function Portaria() {
       }
 
       if (!raw) {
-        setCameraError('QR Code nao identificado na imagem. Tente outra foto mais nitida.');
+        setCameraError('QR Code não identificado na imagem. Tente outra foto mais nítida.');
         return;
       }
 
@@ -540,7 +575,7 @@ export function Portaria() {
         : 'bg-slate-200 text-slate-800 border-slate-300';
   const scannerDisabled = isProcessing || !token;
   const scannerDisabledReason = !token
-    ? 'Sessao invalida. Faca login novamente para validar ingressos.'
+    ? 'Sessão inválida. Faça login novamente para validar ingressos.'
     : isProcessing
       ? 'Leitura em processamento. Aguarde concluir.'
       : null;
@@ -549,7 +584,7 @@ export function Portaria() {
     <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
       <header className={card}>
         <h1 className="text-2xl font-bold text-slate-900">Portaria</h1>
-        <p className="text-sm text-slate-600">Validacao de ingressos em tempo real com leitura de QR Code.</p>
+        <p className="text-sm text-slate-600">Validação de ingressos em tempo real com leitura de QR Code.</p>
       </header>
 
       {criticalNotice && (
@@ -558,19 +593,22 @@ export function Portaria() {
             criticalHot ? 'border-rose-400 bg-rose-50 text-rose-900 animate-pulse' : 'border-rose-300 bg-rose-50 text-rose-800'
           }`}
         >
-          {`Alerta critico Portaria: ${criticalNotice}`}
+          {`Alerta crítico Portaria: ${criticalNotice}`}
         </div>
       )}
 
       <main className="max-w-6xl mx-auto space-y-4">
         <section className={card}>
-          <div className="flex flex-wrap gap-2">
+          <p className="mb-3 text-sm text-slate-600">
+            Use <strong>Operação</strong> para leitura contínua, <strong>Último Check-in</strong> para conferência imediata e <strong>Monitoramento</strong> para saúde do terminal.
+          </p>
+          <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
             {tabs.map((tab) => (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => handleTabChange(tab.id)}
-                className={`px-4 py-2 rounded-lg text-sm font-semibold border transition-all ${
+                className={`w-full sm:w-auto px-4 py-2 rounded-lg text-sm font-semibold border transition-all ${
                   activeTab === tab.id
                     ? 'bg-slate-800 text-white border-slate-800'
                     : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
@@ -601,15 +639,15 @@ export function Portaria() {
               <h3 className="text-sm font-semibold text-slate-900 mb-3">Resultado da leitura</h3>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
-                  <p className="text-xs uppercase text-emerald-700 font-semibold">Visitantes validados (sessao)</p>
+                  <p className="text-xs uppercase text-emerald-700 font-semibold">Visitantes validados (sessão)</p>
                   <p className="text-2xl font-extrabold text-emerald-800">{approvedCount}</p>
                 </div>
                 <div className="rounded-lg border border-rose-200 bg-rose-50 p-3">
-                  <p className="text-xs uppercase text-rose-700 font-semibold">Erros de leitura (sessao)</p>
+                  <p className="text-xs uppercase text-rose-700 font-semibold">Erros de leitura (sessão)</p>
                   <p className="text-2xl font-extrabold text-rose-800">{errorCount}</p>
                 </div>
                 <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                  <p className="text-xs uppercase text-slate-600 font-semibold">Ultima leitura</p>
+                  <p className="text-xs uppercase text-slate-600 font-semibold">Última leitura</p>
                   <p className="text-sm font-bold text-slate-900">
                     {lastResult ? `${lastResult.type} - ${new Date(lastResult.at).toLocaleTimeString('pt-BR')}` : 'Sem leitura'}
                   </p>
@@ -617,7 +655,7 @@ export function Portaria() {
                 </div>
               </div>
               <div className="mt-3 rounded-lg border border-slate-200 bg-white p-2">
-                {scanHistory.length === 0 && <p className="text-xs text-slate-500">Nenhuma leitura nesta sessao.</p>}
+                {scanHistory.length === 0 && <p className="text-xs text-slate-500">Nenhuma leitura nesta sessão.</p>}
                 {scanHistory.length > 0 && (
                   <ul className="space-y-1">
                     {scanHistory.map((item) => (
@@ -637,29 +675,29 @@ export function Portaria() {
             <section className={card}>
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <label className="block text-sm font-semibold text-slate-700">Leitor QR</label>
-                <div className="flex items-center gap-2">
+                <div className="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
                   {!cameraOpen ? (
                     <button
                       type="button"
                       onClick={startCameraScan}
                       disabled={cameraBusy}
-                      className="rounded-lg border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-60"
+                      className="w-full rounded-lg border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-60 sm:w-auto"
                     >
-                      {cameraBusy ? 'Abrindo cÃ¢mera...' : 'Usar cÃ¢mera'}
+                      {cameraBusy ? 'Abrindo câmera...' : 'Usar câmera'}
                     </button>
                   ) : (
                     <button
                       type="button"
                       onClick={stopCameraScan}
-                      className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                      className="w-full rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 sm:w-auto"
                     >
-                      Fechar cÃ¢mera
+                      Fechar câmera
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={() => photoInputRef.current?.click()}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:w-auto"
                   >
                     Ler QR por foto
                   </button>
@@ -679,7 +717,7 @@ export function Portaria() {
 
               {!window.isSecureContext && (
                 <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
-                  Em HTTP, a cÃƒÂ¢mera ao vivo pode ser bloqueada. Use HTTPS ou o botÃƒÂ£o "Ler QR por foto".
+                  Em HTTP, a câmera ao vivo pode ser bloqueada. Use HTTPS ou o botão "Ler QR por foto".
                 </div>
               )}
 
@@ -691,13 +729,8 @@ export function Portaria() {
 
               {cameraOpen && (
                 <div className="mb-3 rounded-lg border border-slate-200 bg-slate-900 p-2">
-                  <video
-                    ref={videoRef}
-                    className="h-64 w-full rounded object-cover"
-                    playsInline
-                    muted
-                  />
-                  <p className="mt-2 text-xs text-slate-200">Aponte a cÃ¢mera para o QR Code do ingresso.</p>
+                  <video ref={videoRef} className="h-56 w-full rounded object-cover sm:h-64" playsInline muted />
+                  <p className="mt-2 text-xs text-slate-200">Aponte a câmera para o QR Code do ingresso.</p>
                 </div>
               )}
 
@@ -707,9 +740,8 @@ export function Portaria() {
                   type="text"
                   value={qrCode}
                   onChange={handleInputChange}
-                  onBlur={() => inputRef.current?.focus()}
                   className={`${inputBase} text-center text-base`}
-                  placeholder="Foco automatico para leitor"
+                  placeholder="Foco automático para leitor"
                   autoFocus
                   disabled={scannerDisabled}
                 />
@@ -720,8 +752,8 @@ export function Portaria() {
                 )}
               </div>
               <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600">
-                <p>O campo mantem foco automatico para leitura continua.</p>
-                <p className="mt-1">Status de audio e sincronizacao em tempo real ativo.</p>
+                <p>O campo mantém foco automático para leitura contínua.</p>
+                <p className="mt-1">Status de áudio e sincronização em tempo real ativo.</p>
                 {isProcessing && <p className="mt-2 text-amber-700 font-semibold">Processando leitura...</p>}
               </div>
             </section>
@@ -742,7 +774,7 @@ export function Portaria() {
                 </p>
               </div>
               <div>
-                <p className="text-slate-500">Horario</p>
+                <p className="text-slate-500">Horário</p>
                 <p className="font-semibold">{lastCheckIn?.checkInTime ? new Date(lastCheckIn.checkInTime).toLocaleString('pt-BR') : '-'}</p>
               </div>
               <div>
@@ -753,18 +785,18 @@ export function Portaria() {
               </div>
             </div>
             {!lastCheckIn && (
-              <p className="text-sm text-slate-600">Nenhum check-in validado ainda nesta sessao.</p>
+              <p className="text-sm text-slate-600">Nenhum check-in validado ainda nesta sessão.</p>
             )}
           </section>
         )}
 
         {activeTab === 'monitoramento' && (
           <section className={card}>
-            <h2 className="text-lg font-semibold text-slate-900">Saude da Operacao</h2>
+            <h2 className="text-lg font-semibold text-slate-900">Saúde da Operação</h2>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-sm">
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                <p className="text-slate-500">Sessao</p>
-                <p className="font-bold text-slate-900">{token ? 'Autenticada' : 'Sem autenticacao'}</p>
+                <p className="text-slate-500">Sessão</p>
+                <p className="font-bold text-slate-900">{token ? 'Autenticada' : 'Sem autenticação'}</p>
               </div>
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
                 <p className="text-slate-500">WebSocket</p>
@@ -799,11 +831,11 @@ export function Portaria() {
               </div>
             )}
             <div className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
-              <h3 className="text-sm font-semibold text-slate-800 mb-2">Comunicacao da catraca (tempo real)</h3>
+              <h3 className="text-sm font-semibold text-slate-800 mb-2">Comunicação da catraca (tempo real)</h3>
               {catracaEvents.length === 0 ? (
                 <p className="text-sm text-slate-500">Sem eventos recebidos pelo monitor.</p>
               ) : (
-                <div className="space-y-1 max-h-72 overflow-auto">
+                <div className="space-y-2 max-h-72 overflow-auto">
                   {catracaEvents.map((ev) => (
                     <div
                       key={ev.id}
@@ -811,7 +843,7 @@ export function Portaria() {
                         ev.success ? 'border-emerald-200 bg-emerald-50' : 'border-rose-200 bg-rose-50'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className={`font-semibold ${ev.success ? 'text-emerald-700' : 'text-rose-700'}`}>
                           {ev.success ? 'OK' : 'ERRO'}
                         </span>
@@ -827,8 +859,8 @@ export function Portaria() {
               )}
             </div>
             <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
-              <p className="font-semibold">Boas praticas operacionais</p>
-              <p className="mt-1">Mantenha o foco no campo de leitura e rede estavel para evitar fila na entrada.</p>
+              <p className="font-semibold">Boas práticas operacionais</p>
+              <p className="mt-1">Mantenha o foco no campo de leitura e a rede estável para evitar filas na entrada.</p>
             </div>
           </section>
         )}
@@ -836,6 +868,8 @@ export function Portaria() {
     </div>
   );
 }
+
+
 
 
 

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+﻿import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 
 interface ApiKey {
@@ -33,16 +33,11 @@ export function ApiKeysManager() {
     description: '',
   });
 
-  const notify = (type: 'success' | 'error', text: string) => {
+  const notify = useCallback((type: 'success' | 'error', text: string) => {
     setNotice({ type, text });
     setTimeout(() => setNotice(null), 3500);
-  };
-
-  useEffect(() => {
-    loadApiKeys();
   }, []);
-
-  const loadApiKeys = async () => {
+  const loadApiKeys = useCallback(async () => {
     try {
       setLoading(true);
       const response = await fetch('http://localhost:3000/api/keys', {
@@ -59,7 +54,11 @@ export function ApiKeysManager() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [token, notify]);
+
+  useEffect(() => {
+    loadApiKeys();
+  }, [loadApiKeys]);
 
   const handleCreateKey = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -136,7 +135,7 @@ export function ApiKeysManager() {
 
     const rateLimit = parseInt(newLimit, 10);
     if (Number.isNaN(rateLimit) || rateLimit < 1) {
-      notify('error', 'Valor invalido para rate limit.');
+      notify('error', 'Valor inválido para rate limit.');
       return;
     }
 
@@ -215,8 +214,8 @@ export function ApiKeysManager() {
                     <th className="px-3 py-2 text-left text-xs font-semibold text-slate-600 uppercase">Status</th>
                     <th className="px-3 py-2 text-left text-xs font-semibold text-slate-600 uppercase">Rate limit</th>
                     <th className="px-3 py-2 text-left text-xs font-semibold text-slate-600 uppercase">Uso</th>
-                    <th className="px-3 py-2 text-left text-xs font-semibold text-slate-600 uppercase">Ultimo uso</th>
-                    <th className="px-3 py-2 text-left text-xs font-semibold text-slate-600 uppercase">Acoes</th>
+                    <th className="px-3 py-2 text-left text-xs font-semibold text-slate-600 uppercase">Último uso</th>
+                    <th className="px-3 py-2 text-left text-xs font-semibold text-slate-600 uppercase">Ações</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -285,7 +284,7 @@ export function ApiKeysManager() {
         )}
 
         <section className={card}>
-          <h2 className="text-lg font-bold text-slate-900 mb-2">Documentacao da API</h2>
+          <h2 className="text-lg font-bold text-slate-900 mb-2">Documentação da API</h2>
 
           <div className="space-y-4">
             <div>
@@ -300,7 +299,7 @@ export function ApiKeysManager() {
               <pre className="rounded-lg bg-slate-900 text-slate-100 p-3 text-xs overflow-x-auto">
 {`{
   "apiKey": "aqua_xxxxxxxxxxxxx",
-  "customerName": "Joao Silva",
+  "customerName": "João Silva",
   "customerEmail": "joao@email.com",
   "customerPhone": "11999999999",
   "customerDocument": "12345678900",
@@ -324,7 +323,7 @@ export function ApiKeysManager() {
             </div>
 
             <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-              Importante: os QR Codes ficam disponiveis para validacao na portaria por 30 dias.
+              Importante: os QR Codes ficam disponíveis para validação na portaria por 30 dias.
             </div>
           </div>
         </section>
@@ -351,12 +350,12 @@ export function ApiKeysManager() {
               </div>
 
               <div>
-                <label className={label}>Descricao</label>
+                <label className={label}>Descrição</label>
                 <textarea
                   value={formData.description}
                   onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                   className={input}
-                  placeholder="Descricao opcional"
+                  placeholder="Descrição opcional"
                   rows={3}
                 />
               </div>
@@ -417,3 +416,8 @@ export function ApiKeysManager() {
     </div>
   );
 }
+
+
+
+
+

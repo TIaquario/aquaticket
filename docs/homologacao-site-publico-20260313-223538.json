@@ -1,0 +1,42 @@
+﻿[
+    {
+        "step":  "public_health",
+        "status":  "APROVADO",
+        "detail":  "{\"status\":\"ok\",\"timestamp\":\"2026-03-14T01:35:37.367Z\",\"service\":\"aquaticket-public-api\",\"version\":\"1.0.0\"}"
+    },
+    {
+        "step":  "public_register",
+        "status":  "APROVADO",
+        "detail":  "homolog.full.20260313223537@teste.local"
+    },
+    {
+        "step":  "public_login",
+        "status":  "APROVADO",
+        "detail":  "customerId=cmmpnm331001s6jh01804znem"
+    },
+    {
+        "step":  "public_tickets",
+        "status":  "APROVADO",
+        "detail":  "count=11;ticket=cmlwwttng0004nw2rc9kjmd58"
+    },
+    {
+        "step":  "public_purchase_pix",
+        "status":  "APROVADO",
+        "detail":  "orderId=cmmpnm3fz001u6jh0z1egcs8o;total=70"
+    },
+    {
+        "step":  "public_orders_list",
+        "status":  "APROVADO",
+        "detail":  "count=1"
+    },
+    {
+        "step":  "public_order_detail",
+        "status":  "APROVADO",
+        "detail":  "status="
+    },
+    {
+        "step":  "public_order_tickets",
+        "status":  "APROVADO",
+        "detail":  "tickets=0"
+    }
+]

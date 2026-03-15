@@ -1,4 +1,4 @@
-import { Navigate } from 'react-router-dom';
+﻿import { Navigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 
 interface ProtectedRouteProps {
@@ -28,7 +28,7 @@ export function ProtectedRoute({ children, allowedRoles }: ProtectedRouteProps) 
       <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
         <div className="w-full max-w-md rounded-xl border border-rose-200 bg-white p-6 text-center shadow-sm">
           <h1 className="text-2xl font-bold text-rose-700 mb-3">Acesso negado</h1>
-          <p className="text-slate-700">Voce nao tem permissao para acessar esta pagina.</p>
+          <p className="text-slate-700">Você não tem permissão para acessar esta página.</p>
           <p className="text-sm text-slate-500 mt-2">Seu perfil: {user.role}</p>
         </div>
       </div>
@@ -37,3 +37,4 @@ export function ProtectedRoute({ children, allowedRoles }: ProtectedRouteProps) 
 
   return <>{children}</>;
 }
+

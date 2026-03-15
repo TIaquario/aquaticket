@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RelatorioCortesias } from './RelatorioCortesias';
@@ -63,11 +64,11 @@ describe('<RelatorioCortesias />', () => {
 
     renderComponent();
 
-    expect(await screen.findByRole('heading', { name: /relatorio de cortesias/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /relat[oó]rio de cortesias/i })).toBeInTheDocument();
     expect(screen.getByText('Total de lotes')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /listagem/i }));
-    expect(await screen.findByText(/historico de cortesias/i)).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /hist[oó]rico de cortesias/i })).toBeInTheDocument();
     expect(screen.getByText('Escola ABC')).toBeInTheDocument();
     expect(screen.getByText('Convidado VIP')).toBeInTheDocument();
 
@@ -76,3 +77,4 @@ describe('<RelatorioCortesias />', () => {
     expect(screen.queryByText('Convidado VIP')).not.toBeInTheDocument();
   });
 });
+

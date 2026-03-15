@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+﻿import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { hasPdvPermission, pdvPermissionDeniedMessage, requiresManagerPassword } from '../security/pdvPermissions';
+import { promptPassword } from '../utils/passwordPrompt';
 import '../styles/PaymentModal.css';
 
 interface PaymentTefModalProps {
@@ -29,7 +30,7 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
   const { token, user } = useAuth();
   const [transactionId, setTransactionId] = useState('');
   const [status, setStatus] = useState<StatusResponse['status']>('PROCESSING');
-  const [message, setMessage] = useState('Iniciando transacao TEF...');
+  const [message, setMessage] = useState('Iniciando transação TEF...');
   const [authorizationCode, setAuthorizationCode] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<string>('');
   const [executado, setExecutado] = useState(false);
@@ -49,11 +50,14 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
   };
 
   const closeWithResult = (txId: string, receiptText?: string) => {
-    if (completedRef.current) return;
+    if (completedRef.current) {
+      onSuccess(txId, receiptText);
+      return;
+    }
     completedRef.current = true;
     stopPolling();
     if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    timeoutRef.current = setTimeout(() => onSuccess(txId, receiptText), 1200);
+    onSuccess(txId, receiptText);
   };
 
   const checkStatus = async (txId: string) => {
@@ -84,7 +88,7 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
   const iniciarTransacao = async () => {
     try {
       setStatus('PROCESSING');
-      setMessage(`Processando TEF ${methodLabel}. Confira instrucoes no PinPad.`);
+      setMessage(`Processando TEF ${methodLabel}. Confira instruções no PinPad.`);
 
       const response = await fetch('http://localhost:3000/payment/initiate', {
         method: 'POST',
@@ -102,13 +106,27 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
 
       if (!response.ok) {
         const text = await response.text().catch(() => '');
-        throw new Error(text || 'Falha ao iniciar TEF');
+        let nextMessage = text || 'Falha ao iniciar TEF';
+        try {
+          const parsed = JSON.parse(text) as { error?: string };
+          if (parsed?.error) {
+            nextMessage = parsed.error;
+          }
+        } catch {
+          // manter texto bruto
+        }
+        if (/intel 386\+/i.test(nextMessage) || /amd x64/i.test(nextMessage)) {
+          nextMessage =
+            'TEF indisponível por incompatibilidade de arquitetura da DLL CliSiTef (32-bit x 64-bit). ' +
+            'Use PIX/DINHEIRO ou ajuste a instalação do TEF.';
+        }
+        throw new Error(nextMessage);
       }
 
       const data = (await response.json()) as InitiateResponse;
       setTransactionId(data.transactionId);
       setStatus(data.status);
-      setMessage(data.message || 'Transacao iniciada');
+      setMessage(data.message || 'Transação iniciada');
 
       if (data.status === 'APPROVED') {
         await checkStatus(data.transactionId);
@@ -121,7 +139,7 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
     } catch (error) {
       console.error('[PaymentTEF] Erro:', error);
       setStatus('ERROR');
-      setMessage((error as Error).message || 'Erro na transacao TEF');
+      setMessage((error as Error).message || 'Erro na transação TEF');
       stopPolling();
     }
   };
@@ -136,6 +154,7 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
       stopPolling();
       if (timeoutRef.current) clearTimeout(timeoutRef.current);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [executado]);
 
   const handleCancelar = async () => {
@@ -153,9 +172,9 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
       if (transactionId && (status === 'PENDING' || status === 'PROCESSING')) {
         let adminPassword = '';
         if (requiresManagerPassword('pdv.cancel.payment')) {
-          adminPassword = window.prompt('Senha gerencial para cancelar pagamento TEF:') || '';
+          adminPassword = (await promptPassword('Senha gerencial para cancelar pagamento TEF')) || '';
           if (!adminPassword.trim()) {
-            alert('Cancelamento abortado: senha gerencial obrigatoria.');
+            alert('Cancelamento abortado: senha gerencial obrigatória.');
             cancelingRef.current = false;
             setIsCanceling(false);
             return;
@@ -192,18 +211,23 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
   };
 
   const handleFechar = () => {
-    if (status === 'APPROVED' && transactionId) {
-      closeWithResult(transactionId, receipt || undefined);
-    } else {
-      onCancel();
+    if (status === 'APPROVED') {
+      const safeTxId = transactionId || `manual_${Date.now()}`;
+      closeWithResult(safeTxId, receipt || undefined);
+      return;
     }
+    onCancel();
   };
 
   return (
     <div className="modal-overlay">
-      <div className="payment-modal">
+      <div className="payment-modal payment-modal--tef">
         <div className="modal-header">
-          <h2>Pagamento TEF - {methodLabel}</h2>
+          <div className="payment-modal-title-group">
+            <span className="payment-modal-kicker">Pagamento assistido</span>
+            <h2>Pagamento TEF - {methodLabel}</h2>
+            <p className="payment-modal-subtitle">Acompanhe a leitura no PinPad e confirme o retorno da operadora.</p>
+          </div>
         </div>
 
         <div className="modal-content">
@@ -212,25 +236,28 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
             {(status === 'PROCESSING' || status === 'PENDING') && <div className="loading-spinner"></div>}
           </div>
 
-          <div className="payment-info">
-            <div className="info-row">
-              <span className="label">Valor:</span>
-              <span className="value">R$ {amount.toFixed(2)}</span>
-            </div>
-            <div className="info-row">
-              <span className="label">Metodo:</span>
-              <span className="value">{methodLabel}</span>
-            </div>
-            <div className="info-row">
-              <span className="label">Pedido:</span>
-              <span className="value">{orderId}</span>
-            </div>
-            {authorizationCode && (
+          <div className="payment-summary-card">
+            <div className="payment-summary-eyebrow">Resumo da operação</div>
+            <div className="payment-info">
               <div className="info-row">
-                <span className="label">Autorizacao:</span>
-                <span className="value">{authorizationCode}</span>
+                <span className="label">Valor:</span>
+                <span className="value">R$ {amount.toFixed(2)}</span>
               </div>
-            )}
+              <div className="info-row">
+                <span className="label">Método:</span>
+                <span className="value">{methodLabel}</span>
+              </div>
+              <div className="info-row">
+                <span className="label">Pedido:</span>
+                <span className="value">{orderId}</span>
+              </div>
+              {authorizationCode && (
+                <div className="info-row">
+                  <span className="label">Autorização:</span>
+                  <span className="value">{authorizationCode}</span>
+                </div>
+              )}
+            </div>
           </div>
 
           {receipt && (
@@ -240,13 +267,19 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
             </div>
           )}
 
-          <div className="instructions">
-            <h4>Instrucoes:</h4>
-            <ul>
-              <li>Siga as instrucoes no display do PinPad</li>
-              <li>Insira ou aproxime o cartao quando solicitado</li>
-              <li>Digite a senha no PinPad</li>
-            </ul>
+          <div className="payment-guidance-card">
+            <div className="payment-guidance-head">
+              <span className="payment-guidance-pill">PinPad</span>
+              <strong>Passos esperados</strong>
+            </div>
+            <div className="instructions">
+              <h4>Instruções</h4>
+              <ul>
+                <li>Siga as instruções no display do PinPad</li>
+                <li>Insira ou aproxime o cartão quando solicitado</li>
+                <li>Digite a senha no PinPad</li>
+              </ul>
+            </div>
           </div>
         </div>
 

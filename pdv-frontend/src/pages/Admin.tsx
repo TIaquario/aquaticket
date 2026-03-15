@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { useAuth } from '../contexts/AuthContext';
 import { QueuesMonitor } from '../components/QueuesMonitor';
+import { apiUrl } from '../lib/apiBase';
 
 interface DashboardMetrics {
   visitantesAtuais: number;
@@ -44,6 +45,22 @@ interface DashboardMetrics {
     total: number;
     quantidade: number;
   }>;
+  combosTempoReal?: {
+    totalCombosVendidos: number;
+    totalEntradasCombo: number;
+    totalEntradasConsumidas: number;
+    totalEntradasPendentes: number;
+    taxaConsumoPct: number;
+    porProduto: Array<{
+      ticketId: string;
+      ticketNome: string;
+      combosVendidos: number;
+      entradasTotais: number;
+      entradasConsumidas: number;
+      entradasPendentes: number;
+      taxaConsumoPct: number;
+    }>;
+  };
   vendasPausadas: boolean;
 }
 
@@ -105,6 +122,24 @@ interface OperadorRankingRow {
 }
 
 type RankingWindow = 'today' | '7d' | '30d';
+type ComboWindow = 'today' | '7d' | '30d';
+
+type ComboTempoRealMetrics = {
+  totalCombosVendidos: number;
+  totalEntradasCombo: number;
+  totalEntradasConsumidas: number;
+  totalEntradasPendentes: number;
+  taxaConsumoPct: number;
+  porProduto: Array<{
+    ticketId: string;
+    ticketNome: string;
+    combosVendidos: number;
+    entradasTotais: number;
+    entradasConsumidas: number;
+    entradasPendentes: number;
+    taxaConsumoPct: number;
+  }>;
+};
 
 const card = 'bg-white rounded-xl border border-gray-200 shadow-sm p-5';
 const PDV_AUDIT_ACTIONS = new Set([
@@ -169,6 +204,15 @@ export function Admin() {
   const [operatorWindow, setOperatorWindow] = useState<RankingWindow>('today');
   const [operatorRanking, setOperatorRanking] = useState<OperadorRankingRow[]>([]);
   const [operatorRankingPrev, setOperatorRankingPrev] = useState<OperadorRankingRow[]>([]);
+  const [comboWindow, setComboWindow] = useState<ComboWindow>('today');
+  const [comboMetrics, setComboMetrics] = useState<ComboTempoRealMetrics>({
+    totalCombosVendidos: 0,
+    totalEntradasCombo: 0,
+    totalEntradasConsumidas: 0,
+    totalEntradasPendentes: 0,
+    taxaConsumoPct: 0,
+    porProduto: [],
+  });
 
   const fetchData = useCallback(async () => {
     if (!token) return;
@@ -207,7 +251,7 @@ export function Admin() {
 
       const range = getRangeByWindow(operatorWindow);
 
-      const [metricsRes, fiscalRes, operatorRes, operatorPrevRes] = await Promise.all([
+      const [metricsRes, fiscalRes, operatorRes, operatorPrevRes, comboRes] = await Promise.all([
         fetch('http://localhost:3000/dashboard/metrics', {
           headers: { Authorization: `Bearer ${token}` },
         }),
@@ -220,6 +264,9 @@ export function Admin() {
         fetch(`http://localhost:3000/relatorios/vendas-operador?startDate=${range.previousStart}&endDate=${range.previousEnd}`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
+        fetch(apiUrl(`/dashboard/combos-metrics?period=${comboWindow}`), {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
       ]);
 
       if (!metricsRes.ok) throw new Error(`Erro ao buscar metricas: ${metricsRes.status}`);
@@ -229,11 +276,22 @@ export function Admin() {
       const fiscalData = await fiscalRes.json();
       const operatorData = operatorRes.ok ? await operatorRes.json() : [];
       const operatorPrevData = operatorPrevRes.ok ? await operatorPrevRes.json() : [];
+      const comboData = comboRes.ok ? await comboRes.json() : null;
 
       setMetrics(metricsData);
       setFiscalStatus(fiscalData);
       setOperatorRanking(Array.isArray(operatorData) ? operatorData : []);
       setOperatorRankingPrev(Array.isArray(operatorPrevData) ? operatorPrevData : []);
+      if (comboData) {
+        setComboMetrics({
+          totalCombosVendidos: Number(comboData.totalCombosVendidos || 0),
+          totalEntradasCombo: Number(comboData.totalEntradasCombo || 0),
+          totalEntradasConsumidas: Number(comboData.totalEntradasConsumidas || 0),
+          totalEntradasPendentes: Number(comboData.totalEntradasPendentes || 0),
+          taxaConsumoPct: Number(comboData.taxaConsumoPct || 0),
+          porProduto: Array.isArray(comboData.porProduto) ? comboData.porProduto : [],
+        });
+      }
       setLastUpdatedAt(new Date().toISOString());
       setPdvAuditWarning('');
       if (metricsData?.capacidadeMaxima) {
@@ -241,7 +299,7 @@ export function Admin() {
       }
 
       try {
-        const pdvSummaryRes = await fetch('http://localhost:3000/auditoria/pdv/summary?period=today', {
+        const pdvSummaryRes = await fetch(apiUrl('/pdv/auditoria/resumo'), {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (pdvSummaryRes.ok) {
@@ -252,9 +310,16 @@ export function Admin() {
         }
       } catch {
         setPdvAuditWarning('Resumo PDV indisponivel; usando fallback de eventos do sistema.');
-        const fallbackRes = await fetch('http://localhost:3000/auditoria/sistema?days=1&limit=300', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+        const startDate = new Date();
+        startDate.setHours(0, 0, 0, 0);
+        const endDate = new Date();
+        endDate.setHours(23, 59, 59, 999);
+        const fallbackRes = await fetch(
+          apiUrl(`/system/audit/logs?startDate=${encodeURIComponent(startDate.toISOString())}&endDate=${encodeURIComponent(endDate.toISOString())}&limit=300`),
+          {
+            headers: { Authorization: `Bearer ${token}` },
+          }
+        );
         if (fallbackRes.ok) {
           const fallbackData = await fallbackRes.json();
           const logs = (fallbackData?.logs || []) as AuditLogFallback[];
@@ -271,7 +336,7 @@ export function Admin() {
     } finally {
       setIsLoading(false);
     }
-  }, [token, operatorWindow]);
+  }, [token, operatorWindow, comboWindow]);
 
   useEffect(() => {
     if (!token) return;
@@ -391,6 +456,9 @@ export function Admin() {
     if (!rows.length) return null;
     return [...rows].sort((a, b) => b.quantidade - a.quantidade)[0] || null;
   })();
+  const combosTempoReal = comboMetrics;
+  const comboWindowLabel =
+    comboWindow === 'today' ? 'Hoje' : comboWindow === '7d' ? 'Últimos 7 dias' : 'Últimos 30 dias';
   const getAtingimentoTone = (atingimento: number) => {
     if (atingimento >= 100) return 'text-emerald-700';
     if (atingimento >= 80) return 'text-amber-700';
@@ -420,7 +488,7 @@ export function Admin() {
   })();
 
   const operatorWindowLabel =
-    operatorWindow === 'today' ? 'Hoje' : operatorWindow === '7d' ? 'Ultimos 7 dias' : 'Ultimos 30 dias';
+    operatorWindow === 'today' ? 'Hoje' : operatorWindow === '7d' ? 'Últimos 7 dias' : 'Últimos 30 dias';
   const operatorWindowShortLabel =
     operatorWindow === 'today' ? 'ontem' : operatorWindow === '7d' ? '7 dias anteriores' : '30 dias anteriores';
   const operatorPreviousByEmail = new Map(operatorRankingPrev.map((row) => [row.email, row]));
@@ -435,7 +503,7 @@ export function Admin() {
   const exportOperatorRankingXlsx = async () => {
     if (!token) return;
     if (!operatorRanking.length) {
-      alert('Nao ha dados de operadores para exportar neste periodo.');
+      alert('Não há dados de operadores para exportar neste período.');
       return;
     }
 
@@ -568,13 +636,73 @@ export function Admin() {
     }
   };
 
+  const exportCombosTempoRealXlsx = async () => {
+    if (!token) return;
+    if (!combosTempoReal.porProduto.length) {
+      alert('Não há combos vendidos no período selecionado para exportar.');
+      return;
+    }
+
+    const rows = combosTempoReal.porProduto.map((row) => ({
+      combo: row.ticketNome,
+      combos_vendidos: row.combosVendidos,
+      entradas_totais: row.entradasTotais,
+      entradas_consumidas: row.entradasConsumidas,
+      entradas_pendentes: row.entradasPendentes,
+      taxa_consumo_pct: Number(row.taxaConsumoPct.toFixed(2)),
+    }));
+
+    const resumoRows = [
+      { indicador: 'Data', valor: new Date().toLocaleDateString('pt-BR') },
+      { indicador: 'Combos vendidos', valor: combosTempoReal.totalCombosVendidos },
+      { indicador: 'Entradas de combo', valor: combosTempoReal.totalEntradasCombo },
+      { indicador: 'Entradas consumidas', valor: combosTempoReal.totalEntradasConsumidas },
+      { indicador: 'Entradas pendentes', valor: combosTempoReal.totalEntradasPendentes },
+      { indicador: 'Taxa de consumo (%)', valor: Number(combosTempoReal.taxaConsumoPct.toFixed(2)) },
+    ];
+
+    const payload = {
+      filename: `combos_tempo_real_${comboWindow}_${new Date().toISOString().slice(0, 10)}.xlsx`,
+      sheets: [
+        { sheetName: 'CombosTempoReal', data: rows },
+        { sheetName: 'Resumo', data: resumoRows },
+      ],
+    };
+
+    try {
+      const response = await fetch('http://localhost:3000/relatorios/catalogo/xlsx-custom', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) {
+        throw new Error('Falha ao exportar XLSX de combos.');
+      }
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = payload.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (error) {
+      console.error('Erro ao exportar XLSX de combos:', error);
+      alert('Falha ao exportar XLSX de combos.');
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
       <header className={card}>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold text-slate-900">Dashboard Executivo</h1>
-            <p className="text-sm text-slate-600">Visao consolidada do sistema com controles operacionais e fiscais.</p>
+            <p className="text-sm text-slate-600">Visão consolidada do sistema com controles operacionais e fiscais.</p>
             <p className="mt-1 text-xs text-slate-500">
               Atualizado: {lastUpdatedAt ? new Date(lastUpdatedAt).toLocaleString('pt-BR') : 'aguardando'}
             </p>
@@ -621,6 +749,101 @@ export function Admin() {
             </p>
           </article>
         </section>
+
+        <section className={card}>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold text-slate-900">Combos em tempo real ({comboWindowLabel.toLowerCase()})</h2>
+            <div className="flex items-center gap-2">
+              <div className="overflow-hidden rounded-lg border border-slate-300 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setComboWindow('today')}
+                  className={`px-3 py-1.5 font-semibold ${comboWindow === 'today' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'}`}
+                >
+                  Hoje
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setComboWindow('7d')}
+                  className={`border-l border-slate-300 px-3 py-1.5 font-semibold ${comboWindow === '7d' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'}`}
+                >
+                  7 dias
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setComboWindow('30d')}
+                  className={`border-l border-slate-300 px-3 py-1.5 font-semibold ${comboWindow === '30d' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'}`}
+                >
+                  30 dias
+                </button>
+              </div>
+              <span className="rounded bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-700">
+                Consumo {combosTempoReal.taxaConsumoPct.toFixed(1)}%
+              </span>
+              <button
+                type="button"
+                onClick={exportCombosTempoRealXlsx}
+                className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+              >
+                Exportar XLSX
+              </button>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+            <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-3">
+              <p className="text-xs text-indigo-700">Combos vendidos</p>
+              <p className="text-2xl font-bold text-indigo-700">{combosTempoReal.totalCombosVendidos}</p>
+            </div>
+            <div className="rounded-lg border border-cyan-200 bg-cyan-50 p-3">
+              <p className="text-xs text-cyan-700">Entradas de combo</p>
+              <p className="text-2xl font-bold text-cyan-700">{combosTempoReal.totalEntradasCombo}</p>
+            </div>
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+              <p className="text-xs text-emerald-700">Entradas consumidas</p>
+              <p className="text-2xl font-bold text-emerald-700">{combosTempoReal.totalEntradasConsumidas}</p>
+            </div>
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+              <p className="text-xs text-amber-700">Entradas pendentes</p>
+              <p className="text-2xl font-bold text-amber-700">{combosTempoReal.totalEntradasPendentes}</p>
+            </div>
+          </div>
+
+          <div className="mt-4 overflow-auto rounded-lg border border-slate-200">
+            <table className="min-w-full text-sm">
+              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="px-3 py-2 text-left">Combo</th>
+                  <th className="px-3 py-2 text-right">Vendidos</th>
+                  <th className="px-3 py-2 text-right">Entradas</th>
+                  <th className="px-3 py-2 text-right">Consumidas</th>
+                  <th className="px-3 py-2 text-right">Pendentes</th>
+                  <th className="px-3 py-2 text-right">Consumo</th>
+                </tr>
+              </thead>
+              <tbody>
+                {combosTempoReal.porProduto.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-3 py-5 text-center text-slate-500">
+                      Nenhum combo vendido hoje.
+                    </td>
+                  </tr>
+                ) : (
+                  combosTempoReal.porProduto.map((row) => (
+                    <tr key={row.ticketId} className="border-t border-slate-100">
+                      <td className="px-3 py-2 font-medium text-slate-800">{row.ticketNome}</td>
+                      <td className="px-3 py-2 text-right text-slate-700">{row.combosVendidos}</td>
+                      <td className="px-3 py-2 text-right text-slate-700">{row.entradasTotais}</td>
+                      <td className="px-3 py-2 text-right text-emerald-700">{row.entradasConsumidas}</td>
+                      <td className="px-3 py-2 text-right text-amber-700">{row.entradasPendentes}</td>
+                      <td className="px-3 py-2 text-right font-semibold text-slate-800">{row.taxaConsumoPct.toFixed(1)}%</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
         <section className={card}>
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <h2 className="text-lg font-semibold text-slate-900">Alertas Operacionais do PDV (hoje)</h2>
@@ -634,7 +857,7 @@ export function Admin() {
           {hasCriticalOperationalIssue ? (
             <div className="rounded-lg border border-rose-300 bg-rose-50 p-3 mb-3">
               <p className="text-sm font-semibold text-rose-900">
-                Foram detectadas falhas operacionais criticas. Priorize caixa e cancelamentos.
+                Foram detectadas falhas operacionais críticas. Priorize caixa e cancelamentos.
               </p>
               <div className="mt-2 flex flex-wrap gap-2">
                 <Link to="/auditoria/sistema?action=CAIXA_FECHAR&status=FAILURE" className="rounded bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700">
@@ -651,7 +874,7 @@ export function Admin() {
           ) : (
             <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-3 mb-3">
               <p className="text-sm font-semibold text-emerald-900">
-                Sem falhas operacionais criticas registradas hoje no PDV.
+                Sem falhas operacionais críticas registradas hoje no PDV.
               </p>
             </div>
           )}
@@ -674,7 +897,7 @@ export function Admin() {
               <p className="text-2xl font-bold text-blue-700">{falhasVenda}</p>
             </div>
             <div className="rounded-lg border border-violet-200 bg-violet-50 p-3">
-              <p className="text-xs text-violet-700">Falhas de reimpressao</p>
+              <p className="text-xs text-violet-700">Falhas de reimpressão</p>
               <p className="text-2xl font-bold text-violet-700">{falhasReimpressao}</p>
             </div>
           </div>
@@ -683,16 +906,16 @@ export function Admin() {
         <QueuesMonitor />
 
         <section className={card}>
-          <h2 className="text-lg font-semibold text-slate-900 mb-3">Acessos rapidos</h2>
+          <h2 className="text-lg font-semibold text-slate-900 mb-3">Acessos rápidos</h2>
           <div className="flex flex-wrap gap-2">
             <Link to="/users" className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700">
-              Usuarios
+              Usuários
             </Link>
             <Link to="/cortesia" className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-700">
               Cortesias
             </Link>
             <Link to="/relatorio/cortesias" className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700">
-              Relatorio Cortesias
+              Relatório Cortesias
             </Link>
             <Link to="/auditoria/sistema" className="rounded-lg bg-slate-700 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800">
               Auditoria do Sistema
@@ -705,7 +928,7 @@ export function Admin() {
 
         <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <article className={`${card} border ${ocupacaoTone}`}>
-            <p className="text-sm font-semibold">Ocupacao do Aquario</p>
+            <p className="text-sm font-semibold">Ocupação do Aquário</p>
             <p className="mt-1 text-3xl font-extrabold">{metrics.percentualOcupacao}%</p>
             <p className="mt-1 text-sm">{metrics.visitantesAtuais} / {metrics.capacidadeMaxima} visitantes</p>
             <div className="mt-3 flex gap-2">
@@ -760,7 +983,7 @@ export function Admin() {
               <p className="text-sm text-blue-700">{metrics.vendasOnline.quantidade} vendas</p>
             </div>
             <div className="rounded-lg border border-violet-200 bg-violet-50 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wide text-violet-700">Fisica</p>
+              <p className="text-xs font-semibold uppercase tracking-wide text-violet-700">Física</p>
               <p className="mt-1 text-2xl font-extrabold text-violet-700">R$ {metrics.vendasFisica.total.toFixed(2)}</p>
               <p className="text-sm text-violet-700">{metrics.vendasFisica.quantidade} vendas</p>
             </div>
@@ -819,7 +1042,7 @@ export function Admin() {
               <tbody>
                 {operatorRanking.length === 0 ? (
                   <tr className="border-t border-slate-200">
-                    <td className="px-3 py-3 text-slate-500" colSpan={7}>Sem movimentacao de operadores no periodo selecionado.</td>
+                    <td className="px-3 py-3 text-slate-500" colSpan={7}>Sem movimentação de operadores no período selecionado.</td>
                   </tr>
                 ) : (
                   operatorRanking.slice(0, 10).map((row, index) => {
@@ -861,7 +1084,7 @@ export function Admin() {
                     <th className="px-3 py-2 text-right">Total</th>
                     <th className="px-3 py-2 text-right">Vendas</th>
                     <th className="px-3 py-2 text-right">Ingressos</th>
-                    <th className="px-3 py-2 text-right">Participacao</th>
+                    <th className="px-3 py-2 text-right">Participação</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -885,7 +1108,7 @@ export function Admin() {
         </section>
 
         <section className={card}>
-          <h2 className="text-lg font-semibold text-slate-900 mb-3">Participacao por categoria (hoje)</h2>
+          <h2 className="text-lg font-semibold text-slate-900 mb-3">Participação por categoria (hoje)</h2>
           <ResponsiveContainer width="100%" height={320}>
             <BarChart data={metrics.vendasPorCategoria || []}>
               <CartesianGrid strokeDasharray="3 3" />
@@ -893,7 +1116,7 @@ export function Admin() {
               <YAxis />
               <Tooltip />
               <Legend />
-              <Bar dataKey="participacaoPct" fill="#0ea5e9" name="Participacao (%)" />
+              <Bar dataKey="participacaoPct" fill="#0ea5e9" name="Participação (%)" />
               <Bar dataKey="total" fill="#2563eb" name="Total (R$)" />
             </BarChart>
           </ResponsiveContainer>
@@ -912,7 +1135,7 @@ export function Admin() {
                 <thead className="bg-slate-100">
                   <tr>
                     <th className="px-3 py-2 text-left">Categoria</th>
-                    <th className="px-3 py-2 text-right">Meta diaria</th>
+                    <th className="px-3 py-2 text-right">Meta diária</th>
                     <th className="px-3 py-2 text-right">Realizado</th>
                     <th className="px-3 py-2 text-right">Atingimento</th>
                     <th className="px-3 py-2 text-right">Desvio</th>
@@ -965,14 +1188,14 @@ export function Admin() {
         </section>
 
         <section className={card}>
-          <h2 className="text-lg font-semibold text-slate-900 mb-3">Alertas automÃ¡ticos</h2>
+          <h2 className="text-lg font-semibold text-slate-900 mb-3">Alertas automáticos</h2>
           <div className="space-y-3">
             {(metrics.alertasExecutivos?.mixCategoria || []).length > 0 ? (
               (metrics.alertasExecutivos?.mixCategoria || []).map((alerta) => (
                 <div key={`mix-${alerta.categoria}`} className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">
                   <p className="font-semibold text-amber-900">Queda de mix: {alerta.categoria}</p>
                   <p className="text-amber-800">
-                    Media 7d: {alerta.media7dPct.toFixed(2)}% | Hoje: {alerta.hojePct.toFixed(2)}% | Queda: {alerta.quedaPct.toFixed(2)}%
+                    Média 7d: {alerta.media7dPct.toFixed(2)}% | Hoje: {alerta.hojePct.toFixed(2)}% | Queda: {alerta.quedaPct.toFixed(2)}%
                   </p>
                 </div>
               ))

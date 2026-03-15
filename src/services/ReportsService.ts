@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
+const REPORTS_TIMEZONE = process.env.CHECKIN_TIMEZONE?.trim() || 'America/Sao_Paulo';
 
 export interface RelatorioVendasPeriodo {
   periodo: string;
@@ -213,9 +214,15 @@ export class ReportsService {
       porHora.set(h, 0);
     }
 
+    const hourFormatter = new Intl.DateTimeFormat('en-GB', {
+      timeZone: REPORTS_TIMEZONE,
+      hour: '2-digit',
+      hour12: false,
+    });
+
     checkIns.forEach((checkIn) => {
       if (checkIn.checkInAt) {
-        const hora = new Date(checkIn.checkInAt).getHours();
+        const hora = Number(hourFormatter.format(new Date(checkIn.checkInAt)));
         porHora.set(hora, (porHora.get(hora) || 0) + 1);
       }
     });
@@ -563,5 +570,482 @@ export class ReportsService {
         ticketMedio: data.quantidadeVendas > 0 ? data.totalVendido / data.quantidadeVendas : 0,
       }))
       .sort((a, b) => b.totalVendido - a.totalVendido);
+  }
+
+  static async getLegacyReport(report: string, startDate: Date, endDate: Date): Promise<unknown> {
+    const key = (report || '').trim().toLowerCase();
+
+    if (key === 'vendas') {
+      return this.getRelatorioVendas(startDate, endDate, 'dia');
+    }
+    if (key === 'visitantes-hora') {
+      return this.getRelatorioVisitantesPorHora(startDate, endDate);
+    }
+    if (key === 'tributario') {
+      return this.getRelatorioTributario(startDate, endDate);
+    }
+    if (key === 'vendas-operador') {
+      return this.getRelatorioVendasPorOperador(startDate, endDate);
+    }
+    if (key === 'vendas-categoria') {
+      return this.getRelatorioVendasPorCategoria(startDate, endDate);
+    }
+    if (key === 'operador-turno') {
+      return this.getRelatorioOperadorTurno(startDate, endDate);
+    }
+
+    if (key === 'resumo-geral' || key === 'resumo-vendas') {
+      const vendas = await this.getRelatorioVendas(startDate, endDate, 'dia');
+      const totalVendido = vendas.reduce((sum, item) => sum + item.totalVendido, 0);
+      const totalCancelado = vendas.reduce((sum, item) => sum + item.totalCancelado, 0);
+      const quantidadeVendas = vendas.reduce((sum, item) => sum + item.quantidadeVendas, 0);
+      const quantidadeIngressos = vendas.reduce((sum, item) => sum + item.quantidadeIngressos, 0);
+      const ticketMedio = quantidadeVendas > 0 ? totalVendido / quantidadeVendas : 0;
+      return {
+        periodo: {
+          inicio: startDate.toISOString(),
+          fim: endDate.toISOString(),
+        },
+        kpis: {
+          totalVendido,
+          totalCancelado,
+          totalLiquido: totalVendido - totalCancelado,
+          quantidadeVendas,
+          quantidadeIngressos,
+          ticketMedio,
+        },
+        serie: vendas,
+      };
+    }
+
+    if (key === 'receita-cupom-desconto' || key === 'vendas-por-cupom-desconto' || key === 'vendas-por-codigo-promocional') {
+      return prisma.$queryRawUnsafe<Array<{
+        cupom: string;
+        pedidos: number;
+        ingressos: number;
+        descontoTotal: number;
+        receitaLiquida: number;
+      }>>(
+        `
+          SELECT
+            COALESCE(NULLIF(TRIM(co."couponCode"), ''), 'SEM_CUPOM') AS "cupom",
+            COUNT(DISTINCT o.id)::int AS "pedidos",
+            COALESCE(SUM(oi.quantity), 0)::int AS "ingressos",
+            COALESCE(SUM(co.discount), 0)::float AS "descontoTotal",
+            COALESCE(SUM(o.total), 0)::float AS "receitaLiquida"
+          FROM "Order" o
+          LEFT JOIN "CustomerOrder" co ON co."orderId" = o.id
+          LEFT JOIN "OrderItem" oi ON oi."orderId" = o.id
+          WHERE o.status = 'PAID'
+            AND o."createdAt" >= $1
+            AND o."createdAt" <= $2
+          GROUP BY 1
+          ORDER BY "receitaLiquida" DESC, "pedidos" DESC
+        `,
+        startDate,
+        endDate
+      );
+    }
+
+    if (key === 'padrao-de-carrinho') {
+      const resumo = await prisma.$queryRawUnsafe<Array<{
+        pedidos: number;
+        mediaItensPorPedido: number;
+        medianaItensPorPedido: number;
+        ticketMedio: number;
+        receitaTotal: number;
+      }>>(
+        `
+          WITH pedidos AS (
+            SELECT
+              o.id,
+              o.total,
+              COALESCE(SUM(oi.quantity), 0)::int AS item_count
+            FROM "Order" o
+            LEFT JOIN "OrderItem" oi ON oi."orderId" = o.id
+            WHERE o.status = 'PAID'
+              AND o."createdAt" >= $1
+              AND o."createdAt" <= $2
+            GROUP BY o.id, o.total
+          )
+          SELECT
+            COUNT(*)::int AS pedidos,
+            COALESCE(AVG(item_count), 0)::float AS "mediaItensPorPedido",
+            COALESCE(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY item_count), 0)::float AS "medianaItensPorPedido",
+            COALESCE(AVG(total), 0)::float AS "ticketMedio",
+            COALESCE(SUM(total), 0)::float AS "receitaTotal"
+          FROM pedidos
+        `,
+        startDate,
+        endDate
+      );
+
+      const faixas = await prisma.$queryRawUnsafe<Array<{
+        faixa: string;
+        pedidos: number;
+        receita: number;
+      }>>(
+        `
+          WITH pedidos AS (
+            SELECT
+              o.id,
+              o.total,
+              COALESCE(SUM(oi.quantity), 0)::int AS item_count
+            FROM "Order" o
+            LEFT JOIN "OrderItem" oi ON oi."orderId" = o.id
+            WHERE o.status = 'PAID'
+              AND o."createdAt" >= $1
+              AND o."createdAt" <= $2
+            GROUP BY o.id, o.total
+          )
+          SELECT
+            CASE
+              WHEN item_count <= 1 THEN '1 item'
+              WHEN item_count = 2 THEN '2 itens'
+              WHEN item_count = 3 THEN '3 itens'
+              WHEN item_count BETWEEN 4 AND 5 THEN '4-5 itens'
+              ELSE '6+ itens'
+            END AS faixa,
+            COUNT(*)::int AS pedidos,
+            COALESCE(SUM(total), 0)::float AS receita
+          FROM pedidos
+          GROUP BY 1
+          ORDER BY pedidos DESC, receita DESC
+        `,
+        startDate,
+        endDate
+      );
+
+      return {
+        resumo: resumo[0] || {
+          pedidos: 0,
+          mediaItensPorPedido: 0,
+          medianaItensPorPedido: 0,
+          ticketMedio: 0,
+          receitaTotal: 0,
+        },
+        faixas,
+      };
+    }
+
+    if (key === 'predicao-de-visitacao' || key === 'previsao-de-publico') {
+      const historico = await prisma.$queryRawUnsafe<Array<{
+        dia: Date;
+        diaSemana: number;
+        visitantes: number;
+      }>>(
+        `
+          SELECT
+            DATE(ti."checkInAt") AS dia,
+            EXTRACT(DOW FROM ti."checkInAt")::int AS "diaSemana",
+            COUNT(*)::int AS visitantes
+          FROM "TicketInstance" ti
+          WHERE ti.status = 'USED'
+            AND ti."checkInAt" IS NOT NULL
+            AND ti."checkInAt" >= $1
+            AND ti."checkInAt" <= $2
+          GROUP BY 1, 2
+          ORDER BY dia ASC
+        `,
+        startDate,
+        endDate
+      );
+
+      const avgByWeekday = new Map<number, number[]>();
+      for (let i = 0; i < 7; i++) avgByWeekday.set(i, []);
+      historico.forEach((row) => {
+        avgByWeekday.get(Number(row.diaSemana))!.push(Number(row.visitantes || 0));
+      });
+
+      const mediaPorDiaSemana = (dow: number) => {
+        const values = avgByWeekday.get(dow) || [];
+        if (!values.length) return 0;
+        return values.reduce((sum, v) => sum + v, 0) / values.length;
+      };
+
+      const previsao: Array<{ data: string; diaSemana: number; visitantesPrevistos: number }> = [];
+      const base = new Date(endDate);
+      for (let i = 1; i <= 7; i++) {
+        const d = new Date(base);
+        d.setDate(base.getDate() + i);
+        const dow = d.getDay();
+        previsao.push({
+          data: d.toISOString().slice(0, 10),
+          diaSemana: dow,
+          visitantesPrevistos: Math.round(mediaPorDiaSemana(dow)),
+        });
+      }
+
+      return {
+        historico,
+        previsao,
+      };
+    }
+
+    if (key === 'horario-de-vendas') {
+      return prisma.$queryRawUnsafe<Array<{
+        hora: number;
+        pedidos: number;
+        ingressos: number;
+        valorTotal: number;
+      }>>(
+        `
+          SELECT
+            EXTRACT(HOUR FROM o."createdAt")::int AS hora,
+            COUNT(DISTINCT o.id)::int AS pedidos,
+            COALESCE(SUM(oi.quantity), 0)::int AS ingressos,
+            COALESCE(SUM(o.total), 0)::float AS "valorTotal"
+          FROM "Order" o
+          LEFT JOIN "OrderItem" oi ON oi."orderId" = o.id
+          WHERE o.status = 'PAID'
+            AND o."createdAt" >= $1
+            AND o."createdAt" <= $2
+          GROUP BY 1
+          ORDER BY hora ASC
+        `,
+        startDate,
+        endDate
+      );
+    }
+
+    if (key === 'ranking-de-vendedores') {
+      return this.getRelatorioVendasPorOperador(startDate, endDate);
+    }
+
+    if (key === 'ranking-de-parceiros') {
+      return prisma.$queryRawUnsafe<Array<{
+        parceiro: string;
+        pedidos: number;
+        ingressos: number;
+        valorTotal: number;
+      }>>(
+        `
+          SELECT
+            COALESCE(NULLIF(TRIM(co."couponCode"), ''), 'SEM_PARCEIRO') AS parceiro,
+            COUNT(DISTINCT o.id)::int AS pedidos,
+            COALESCE(SUM(oi.quantity), 0)::int AS ingressos,
+            COALESCE(SUM(o.total), 0)::float AS "valorTotal"
+          FROM "Order" o
+          LEFT JOIN "CustomerOrder" co ON co."orderId" = o.id
+          LEFT JOIN "OrderItem" oi ON oi."orderId" = o.id
+          WHERE o.status = 'PAID'
+            AND o."createdAt" >= $1
+            AND o."createdAt" <= $2
+          GROUP BY 1
+          ORDER BY "valorTotal" DESC, pedidos DESC
+        `,
+        startDate,
+        endDate
+      );
+    }
+
+    if (key === 'ingressos-emitidos-por-grupo-categoria') {
+      return prisma.$queryRawUnsafe<Array<{
+        categoria: string;
+        ingresso: string;
+        emitidos: number;
+        utilizados: number;
+      }>>(
+        `
+          SELECT
+            COALESCE(NULLIF(TRIM(t.category), ''), 'Sem categoria') AS categoria,
+            t.name AS ingresso,
+            COUNT(ti.id)::int AS emitidos,
+            COUNT(*) FILTER (WHERE ti.status = 'USED')::int AS utilizados
+          FROM "TicketInstance" ti
+          INNER JOIN "OrderItem" oi ON oi.id = ti."orderItemId"
+          INNER JOIN "Ticket" t ON t.id = oi."ticketId"
+          INNER JOIN "Order" o ON o.id = oi."orderId"
+          WHERE o.status = 'PAID'
+            AND o."createdAt" >= $1
+            AND o."createdAt" <= $2
+          GROUP BY 1, 2
+          ORDER BY categoria ASC, emitidos DESC
+        `,
+        startDate,
+        endDate
+      );
+    }
+
+    if (key === 'origem-do-visitante') {
+      return prisma.$queryRawUnsafe<Array<{
+        origem: string;
+        pedidos: number;
+        ingressos: number;
+        valorTotal: number;
+      }>>(
+        `
+          SELECT
+            CASE
+              WHEN co.id IS NOT NULL THEN 'SITE'
+              WHEN UPPER(u.role::text) = 'CASHIER' THEN 'PDV'
+              WHEN UPPER(u.role::text) = 'GATE' THEN 'PORTARIA'
+              ELSE 'INTERNO'
+            END AS origem,
+            COUNT(DISTINCT o.id)::int AS pedidos,
+            COALESCE(SUM(oi.quantity), 0)::int AS ingressos,
+            COALESCE(SUM(o.total), 0)::float AS "valorTotal"
+          FROM "Order" o
+          INNER JOIN "User" u ON u.id = o."userId"
+          LEFT JOIN "CustomerOrder" co ON co."orderId" = o.id
+          LEFT JOIN "OrderItem" oi ON oi."orderId" = o.id
+          WHERE o.status = 'PAID'
+            AND o."createdAt" >= $1
+            AND o."createdAt" <= $2
+          GROUP BY 1
+          ORDER BY "valorTotal" DESC, pedidos DESC
+        `,
+        startDate,
+        endDate
+      );
+    }
+
+    if (key === 'vendas-por-ponto-venda-usuario') {
+      return prisma.$queryRawUnsafe<Array<{
+        pontoVenda: string;
+        usuario: string;
+        email: string;
+        pedidos: number;
+        ingressos: number;
+        valorTotal: number;
+      }>>(
+        `
+          SELECT
+            CASE
+              WHEN co.id IS NOT NULL THEN 'SITE'
+              WHEN UPPER(u.role::text) = 'CASHIER' THEN 'PDV'
+              WHEN UPPER(u.role::text) = 'GATE' THEN 'PORTARIA'
+              ELSE 'INTERNO'
+            END AS "pontoVenda",
+            u.name AS usuario,
+            u.email AS email,
+            COUNT(DISTINCT o.id)::int AS pedidos,
+            COALESCE(SUM(oi.quantity), 0)::int AS ingressos,
+            COALESCE(SUM(o.total), 0)::float AS "valorTotal"
+          FROM "Order" o
+          INNER JOIN "User" u ON u.id = o."userId"
+          LEFT JOIN "CustomerOrder" co ON co."orderId" = o.id
+          LEFT JOIN "OrderItem" oi ON oi."orderId" = o.id
+          WHERE o.status = 'PAID'
+            AND o."createdAt" >= $1
+            AND o."createdAt" <= $2
+          GROUP BY 1, 2, 3
+          ORDER BY "valorTotal" DESC, pedidos DESC
+        `,
+        startDate,
+        endDate
+      );
+    }
+
+    if (key === 'faturamento-por-meio-venda') {
+      return prisma.$queryRawUnsafe<Array<{
+        meio: string;
+        transacoes: number;
+        valorTotal: number;
+      }>>(
+        `
+          SELECT
+            COALESCE(NULLIF(TRIM(UPPER(t."paymentMethod")), ''), 'OUTROS') AS meio,
+            COUNT(*)::int AS transacoes,
+            COALESCE(SUM(t.amount), 0)::float AS "valorTotal"
+          FROM "Transaction" t
+          INNER JOIN "Order" o ON o.id = t."orderId"
+          WHERE o.status = 'PAID'
+            AND t."createdAt" >= $1
+            AND t."createdAt" <= $2
+          GROUP BY 1
+          ORDER BY "valorTotal" DESC
+        `,
+        startDate,
+        endDate
+      );
+    }
+
+    if (key === 'detalhamento-de-receita-reconhecida') {
+      return prisma.$queryRawUnsafe<Array<{
+        pedidoId: string;
+        data: Date;
+        cliente: string;
+        cupom: string;
+        subtotal: number;
+        desconto: number;
+        totalReconhecido: number;
+      }>>(
+        `
+          SELECT
+            o.id AS "pedidoId",
+            o."createdAt" AS data,
+            COALESCE(c.name, u.name, 'Consumidor final') AS cliente,
+            COALESCE(NULLIF(TRIM(co."couponCode"), ''), '-') AS cupom,
+            COALESCE(SUM(oi.price * oi.quantity), 0)::float AS subtotal,
+            COALESCE(co.discount, 0)::float AS desconto,
+            o.total::float AS "totalReconhecido"
+          FROM "Order" o
+          INNER JOIN "User" u ON u.id = o."userId"
+          LEFT JOIN "CustomerOrder" co ON co."orderId" = o.id
+          LEFT JOIN "Customer" c ON c.id = co."customerId"
+          LEFT JOIN "OrderItem" oi ON oi."orderId" = o.id
+          WHERE o.status = 'PAID'
+            AND o."createdAt" >= $1
+            AND o."createdAt" <= $2
+          GROUP BY o.id, o."createdAt", c.name, u.name, co."couponCode", co.discount
+          ORDER BY o."createdAt" DESC
+        `,
+        startDate,
+        endDate
+      );
+    }
+
+    if (key === 'detalhamento-de-vendas') {
+      return prisma.$queryRawUnsafe<Array<{
+        pedidoId: string;
+        data: Date;
+        ingresso: string;
+        categoria: string;
+        quantidade: number;
+        precoUnitario: number;
+        valorTotal: number;
+        operador: string;
+        formaPagamentoDetalhada: string;
+      }>>(
+        `
+          SELECT
+            o.id AS "pedidoId",
+            o."createdAt" AS data,
+            COALESCE(t.name, 'Produto') AS ingresso,
+            COALESCE(NULLIF(TRIM(t.category), ''), 'Sem categoria') AS categoria,
+            oi.quantity::int AS quantidade,
+            oi.price::float AS "precoUnitario",
+            (oi.price * oi.quantity)::float AS "valorTotal",
+            u.name AS operador,
+            COALESCE(pay."formaPagamentoDetalhada", 'SEM_TRANSACAO') AS "formaPagamentoDetalhada"
+          FROM "OrderItem" oi
+          INNER JOIN "Order" o ON o.id = oi."orderId"
+          INNER JOIN "User" u ON u.id = o."userId"
+          LEFT JOIN "Ticket" t ON t.id = oi."ticketId"
+          LEFT JOIN LATERAL (
+            SELECT STRING_AGG(
+              CONCAT(
+                COALESCE(NULLIF(TRIM(UPPER(tx."paymentMethod")), ''), 'OUTROS'),
+                ' R$ ',
+                TO_CHAR(tx.amount::numeric, 'FM999999990.00')
+              ),
+              ' + '
+              ORDER BY tx."createdAt" ASC
+            ) AS "formaPagamentoDetalhada"
+            FROM "Transaction" tx
+            WHERE tx."orderId" = o.id
+          ) pay ON true
+          WHERE o.status = 'PAID'
+            AND o."createdAt" >= $1
+            AND o."createdAt" <= $2
+          ORDER BY o."createdAt" DESC, oi.id ASC
+        `,
+        startDate,
+        endDate
+      );
+    }
+
+    throw new Error(`Relatorio legado nao suportado: ${report}`);
   }
 }

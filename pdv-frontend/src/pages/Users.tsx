@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+﻿import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 
 type Role = 'ADMIN' | 'CASHIER' | 'GATE';
@@ -57,6 +57,13 @@ const card = 'bg-white rounded-xl border border-gray-200 shadow-sm p-5';
 const input =
   'w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none';
 const label = 'block text-sm font-semibold text-slate-700 mb-1';
+const getErrorMessage = (error: unknown, fallback: string): string => {
+  if (error && typeof error === 'object' && 'message' in error) {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === 'string' && message.trim()) return message;
+  }
+  return fallback;
+};
 
 export function Users() {
   const { token, user: currentUser } = useAuth();
@@ -101,12 +108,12 @@ export function Users() {
       });
       if (!response.ok) {
         const errorData = await response.json().catch(() => null);
-        throw new Error(errorData?.error || 'Erro ao carregar usuarios');
+        throw new Error(errorData?.error || 'Erro ao carregar usuários');
       }
       const data = (await response.json()) as UserRow[];
       setUsers(data);
-    } catch (error: any) {
-      setGlobalError(error.message || 'Falha ao carregar usuarios');
+    } catch (error: unknown) {
+      setGlobalError(getErrorMessage(error, 'Falha ao carregar usuários'));
     } finally {
       setLoading(false);
     }
@@ -114,6 +121,7 @@ export function Users() {
 
   useEffect(() => {
     fetchUsers().catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
   const filteredUsers = useMemo(() => {
@@ -172,7 +180,7 @@ export function Users() {
       }
       if (!response.ok) {
         const errorData = await response.json().catch(() => null);
-        throw new Error(errorData?.error || 'Erro ao carregar permissoes');
+        throw new Error(errorData?.error || 'Erro ao carregar permissões');
       }
       const data = await response.json();
       setPermissions({
@@ -192,8 +200,8 @@ export function Users() {
           managerPasswordForCancelPayment: data?.effectivePermissions?.requirements?.managerPasswordForCancelPayment === true,
         },
       });
-    } catch (error: any) {
-      setPermissionsError(error.message || 'Falha ao carregar permissoes');
+    } catch (error: unknown) {
+      setPermissionsError(getErrorMessage(error, 'Falha ao carregar permissões'));
     } finally {
       setPermissionsLoading(false);
     }
@@ -214,13 +222,13 @@ export function Users() {
       });
       if (!response.ok) {
         const errorData = await response.json().catch(() => null);
-        throw new Error(errorData?.error || 'Erro ao criar usuario');
+        throw new Error(errorData?.error || 'Erro ao criar usuário');
       }
       setShowCreateModal(false);
       setCreateForm({ email: '', name: '', password: '', role: 'CASHIER' });
       await fetchUsers();
-    } catch (error: any) {
-      setCreateError(error.message || 'Falha ao criar usuario');
+    } catch (error: unknown) {
+      setCreateError(getErrorMessage(error, 'Falha ao criar usuário'));
     }
   };
 
@@ -243,8 +251,8 @@ export function Users() {
       }
       setEditingUser(null);
       await fetchUsers();
-    } catch (error: any) {
-      setEditError(error.message || 'Falha ao atualizar perfil');
+    } catch (error: unknown) {
+      setEditError(getErrorMessage(error, 'Falha ao atualizar perfil'));
     }
   };
 
@@ -268,8 +276,8 @@ export function Users() {
       setPasswordUser(null);
       setNewPassword('');
       await fetchUsers();
-    } catch (error: any) {
-      setPasswordError(error.message || 'Falha ao redefinir senha');
+    } catch (error: unknown) {
+      setPasswordError(getErrorMessage(error, 'Falha ao redefinir senha'));
     }
   };
 
@@ -291,12 +299,12 @@ export function Users() {
       }
       if (!response.ok) {
         const errorData = await response.json().catch(() => null);
-        throw new Error(errorData?.error || 'Erro ao salvar permissoes');
+        throw new Error(errorData?.error || 'Erro ao salvar permissões');
       }
       setPermissionUser(null);
       await fetchUsers();
-    } catch (error: any) {
-      setPermissionsError(error.message || 'Falha ao salvar permissoes');
+    } catch (error: unknown) {
+      setPermissionsError(getErrorMessage(error, 'Falha ao salvar permissões'));
     } finally {
       setPermissionsLoading(false);
     }
@@ -305,7 +313,7 @@ export function Users() {
   const handleToggleActive = async (target: UserRow) => {
     if (!token) return;
     if (target.id === currentUser?.id && target.isActive) {
-      alert('Nao e permitido desativar o proprio usuario logado.');
+      alert('Não é permitido desativar o próprio usuário logado.');
       return;
     }
     try {
@@ -322,20 +330,23 @@ export function Users() {
         throw new Error(errorData?.error || 'Erro ao alterar status');
       }
       await fetchUsers();
-    } catch (error: any) {
-      alert(error.message || 'Falha ao atualizar status');
+    } catch (error: unknown) {
+      alert(getErrorMessage(error, 'Falha ao atualizar status'));
     }
   };
 
-  const togglePermission = (
-    section: keyof PermissionMatrix,
-    key: string
+  const togglePermission = <
+    S extends keyof PermissionMatrix,
+    K extends keyof PermissionMatrix[S]
+  >(
+    section: S,
+    key: K
   ) => {
     setPermissions((prev) => ({
       ...prev,
       [section]: {
-        ...(prev[section] as Record<string, boolean>),
-        [key]: !(prev[section] as Record<string, boolean>)[key],
+        ...prev[section],
+        [key]: !prev[section][key],
       },
     }));
   };
@@ -343,7 +354,7 @@ export function Users() {
   if (loading) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <p className="text-xl text-slate-600">Carregando usuarios...</p>
+        <p className="text-xl text-slate-600">Carregando usuários...</p>
       </div>
     );
   }
@@ -353,9 +364,9 @@ export function Users() {
       <header className={card}>
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div>
-            <h1 className="text-2xl font-bold text-slate-900">Usuarios</h1>
+            <h1 className="text-2xl font-bold text-slate-900">Usuários</h1>
             <p className="text-sm text-slate-600">
-              Controle total de perfil, senha e permissoes operacionais.
+              Controle total de perfil, senha e permissões operacionais.
             </p>
           </div>
           <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full lg:w-auto">
@@ -369,7 +380,7 @@ export function Users() {
               onClick={() => setShowCreateModal(true)}
               className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 w-full sm:w-auto"
             >
-              Novo usuario
+              Novo usuário
             </button>
           </div>
         </div>
@@ -394,7 +405,7 @@ export function Users() {
                   <span className={`px-2 py-1 rounded-md text-xs font-semibold ${badge.style}`}>{badge.label}</span>
                 </div>
                 <div className="text-xs text-slate-600">
-                  Ultimo login: {item.lastLoginAt ? new Date(item.lastLoginAt).toLocaleString('pt-BR') : 'Nunca'}
+                  Último login: {item.lastLoginAt ? new Date(item.lastLoginAt).toLocaleString('pt-BR') : 'Nunca'}
                 </div>
                 <div>
                   <span
@@ -424,7 +435,7 @@ export function Users() {
                     onClick={() => openPermissionsModal(item)}
                     className="rounded-md px-3 py-1.5 text-xs font-semibold border border-blue-300 text-blue-800 bg-blue-50 hover:bg-blue-100"
                   >
-                    Permissoes
+                    Permissões
                   </button>
                   <button
                     onClick={() => handleToggleActive(item)}
@@ -447,9 +458,9 @@ export function Users() {
                 <th className="px-3 py-2 text-left font-semibold text-slate-700">Nome</th>
                 <th className="px-3 py-2 text-left font-semibold text-slate-700">Email</th>
                 <th className="px-3 py-2 text-left font-semibold text-slate-700">Perfil</th>
-                <th className="px-3 py-2 text-left font-semibold text-slate-700">Ultimo login</th>
+                <th className="px-3 py-2 text-left font-semibold text-slate-700">Último login</th>
                 <th className="px-3 py-2 text-left font-semibold text-slate-700">Status</th>
-                <th className="px-3 py-2 text-left font-semibold text-slate-700">Acoes</th>
+                <th className="px-3 py-2 text-left font-semibold text-slate-700">Ações</th>
               </tr>
             </thead>
             <tbody>
@@ -518,7 +529,7 @@ export function Users() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
           <div className="w-full max-w-md rounded-xl bg-white shadow-2xl border border-slate-200">
             <div className="p-5 border-b border-slate-200">
-              <h3 className="text-xl font-bold text-slate-900">Novo usuario</h3>
+              <h3 className="text-xl font-bold text-slate-900">Novo usuário</h3>
             </div>
             <form onSubmit={handleCreateUser} className="space-y-4 p-5">
               <div>
@@ -544,7 +555,7 @@ export function Users() {
               {createError && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{createError}</div>}
               <div className="flex gap-3">
                 <button type="button" onClick={() => setShowCreateModal(false)} className="flex-1 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancelar</button>
-                <button type="submit" className="flex-1 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700">Criar usuario</button>
+                <button type="submit" className="flex-1 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700">Criar usuário</button>
               </div>
             </form>
           </div>
@@ -615,7 +626,7 @@ export function Users() {
             </div>
             <div className="space-y-5 p-5">
               {permissionsLoading ? (
-                <p className="text-sm text-slate-600">Carregando permissoes...</p>
+                <p className="text-sm text-slate-600">Carregando permissões...</p>
               ) : (
                 <>
                   <section className="rounded-lg border border-slate-200 p-4">
@@ -628,7 +639,11 @@ export function Users() {
                         ['cancelPayment', 'Cancelar pagamento'],
                       ].map(([key, text]) => (
                         <label key={key} className="flex items-center gap-2 text-sm text-slate-700">
-                          <input type="checkbox" checked={(permissions.pdv as any)[key]} onChange={() => togglePermission('pdv', key)} />
+                          <input
+                            type="checkbox"
+                            checked={permissions.pdv[key as keyof PermissionMatrix['pdv']]}
+                            onChange={() => togglePermission('pdv', key as keyof PermissionMatrix['pdv'])}
+                          />
                           <span>{text}</span>
                         </label>
                       ))}
@@ -644,7 +659,11 @@ export function Users() {
                         ['movement', 'Movimentacoes de caixa'],
                       ].map(([key, text]) => (
                         <label key={key} className="flex items-center gap-2 text-sm text-slate-700">
-                          <input type="checkbox" checked={(permissions.cash as any)[key]} onChange={() => togglePermission('cash', key)} />
+                          <input
+                            type="checkbox"
+                            checked={permissions.cash[key as keyof PermissionMatrix['cash']]}
+                            onChange={() => togglePermission('cash', key as keyof PermissionMatrix['cash'])}
+                          />
                           <span>{text}</span>
                         </label>
                       ))}
@@ -659,7 +678,11 @@ export function Users() {
                         ['managerPasswordForCancelPayment', 'Exigir senha gerencial para cancelar pagamento'],
                       ].map(([key, text]) => (
                         <label key={key} className="flex items-center gap-2 text-sm text-slate-700">
-                          <input type="checkbox" checked={(permissions.requirements as any)[key]} onChange={() => togglePermission('requirements', key)} />
+                          <input
+                            type="checkbox"
+                            checked={permissions.requirements[key as keyof PermissionMatrix['requirements']]}
+                            onChange={() => togglePermission('requirements', key as keyof PermissionMatrix['requirements'])}
+                          />
                           <span>{text}</span>
                         </label>
                       ))}
@@ -676,7 +699,7 @@ export function Users() {
 
               <div className="flex gap-3">
                 <button type="button" onClick={() => setPermissionUser(null)} className="flex-1 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancelar</button>
-                <button type="button" onClick={handleSavePermissions} disabled={permissionsLoading} className="flex-1 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">Salvar permissoes</button>
+                <button type="button" onClick={handleSavePermissions} disabled={permissionsLoading} className="flex-1 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">Salvar permissões</button>
               </div>
             </div>
           </div>
@@ -685,3 +708,5 @@ export function Users() {
     </div>
   );
 }
+
+

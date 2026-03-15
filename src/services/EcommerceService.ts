@@ -29,6 +29,7 @@ interface PurchaseResponse {
     qrCode: string;
     ticketType: string;
     status: string;
+    maxUses: number;
   }>;
   message: string;
 }
@@ -265,6 +266,7 @@ export class EcommerceService {
       qrCode: string;
       ticketType: string;
       status: string;
+      maxUses: number;
     }> = [];
 
     for (const item of order.OrderItem) {
@@ -272,14 +274,15 @@ export class EcommerceService {
         throw new Error(`Ticket nao encontrado para o item ${item.id}`);
       }
 
-      const totalTickets = item.quantity * item.Ticket.ticketsPerUnit;
+      const ticketsPerUnit = Math.max(1, Number(item.Ticket.ticketsPerUnit || 1));
+      const totalQrCodes = Math.max(1, Number(item.quantity || 1));
 
-      for (let i = 0; i < totalTickets; i++) {
+      for (let i = 0; i < totalQrCodes; i++) {
         const ticketInstance = await prisma.ticketInstance.create({
           data: {
             orderItemId: item.id,
             status: 'VALID',
-            maxUses: 1,
+            maxUses: ticketsPerUnit,
             usedCount: 0,
           },
         });
@@ -295,6 +298,7 @@ export class EcommerceService {
           qrCode,
           ticketType: item.Ticket.name,
           status: ticketInstance.status,
+          maxUses: ticketsPerUnit,
         });
 
         await this.redis.set(
@@ -306,7 +310,7 @@ export class EcommerceService {
             customerName: request.customerName,
             customerEmail: request.customerEmail,
             status: 'VALID',
-            maxUses: 1,
+            maxUses: ticketsPerUnit,
             currentUses: 0,
             createdAt: new Date().toISOString(),
             source: 'external_api',
@@ -342,7 +346,7 @@ export class EcommerceService {
       orderId: order.id,
       total,
       tickets: generatedTickets,
-      message: `Pedido criado com sucesso! ${generatedTickets.length} ingresso(s) gerado(s).`,
+      message: `Pedido criado com sucesso! ${generatedTickets.length} QR Code(s) gerado(s).`,
     };
   }
 
@@ -390,25 +394,35 @@ export class EcommerceService {
     });
   }
 
-  static async listAvailableTickets() {
-    if (!(await EcommerceService.isSalesWindowOpen())) {
+  static async listAvailableTickets(visitDateRaw?: string | null) {
+    let referenceDate = new Date();
+    if (visitDateRaw && String(visitDateRaw).trim()) {
+      const raw = String(visitDateRaw).trim();
+      const [year, month, day] = raw.split('-').map((v) => Number(v));
+      if (year && month && day) {
+        referenceDate = new Date(year, month - 1, day, 12, 0, 0, 0);
+      }
+      const status = await EcommerceService.getPublicVisitDateStatus(referenceDate);
+      if (!status.isOpen) {
+        return [];
+      }
+    } else if (!(await EcommerceService.isSalesWindowOpen())) {
       return [];
     }
 
-    const now = new Date();
     const tickets = await prisma.ticket.findMany({
       where: {
         isActive: true,
         allowSite: true,
-        OR: [{ saleStartAt: null }, { saleStartAt: { lte: now } }],
-        AND: [{ OR: [{ saleEndAt: null }, { saleEndAt: { gte: now } }] }],
+        OR: [{ saleStartAt: null }, { saleStartAt: { lte: referenceDate } }],
+        AND: [{ OR: [{ saleEndAt: null }, { saleEndAt: { gte: referenceDate } }] }],
       },
       include: { TicketBatch: true },
       orderBy: { name: 'asc' },
     });
 
     return tickets.map((ticket) => {
-      const pricing = TicketPricingService.resolvePrice(ticket, 'SITE', now);
+      const pricing = TicketPricingService.resolvePrice(ticket, 'SITE', referenceDate);
       return {
         ...ticket,
         price: pricing.unitPrice,
@@ -486,9 +500,88 @@ export class EcommerceService {
     return `${y}-${m}-${d}`;
   }
 
-  static async getPublicOperationalStatus(at: Date = new Date()): Promise<{
+  private static parsePgTextArray(value: unknown): string[] {
+    if (Array.isArray(value)) {
+      return value.map((v) => String(v || '').trim()).filter(Boolean);
+    }
+    if (typeof value !== 'string') return [];
+    const text = value.trim();
+    if (!text.startsWith('{') || !text.endsWith('}')) return [];
+    const inner = text.slice(1, -1).trim();
+    if (!inner) return [];
+    return inner
+      .split(',')
+      .map((entry) => entry.replace(/^"+|"+$/g, '').trim())
+      .filter(Boolean);
+  }
+
+  private static async getBlockedDatesForSite(settingsId: string): Promise<string[]> {
+    try {
+      const rows = await prisma.$queryRawUnsafe<Array<{ blocked_dates_site: unknown }>>(
+        `SELECT blocked_dates_site FROM "OperationalSettings" WHERE id = $1 LIMIT 1`,
+        settingsId
+      );
+      return EcommerceService.parsePgTextArray(rows[0]?.blocked_dates_site);
+    } catch {
+      // Fallback: se a coluna ainda nao existir, segue sem bloqueio por data.
+      return [];
+    }
+  }
+
+  private static getOpenDaysForSite(settings: {
+    openWeekDaysSite: number[];
+    openWeekDays: number[];
+  }): number[] {
+    return Array.isArray(settings.openWeekDaysSite) && settings.openWeekDaysSite.length > 0
+      ? settings.openWeekDaysSite
+      : Array.isArray(settings.openWeekDays) && settings.openWeekDays.length > 0
+      ? settings.openWeekDays
+      : [0, 1, 2, 3, 4, 5, 6];
+  }
+
+  private static resolveSiteDateRange(settings: {
+    siteStartDate: Date | null;
+    siteEndDate: Date | null;
+  }): { startDateKey: string | null; endDateKey: string | null } {
+    return {
+      startDateKey: settings.siteStartDate ? EcommerceService.toStoredDateKey(settings.siteStartDate) : null,
+      endDateKey: settings.siteEndDate ? EcommerceService.toStoredDateKey(settings.siteEndDate) : null,
+    };
+  }
+
+  static async getPublicDateConstraints(): Promise<{
+    minDate: string;
+    maxDate: string | null;
+    openWeekDays: number[];
+    blockedDates: string[];
+  }> {
+    const settings = await prisma.operationalSettings.findFirst();
+    const today = EcommerceService.toLocalDateKey(new Date());
+    if (!settings) {
+      return {
+        minDate: today,
+        maxDate: null,
+        openWeekDays: [0, 1, 2, 3, 4, 5, 6],
+        blockedDates: [],
+      };
+    }
+
+    const { startDateKey, endDateKey } = EcommerceService.resolveSiteDateRange({
+      siteStartDate: settings.siteStartDate,
+      siteEndDate: settings.siteEndDate,
+    });
+    const blockedDates = await EcommerceService.getBlockedDatesForSite(settings.id);
+    return {
+      minDate: startDateKey && startDateKey > today ? startDateKey : today,
+      maxDate: endDateKey || null,
+      openWeekDays: EcommerceService.getOpenDaysForSite(settings),
+      blockedDates,
+    };
+  }
+
+  static async getPublicVisitDateStatus(at: Date): Promise<{
     isOpen: boolean;
-    reason: 'OPEN' | 'SITE_DISABLED' | 'DAY_CLOSED' | 'OUT_OF_DATE_RANGE' | 'OUT_OF_HOURS';
+    reason: 'OPEN' | 'SITE_DISABLED' | 'DAY_CLOSED' | 'OUT_OF_DATE_RANGE' | 'BLOCKED_DATE';
     message: string;
   }> {
     const settings = await prisma.operationalSettings.findFirst();
@@ -508,11 +601,74 @@ export class EcommerceService {
       };
     }
 
-    const openDays = Array.isArray(settings.openWeekDaysSite) && settings.openWeekDaysSite.length > 0
-      ? settings.openWeekDaysSite
-      : Array.isArray(settings.openWeekDays) && settings.openWeekDays.length > 0
-      ? settings.openWeekDays
-      : [0, 1, 2, 3, 4, 5, 6];
+    const openDays = EcommerceService.getOpenDaysForSite(settings);
+    if (!openDays.includes(at.getDay())) {
+      return {
+        isOpen: false,
+        reason: 'DAY_CLOSED',
+        message: 'Vendas online indisponiveis para a data selecionada.',
+      };
+    }
+
+    const currentDateKey = EcommerceService.toLocalDateKey(at);
+    const { startDateKey, endDateKey } = EcommerceService.resolveSiteDateRange({
+      siteStartDate: settings.siteStartDate,
+      siteEndDate: settings.siteEndDate,
+    });
+    if (startDateKey && currentDateKey < startDateKey) {
+      return {
+        isOpen: false,
+        reason: 'OUT_OF_DATE_RANGE',
+        message: 'Vendas online ainda nao iniciadas para o periodo configurado.',
+      };
+    }
+    if (endDateKey && currentDateKey > endDateKey) {
+      return {
+        isOpen: false,
+        reason: 'OUT_OF_DATE_RANGE',
+        message: 'Vendas online encerradas para o periodo configurado.',
+      };
+    }
+
+    const blockedDates = await EcommerceService.getBlockedDatesForSite(settings.id);
+    if (blockedDates.includes(currentDateKey)) {
+      return {
+        isOpen: false,
+        reason: 'BLOCKED_DATE',
+        message: 'Vendas online bloqueadas para esta data.',
+      };
+    }
+
+    return {
+      isOpen: true,
+      reason: 'OPEN',
+      message: 'Data disponivel para visita.',
+    };
+  }
+
+  static async getPublicOperationalStatus(at: Date = new Date()): Promise<{
+    isOpen: boolean;
+    reason: 'OPEN' | 'SITE_DISABLED' | 'DAY_CLOSED' | 'OUT_OF_DATE_RANGE' | 'OUT_OF_HOURS' | 'BLOCKED_DATE';
+    message: string;
+  }> {
+    const settings = await prisma.operationalSettings.findFirst();
+    if (!settings) {
+      return {
+        isOpen: true,
+        reason: 'OPEN',
+        message: 'Vendas online disponiveis.',
+      };
+    }
+
+    if (settings.siteSalesEnabled === false) {
+      return {
+        isOpen: false,
+        reason: 'SITE_DISABLED',
+        message: 'Vendas online pausadas temporariamente pela administracao.',
+      };
+    }
+
+    const openDays = EcommerceService.getOpenDaysForSite(settings);
 
     if (!openDays.includes(at.getDay())) {
       return {
@@ -523,8 +679,10 @@ export class EcommerceService {
     }
 
     const currentDateKey = EcommerceService.toLocalDateKey(at);
-    const startDateKey = settings.siteStartDate ? EcommerceService.toStoredDateKey(settings.siteStartDate) : null;
-    const endDateKey = settings.siteEndDate ? EcommerceService.toStoredDateKey(settings.siteEndDate) : null;
+    const { startDateKey, endDateKey } = EcommerceService.resolveSiteDateRange({
+      siteStartDate: settings.siteStartDate,
+      siteEndDate: settings.siteEndDate,
+    });
 
     if (startDateKey && currentDateKey < startDateKey) {
       return {
@@ -539,6 +697,15 @@ export class EcommerceService {
         isOpen: false,
         reason: 'OUT_OF_DATE_RANGE',
         message: 'Vendas online encerradas para o periodo configurado.',
+      };
+    }
+
+    const blockedDates = await EcommerceService.getBlockedDatesForSite(settings.id);
+    if (blockedDates.includes(currentDateKey)) {
+      return {
+        isOpen: false,
+        reason: 'BLOCKED_DATE',
+        message: 'Vendas online bloqueadas para esta data.',
       };
     }
 
@@ -565,7 +732,7 @@ export class EcommerceService {
 
   static async getPublicSalesStatusNow(at: Date = new Date()): Promise<{
     isOpen: boolean;
-    reason: 'OPEN' | 'SITE_DISABLED' | 'OUT_OF_HOURS';
+    reason: 'OPEN' | 'SITE_DISABLED' | 'OUT_OF_HOURS' | 'DAY_CLOSED' | 'OUT_OF_DATE_RANGE' | 'BLOCKED_DATE';
     message: string;
   }> {
     const settings = await prisma.operationalSettings.findFirst();
@@ -582,6 +749,44 @@ export class EcommerceService {
         isOpen: false,
         reason: 'SITE_DISABLED',
         message: 'Vendas online pausadas temporariamente pela administracao.',
+      };
+    }
+
+    const openDays = EcommerceService.getOpenDaysForSite(settings);
+    if (!openDays.includes(at.getDay())) {
+      return {
+        isOpen: false,
+        reason: 'DAY_CLOSED',
+        message: 'Vendas online indisponiveis para o dia atual.',
+      };
+    }
+
+    const currentDateKey = EcommerceService.toLocalDateKey(at);
+    const { startDateKey, endDateKey } = EcommerceService.resolveSiteDateRange({
+      siteStartDate: settings.siteStartDate,
+      siteEndDate: settings.siteEndDate,
+    });
+    if (startDateKey && currentDateKey < startDateKey) {
+      return {
+        isOpen: false,
+        reason: 'OUT_OF_DATE_RANGE',
+        message: 'Vendas online ainda nao iniciadas para o periodo configurado.',
+      };
+    }
+    if (endDateKey && currentDateKey > endDateKey) {
+      return {
+        isOpen: false,
+        reason: 'OUT_OF_DATE_RANGE',
+        message: 'Vendas online encerradas para o periodo configurado.',
+      };
+    }
+
+    const blockedDates = await EcommerceService.getBlockedDatesForSite(settings.id);
+    if (blockedDates.includes(currentDateKey)) {
+      return {
+        isOpen: false,
+        reason: 'BLOCKED_DATE',
+        message: 'Vendas online bloqueadas para esta data.',
       };
     }
 
@@ -624,7 +829,7 @@ export class EcommerceService {
       throw new Error('Nao e permitido comprar ingresso para data passada.');
     }
 
-    const status = await EcommerceService.getPublicOperationalStatus(visitDate);
+    const status = await EcommerceService.getPublicVisitDateStatus(visitDate);
     if (!status.isOpen) {
       throw new Error(`Data de visita indisponivel: ${status.message}`);
     }

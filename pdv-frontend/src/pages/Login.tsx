@@ -26,8 +26,12 @@ export function Login() {
 
     try {
       await login(email, password);
-    } catch (err: any) {
-      setError(err.message || 'Erro ao fazer login');
+    } catch (err: unknown) {
+      const message =
+        err && typeof err === 'object' && 'message' in err && typeof (err as { message?: unknown }).message === 'string'
+          ? ((err as { message?: string }).message || 'Erro ao fazer login')
+          : 'Erro ao fazer login';
+      setError(message);
       setIsLoading(false);
     }
   };

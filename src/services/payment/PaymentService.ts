@@ -172,8 +172,80 @@ export class PaymentService {
    * Reimpressao de comprovante (TEF)
    */
   async reprintReceipt(transactionId: string): Promise<string> {
+    const normalizedId = String(transactionId || '').trim();
+    if (!normalizedId) {
+      throw new Error('transactionId obrigatorio');
+    }
+
+    // Reimpressao por id do gateway TEF (tef_*) - comum em venda dividida.
+    if (normalizedId.startsWith('tef_')) {
+      try {
+        return await this.tefProvider.reprintReceipt!(normalizedId);
+      } catch {
+        // Fallback: gerar comprovante com dados persistidos da venda
+        const rows = await prisma.$queryRawUnsafe<
+          Array<{
+            id: string;
+            paymentMethod: string;
+            amount: number;
+            createdAt: Date;
+            fiscalData: unknown;
+            orderId: string;
+          }>
+        >(
+          `
+          SELECT
+            t.id,
+            t."paymentMethod",
+            t.amount,
+            t."createdAt",
+            t."fiscalData",
+            t."orderId"
+          FROM "Transaction" t
+          WHERE t."fiscalData"->>'paymentTransactionId' = $1
+          ORDER BY t."createdAt" DESC
+          LIMIT 1
+          `,
+          normalizedId
+        );
+
+        const tx = rows[0];
+        if (!tx) throw new Error('Transacao nao encontrada');
+
+        const fiscalMap =
+          tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+            ? (tx.fiscalData as Record<string, unknown>)
+            : {};
+
+        const method = String(tx.paymentMethod || '').toUpperCase();
+        const authCode = String(fiscalMap.authorizationCode || fiscalMap.authCode || '-');
+        const nsu = String(fiscalMap.nsu || fiscalMap.nsuHost || fiscalMap.providerTransactionId || '-');
+        const provider = String(fiscalMap.provider || 'TEF');
+        const amount = Number(tx.amount || 0).toFixed(2);
+        const date = new Date(tx.createdAt).toLocaleString('pt-BR');
+
+        return [
+          '========================================',
+          '       REIMPRESSAO COMPROVANTE TEF      ',
+          '========================================',
+          `Pedido: ${tx.orderId}`,
+          `Transacao: ${normalizedId}`,
+          `Metodo: ${method}`,
+          `Valor: R$ ${amount}`,
+          `Data/Hora: ${date}`,
+          `Autorizacao: ${authCode}`,
+          `NSU: ${nsu}`,
+          `Provedor: ${provider}`,
+          '----------------------------------------',
+          'Comprovante reconstruido por fallback.',
+          '========================================',
+        ].join('\n');
+      }
+    }
+
+    // Compatibilidade: quando vier id do registro local de transacao.
     const dbTransaction = await prisma.transaction.findUnique({
-      where: { id: transactionId },
+      where: { id: normalizedId },
     });
 
     if (!dbTransaction) {
@@ -185,8 +257,14 @@ export class PaymentService {
       throw new Error('Reimpressao disponivel apenas para transacoes TEF');
     }
 
+    const fiscalData = dbTransaction.fiscalData as Record<string, unknown> | null;
+    const providerTxId = String(fiscalData?.paymentTransactionId || '').trim();
+    if (!providerTxId.startsWith('tef_')) {
+      throw new Error('Transacao TEF sem referencia de comprovante');
+    }
+
     const provider = this.tefProvider;
-    return await provider.reprintReceipt!(transactionId);
+    return await provider.reprintReceipt!(providerTxId);
   }
 
   /**
@@ -194,7 +272,7 @@ export class PaymentService {
    */
   async administrativeCancel(
     transactionId: string,
-    password: string
+    password?: string
   ): Promise<CancelPaymentResponse> {
     const result = await this.tefProvider.adminOperations.administrativeCancel(transactionId, password);
 

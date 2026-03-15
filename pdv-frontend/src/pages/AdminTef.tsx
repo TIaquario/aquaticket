@@ -1,4 +1,4 @@
-import { useState } from 'react';
+﻿import { useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { getBrandPrintProfile } from '../constants/brandPrint';
 
@@ -83,10 +83,10 @@ export function AdminTef() {
         const txs = data.transactions || [];
         setPendingTransactions(txs);
         if (txs.length === 0) {
-          showSuccess('Nenhuma transacao pendente.', 3000);
+          showSuccess('Nenhuma transação pendente.', 3000);
         }
       } else {
-        showError('Erro ao consultar transacoes pendentes.');
+        showError('Erro ao consultar transações pendentes.');
       }
     } catch (error) {
       showError('Erro ao comunicar com o servidor.');
@@ -125,11 +125,11 @@ export function AdminTef() {
       const data = await response.json();
 
       if (response.ok && data.success) {
-        showSuccess(data.message || 'Transacao cancelada com sucesso.');
+        showSuccess(data.message || 'Transação cancelada com sucesso.');
         setShowPasswordModal(false);
         await handleQueryPending();
       } else {
-        showError(data.message || 'Erro ao cancelar transacao.');
+        showError(data.message || 'Erro ao cancelar transação.');
       }
     } catch (error) {
       showError('Erro ao comunicar com o servidor.');
@@ -221,7 +221,7 @@ export function AdminTef() {
           printWindow.document.close();
           printWindow.print();
         }
-        showSuccess('Comprovante enviado para impressao.', 3000);
+        showSuccess('Comprovante enviado para impressão.', 3000);
       } else {
         showError('Erro ao obter comprovante.');
       }
@@ -241,11 +241,22 @@ export function AdminTef() {
     return 'bg-slate-100 text-slate-800 border border-slate-200';
   };
 
+  const badgeLabel = (status: string) => {
+    const normalized = status.toLowerCase();
+    if (normalized.includes('aprov')) return 'Aprovada';
+    if (normalized.includes('pend')) return 'Pendente';
+    if (normalized.includes('proc')) return 'Em processamento';
+    if (normalized.includes('err')) return 'Erro';
+    if (normalized.includes('recus')) return 'Recusada';
+    if (normalized.includes('cancel')) return 'Cancelada';
+    return status;
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
       <header className={card}>
-        <h1 className="text-2xl font-bold text-slate-900">Administracao TEF</h1>
-        <p className="text-sm text-slate-600">Operacoes administrativas e suporte de transacoes do terminal.</p>
+        <h1 className="text-2xl font-bold text-slate-900">Administração TEF</h1>
+        <p className="text-sm text-slate-600">Operações administrativas e suporte de transações do terminal.</p>
       </header>
 
       <main className="max-w-6xl mx-auto space-y-4">
@@ -262,16 +273,16 @@ export function AdminTef() {
         )}
 
         <section className={card}>
-          <h2 className="text-lg font-semibold text-slate-900 mb-3">Operacoes administrativas</h2>
+          <h2 className="text-lg font-semibold text-slate-900 mb-3">Operações administrativas</h2>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <button
               onClick={handleCloseBatch}
               disabled={loading}
               className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-4 text-left hover:bg-blue-100 disabled:opacity-60"
             >
               <p className="font-semibold text-blue-900">Fechar lote TEF</p>
-              <p className="text-sm text-blue-700 mt-1">Finaliza as transacoes e envia para conciliacao.</p>
+              <p className="text-sm text-blue-700 mt-1">Finaliza as transações e envia para conciliação.</p>
             </button>
 
             <button
@@ -280,7 +291,7 @@ export function AdminTef() {
               className="rounded-lg border border-violet-200 bg-violet-50 px-4 py-4 text-left hover:bg-violet-100 disabled:opacity-60"
             >
               <p className="font-semibold text-violet-900">Consultar pendentes</p>
-              <p className="text-sm text-violet-700 mt-1">Lista transacoes em aberto no terminal.</p>
+              <p className="text-sm text-violet-700 mt-1">Lista transações em aberto no terminal.</p>
             </button>
           </div>
         </section>
@@ -288,17 +299,17 @@ export function AdminTef() {
         {pendingTransactions.length > 0 && (
           <section className={card}>
             <h2 className="text-lg font-semibold text-slate-900 mb-3">
-              Transacoes pendentes ({pendingTransactions.length})
+              Transações pendentes ({pendingTransactions.length})
             </h2>
 
             <div className="overflow-x-auto rounded-lg border border-slate-200">
               <table className="min-w-full text-sm">
                 <thead className="bg-slate-100">
                   <tr>
-                    <th className="px-3 py-2 text-left font-semibold text-slate-700">ID transacao</th>
+                    <th className="px-3 py-2 text-left font-semibold text-slate-700">ID da transação</th>
                     <th className="px-3 py-2 text-left font-semibold text-slate-700">Status</th>
                     <th className="px-3 py-2 text-left font-semibold text-slate-700">Mensagem</th>
-                    <th className="px-3 py-2 text-left font-semibold text-slate-700">Acoes</th>
+                    <th className="px-3 py-2 text-left font-semibold text-slate-700">Ações</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -307,7 +318,7 @@ export function AdminTef() {
                       <td className="px-3 py-2 font-mono text-xs text-slate-800">{tx.transactionId}</td>
                       <td className="px-3 py-2">
                         <span className={`px-2 py-1 rounded-md text-xs font-semibold ${badgeClass(tx.status)}`}>
-                          {tx.status}
+                          {badgeLabel(tx.status)}
                         </span>
                       </td>
                       <td className="px-3 py-2 text-slate-600">{tx.message || '-'}</td>
@@ -338,12 +349,12 @@ export function AdminTef() {
         )}
 
         <section className="rounded-xl border border-blue-200 bg-blue-50 p-5">
-          <h3 className="font-semibold text-blue-900 mb-2">Informacoes importantes</h3>
+          <h3 className="font-semibold text-blue-900 mb-2">Informações importantes</h3>
           <ul className="list-disc pl-5 text-sm text-blue-800 space-y-1">
-            <li><strong>Fechar lote:</strong> execute no fim do expediente para consolidacao.</li>
+            <li><strong>Fechar lote:</strong> execute no fim do expediente para consolidação.</li>
             <li><strong>Cancelamento administrativo:</strong> requer senha gerencial.</li>
-            <li><strong>Reimpressao:</strong> use para transacoes aprovadas com perda de comprovante.</li>
-            <li><strong>Pendentes:</strong> indicam transacoes nao concluídas no terminal.</li>
+            <li><strong>Reimpressão:</strong> use para transações aprovadas com perda de comprovante.</li>
+            <li><strong>Pendentes:</strong> indicam transações não concluídas no terminal.</li>
           </ul>
         </section>
       </main>
@@ -353,7 +364,7 @@ export function AdminTef() {
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-2xl p-5">
             <h3 className="text-xl font-bold text-slate-900">Cancelamento administrativo</h3>
             <p className="text-sm text-slate-600 mt-1">
-              Informe a senha gerencial para cancelar a transacao selecionada.
+              Informe a senha gerencial para cancelar a transação selecionada.
             </p>
 
             <input
@@ -381,7 +392,7 @@ export function AdminTef() {
               </button>
             </div>
 
-            <p className="mt-3 text-xs text-slate-500">Senha padrao: 123456</p>
+            <p className="mt-3 text-xs text-slate-500">Senha padrão: 123456</p>
           </div>
         </div>
       )}

@@ -32,6 +32,16 @@ const renderComponent = () => {
 };
 
 describe('<Cortesia />', () => {
+  const spanContainsNormalizedText = (expected: string) => (_: string, node: Element | null) => {
+    if (!node || node.tagName !== 'SPAN') return false;
+    const normalize = (value: string) =>
+      value
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+    return normalize(node.textContent || '').includes(normalize(expected));
+  };
+
   beforeEach(() => {
     mockedUseAuth.mockReturnValue({
       user: { name: 'Admin', role: 'ADMIN' },
@@ -56,7 +66,7 @@ describe('<Cortesia />', () => {
     expect(await screen.findByRole('heading', { name: /cortesias/i })).toBeInTheDocument();
     const generateButton = screen.getByRole('button', { name: /gerar cortesias/i });
     expect(generateButton).toBeDisabled();
-    expect(screen.getByText(/informe a observacao obrigatoria para auditoria/i)).toBeInTheDocument();
+    expect(screen.getByText(spanContainsNormalizedText('informe a observacao obrigatoria para auditoria'))).toBeInTheDocument();
   });
 
   it('gera cortesias e permite imprimir', async () => {

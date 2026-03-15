@@ -1,4 +1,5 @@
-﻿import { useEffect, useMemo, useState } from 'react';
+﻿/* eslint-disable react-hooks/exhaustive-deps */
+import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { API_BASE_URL } from '../../lib/apiBase';
@@ -420,6 +421,30 @@ const card = 'bg-white rounded-xl shadow-md border border-gray-100 p-4 md:p-6 sp
 const input =
   'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none';
 const label = 'block text-sm font-medium text-gray-700 mb-1';
+const getConciliationStatusMeta = (status: string) => {
+  switch (status) {
+    case 'MATCHED_CAPTURED':
+      return {
+        label: 'Conciliado',
+        className: 'bg-green-100 text-green-800',
+      };
+    case 'DIVERGENT_FAILED':
+      return {
+        label: 'Divergente',
+        className: 'bg-red-100 text-red-800',
+      };
+    case 'PENDING':
+      return {
+        label: 'Pendente',
+        className: 'bg-yellow-100 text-yellow-800',
+      };
+    default:
+      return {
+        label: status || 'Sem status',
+        className: 'bg-gray-100 text-gray-700',
+      };
+  }
+};
 const formatDateBr = (dateStr: string): string => {
   const [year, month, day] = dateStr.split('-').map(Number);
   if (!year || !month || !day) return dateStr;
@@ -680,36 +705,53 @@ export function FinanceiroConciliacao() {
     }
   };
 
-  const exportCsv = async () => {
+  const exportXlsx = async () => {
     if (!token) {
       notify('error', 'Sessão expirada. Faça login novamente.');
       return;
     }
+    if (!data?.rows?.length) {
+      notify('error', 'Consulte a conciliação antes de exportar.');
+      return;
+    }
     setLoading(true);
     try {
-      const params = new URLSearchParams();
-      if (filters.startDate) params.set('startDate', filters.startDate);
-      if (filters.endDate) params.set('endDate', filters.endDate);
-      if (filters.method) params.set('method', filters.method);
-      if (filters.status) params.set('status', filters.status);
-      if (filters.limit) params.set('limit', filters.limit);
+      const rows = data.rows.map((row) => ({
+        pedido: row.orderId,
+        metodo: row.method,
+        valor: row.amount,
+        statusDB: row.dbStatus,
+        criadoEm: row.createdAt,
+        conciliacao: row.reconciliationStatus,
+        lote: row.batchId,
+        nsu: row.nsu || '',
+        autorizacao: row.authorizationCode || '',
+        statusProvedor: row.providerStatus || '',
+      }));
 
-      const res = await fetch(
-        `${api}/payment/reconciliation/settlement/export.csv?${params.toString()}`,
-        { headers: buildHeaders() }
-      );
-      if (!res.ok) throw new Error('Falha ao exportar CSV');
+      const res = await fetch(`${api}/relatorios/catalogo/xlsx-custom`, {
+        method: 'POST',
+        headers: {
+          ...buildHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          reportTitle: 'Conciliacao Financeira',
+          data: rows,
+        }),
+      });
+      if (!res.ok) throw new Error('Falha ao exportar XLSX');
 
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `Conciliação_financeira_${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = `conciliacao_financeira_${new Date().toISOString().slice(0, 10)}.xlsx`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      notify('success', 'CSV exportado.');
+      notify('success', 'XLSX exportado.');
     } catch (error: unknown) {
       notify('error', `Erro ao exportar: ${getErrorMessage(error)}`);
     } finally {
@@ -743,33 +785,65 @@ export function FinanceiroConciliacao() {
     }
   };
 
-  const exportDreCsv = async () => {
+  const exportDreXlsx = async () => {
     if (!token) {
       notify('error', 'Sessão expirada. Faça login novamente.');
       return;
     }
+    if (!dreData) {
+      notify('error', 'Gere o DRE antes de exportar.');
+      return;
+    }
     setDreLoading(true);
     try {
-      const params = new URLSearchParams();
-      Object.entries(dreFilters).forEach(([key, value]) => {
-        if (value) params.set(key, value);
+      const rows: Array<Record<string, unknown>> = [
+        {
+          secao: 'Resumo',
+          receitaBruta: dreData.summary.grossRevenue,
+          cancelamentos: dreData.summary.cancellationsValue,
+          receitaLiquida: dreData.summary.netRevenue,
+          ingressosVendidos: dreData.summary.ticketsSold,
+          pedidosPagos: dreData.summary.paidOrders,
+          pedidosCancelados: dreData.summary.canceledOrders,
+          ticketMedio: dreData.summary.avgTicket,
+          resultadoOperacional: dreData.summary.netOperationalResult,
+          margemLiquidaPct: dreData.summary.netMarginPct,
+        },
+      ];
+
+      dreData.topTickets.forEach((ticket) => {
+        rows.push({
+          secao: 'Top ingressos',
+          ingresso: ticket.ticketName,
+          categoria: ticket.category,
+          quantidade: ticket.quantity,
+          faturamento: ticket.gross,
+        });
       });
 
-      const res = await fetch(`${api}/financeiro/dre/export.csv?${params.toString()}`, {
-        headers: buildHeaders(),
+      const res = await fetch(`${api}/relatorios/catalogo/xlsx-custom`, {
+        method: 'POST',
+        headers: {
+          ...buildHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          reportTitle: 'DRE Operacional',
+          data: rows,
+        }),
       });
-      if (!res.ok) throw new Error('Falha ao exportar DRE CSV');
+      if (!res.ok) throw new Error('Falha ao exportar DRE XLSX');
 
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `dre_bilheteria_${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = `dre_bilheteria_${new Date().toISOString().slice(0, 10)}.xlsx`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      notify('success', 'DRE CSV exportado.');
+      notify('success', 'DRE XLSX exportado.');
     } catch (error: unknown) {
       notify('error', `Erro ao exportar DRE: ${getErrorMessage(error)}`);
     } finally {
@@ -1006,7 +1080,7 @@ export function FinanceiroConciliacao() {
         setCategoriaFeatureAvailable(true);
       } else {
         if (categoriaFeatureAvailable) {
-          notify('error', 'Categorias financeiras indisponiveis neste backend. Reinicie o servidor para atualizar as rotas.');
+          notify('error', 'Categorias financeiras indisponíveis neste backend. Reinicie o servidor para atualizar as rotas.');
         }
         setCategoriaFeatureAvailable(false);
       }
@@ -1106,7 +1180,7 @@ export function FinanceiroConciliacao() {
         try {
           parsedJsonPayload = JSON.parse(inputText);
         } catch {
-          throw new Error('JSON invalido para importacao bancaria');
+          throw new Error('JSON inválido para importação bancária');
         }
       }
 
@@ -1220,18 +1294,36 @@ export function FinanceiroConciliacao() {
     }
   };
 
-  const exportConciliacaoBancariaCsv = async () => {
+  const exportConciliacaoBancariaXlsx = async () => {
     if (!token) return;
+    if (!conciliacaoBankRows.length) {
+      notify('error', 'Nenhuma linha de conciliação bancária para exportar.');
+      return;
+    }
     setConciliacaoBankLoading(true);
     try {
-      const params = new URLSearchParams();
-      params.set('startDate', conciliacaoBankFilters.startDate);
-      params.set('endDate', conciliacaoBankFilters.endDate);
-      params.set('status', conciliacaoBankFilters.status);
-      params.set('limit', conciliacaoBankFilters.limit || '3000');
+      const rows = conciliacaoBankRows.map((row) => ({
+        data: row.txDate,
+        descricao: row.description,
+        direcao: row.direction,
+        valor: row.amount,
+        documento: row.documentRef || '',
+        status: row.matchedContaId ? 'MATCHED' : 'UNMATCHED',
+        contaId: row.matchedContaId || '',
+        score: row.matchScore || 0,
+        regra: row.matchRule || '',
+      }));
 
-      const res = await fetch(`${api}/financeiro/conciliacao-bancaria/export.csv?${params.toString()}`, {
-        headers: buildHeaders(),
+      const res = await fetch(`${api}/relatorios/catalogo/xlsx-custom`, {
+        method: 'POST',
+        headers: {
+          ...buildHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          reportTitle: 'Auditoria da Conciliacao Bancaria',
+          data: rows,
+        }),
       });
       if (!res.ok) {
         const txt = await res.text().catch(() => '');
@@ -1242,12 +1334,12 @@ export function FinanceiroConciliacao() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `conciliacao_bancaria_${conciliacaoBankFilters.startDate}_${conciliacaoBankFilters.endDate}.csv`;
+      a.download = `conciliacao_bancaria_${conciliacaoBankFilters.startDate}_${conciliacaoBankFilters.endDate}.xlsx`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      notify('success', 'CSV de auditoria da conciliação bancária exportado.');
+      notify('success', 'XLSX de auditoria da conciliação bancária exportado.');
     } catch (error: unknown) {
       notify('error', `Erro ao exportar conciliação bancária: ${getErrorMessage(error)}`);
     } finally {
@@ -1391,10 +1483,10 @@ export function FinanceiroConciliacao() {
         },
         body: JSON.stringify({ ...newCategoriaFinanceira, code: nextCategoriaCode }),
       });
-      const json = await res.json().catch(() => ({ error: 'Resposta invalida' }));
+      const json = await res.json().catch(() => ({ error: 'Resposta inválida' }));
       if (res.status === 404) {
         setCategoriaFeatureAvailable(false);
-        throw new Error('Rota /financeiro/categorias nao encontrada no backend em execucao.');
+        throw new Error('Rota /financeiro/categorias não encontrada no backend em execução.');
       }
       if (!res.ok) throw new Error(json.error || 'Falha ao criar categoria financeira');
       notify('success', 'Categoria financeira cadastrada.');
@@ -1624,46 +1716,60 @@ export function FinanceiroConciliacao() {
     }
   };
 
-  const exportarContasCsv = async () => {
+  const exportarContasXlsx = async () => {
     if (!token) {
       notify('error', 'Sessão expirada. Faça login novamente.');
       return;
     }
+    if (!contasData?.rows?.length) {
+      notify('error', 'Carregue contas/fluxo antes de exportar.');
+      return;
+    }
     setContasLoading(true);
     try {
-      const exportEndpointBase =
-        forcedKindByRoute === 'RECEBER'
-          ? `${api}/financeiro/contas/receber/export.csv`
-          : forcedKindByRoute === 'PAGAR'
-          ? `${api}/financeiro/contas/pagar/export.csv`
-          : `${api}/financeiro/contas/export.csv`;
-
-      const params = new URLSearchParams();
-      params.set('startDate', contaFilters.startDate);
-      params.set('endDate', contaFilters.endDate);
-      params.set('limit', '3000');
       const effectiveKind = forcedKindByRoute || contaFilters.kind;
-      if (effectiveKind) params.set('kind', effectiveKind);
-      if (contaFilters.status) params.set('status', contaFilters.status);
-      if (contaFilters.search) params.set('search', contaFilters.search);
-      const blob = await fetchWithFallback(
-        `${exportEndpointBase}?${params.toString()}`,
-        (forcedKindByRoute === 'RECEBER' || forcedKindByRoute === 'PAGAR')
-          ? `${api}/financeiro/contas/export.csv?${params.toString()}`
-          : null,
-        { headers: buildHeaders() },
-        'blob'
-      );
+      const rows = contasData.rows.map((row) => ({
+        tipo: row.kind,
+        descricao: row.description,
+        contraparte: row.counterparty || '',
+        categoria: row.category || '',
+        status: row.status,
+        valor: row.amount,
+        vencimento: row.dueDate,
+        pagoEm: row.paidAt || '',
+        valorPago: row.paidAmount || 0,
+        origem: row.sourceType,
+      }));
+
+      const response = await fetch(`${api}/relatorios/catalogo/xlsx-custom`, {
+        method: 'POST',
+        headers: {
+          ...buildHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          reportTitle:
+            effectiveKind === 'RECEBER'
+              ? 'Contas a Receber'
+              : effectiveKind === 'PAGAR'
+              ? 'Contas a Pagar'
+              : 'Contas Financeiras',
+          data: rows,
+        }),
+      });
+      if (!response.ok) throw new Error('Falha ao exportar contas em XLSX');
+
+      const blob = await response.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       const stamp = new Date().toISOString().slice(0, 10);
       if (effectiveKind === 'RECEBER') {
-        a.download = `financeiro_contas_receber_${stamp}.csv`;
+        a.download = `financeiro_contas_receber_${stamp}.xlsx`;
       } else if (effectiveKind === 'PAGAR') {
-        a.download = `financeiro_contas_pagar_${stamp}.csv`;
+        a.download = `financeiro_contas_pagar_${stamp}.xlsx`;
       } else {
-        a.download = `financeiro_contas_${stamp}.csv`;
+        a.download = `financeiro_contas_${stamp}.xlsx`;
       }
       document.body.appendChild(a);
       a.click();
@@ -1672,13 +1778,13 @@ export function FinanceiroConciliacao() {
       notify(
         'success',
         effectiveKind === 'RECEBER'
-          ? 'CSV de contas a receber exportado.'
+          ? 'XLSX de contas a receber exportado.'
           : effectiveKind === 'PAGAR'
-          ? 'CSV de contas a pagar exportado.'
-          : 'CSV de contas exportado.'
+          ? 'XLSX de contas a pagar exportado.'
+          : 'XLSX de contas exportado.'
       );
     } catch (error: unknown) {
-      notify('error', `Erro ao exportar CSV: ${getErrorMessage(error)}`);
+      notify('error', `Erro ao exportar XLSX: ${getErrorMessage(error)}`);
     } finally {
       setContasLoading(false);
     }
@@ -2015,7 +2121,13 @@ export function FinanceiroConciliacao() {
   const playSoftDelayAlert = () => {
     if (!hasUserGesture) return;
     try {
-      const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const browserWindow = window as Window & {
+        AudioContext?: typeof AudioContext;
+        webkitAudioContext?: typeof AudioContext;
+      };
+      const AudioCtor = browserWindow.AudioContext || browserWindow.webkitAudioContext;
+      if (!AudioCtor) return;
+      const audioCtx = new AudioCtor();
       const oscillator = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
       oscillator.type = 'sine';
@@ -2441,11 +2553,11 @@ export function FinanceiroConciliacao() {
               {contasLoading ? 'Atualizando...' : 'Atualizar contas e fluxo'}
             </button>
             <button
-              onClick={exportarContasCsv}
+              onClick={exportarContasXlsx}
               disabled={contasLoading}
               className="bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 disabled:opacity-60 text-sm font-semibold"
             >
-              Exportar CSV
+              Exportar XLSX
             </button>
           </div>
         </div>
@@ -3667,11 +3779,11 @@ export function FinanceiroConciliacao() {
                     {conciliacaoBankLoading ? 'Atualizando...' : 'Atualizar'}
                   </button>
                   <button
-                    onClick={exportConciliacaoBancariaCsv}
+                    onClick={exportConciliacaoBancariaXlsx}
                     disabled={conciliacaoBankLoading}
                     className="bg-emerald-600 text-white px-3 py-2 rounded-lg hover:bg-emerald-700 disabled:opacity-60 text-xs font-semibold"
                   >
-                    Exportar auditoria CSV
+                    Exportar auditoria XLSX
                   </button>
                 </div>
               </div>
@@ -3862,7 +3974,7 @@ export function FinanceiroConciliacao() {
                     conciliacaoImportFormat === 'OFX'
                       ? 'Cole aqui o conteúdo OFX (com STMTTRN).'
                       : conciliacaoImportFormat === 'JSON'
-                      ? 'Cole aqui o JSON (array de transações ou {\"transactions\": [...] }).'
+                      ? 'Cole aqui o JSON (array de transações ou {"transactions": [...] }).'
                       : conciliacaoImportFormat === 'CNAB'
                       ? 'Cole aqui o CNAB retorno (240 ou 400).'
                       : 'Cole aqui o conteúdo CSV do extrato bancário (com cabeçalho).'
@@ -4147,7 +4259,7 @@ export function FinanceiroConciliacao() {
                 <p className="font-bold text-gray-800">{autoData.metrics.missingReferencePct.toFixed(2)}%</p>
               </div>
               <div className="rounded-lg border border-gray-200 p-3 bg-gray-50">
-                <p className="text-gray-500">Total transacoes</p>
+                <p className="text-gray-500">Total de transações</p>
                 <p className="font-bold text-gray-800">{autoData.metrics.total}</p>
               </div>
             </div>
@@ -4186,11 +4298,11 @@ export function FinanceiroConciliacao() {
               {dreLoading ? 'Gerando...' : 'Gerar DRE'}
             </button>
             <button
-              onClick={exportDreCsv}
+              onClick={exportDreXlsx}
               disabled={dreLoading}
               className="bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 disabled:opacity-60 text-sm font-semibold"
             >
-              Exportar DRE CSV
+              Exportar DRE XLSX
             </button>
           </div>
         </div>
@@ -4391,11 +4503,11 @@ export function FinanceiroConciliacao() {
               {loading ? 'Carregando...' : 'Consultar'}
             </button>
             <button
-              onClick={exportCsv}
+              onClick={exportXlsx}
               disabled={loading}
               className="bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 disabled:opacity-60 text-sm font-semibold"
             >
-              Exportar CSV
+              Exportar XLSX
             </button>
           </div>
         </div>
@@ -4460,6 +4572,9 @@ export function FinanceiroConciliacao() {
       {activeView === 'conciliacao' && (
       <section className={card}>
         <h2 className="text-lg font-semibold text-gray-800">Busca e páginação</h2>
+        <p className="mb-3 text-sm text-gray-500">
+          Refine a auditoria por identificadores da transação e controle o volume exibido por página.
+        </p>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <div>
             <label className={label}>Buscar por Order ID</label>
@@ -4470,7 +4585,7 @@ export function FinanceiroConciliacao() {
                 setSearch({ ...search, orderId: e.target.value });
                 setPage(1);
               }}
-              placeholder="order..."
+              placeholder="order / pedido..."
             />
           </div>
           <div>
@@ -4494,7 +4609,7 @@ export function FinanceiroConciliacao() {
                 setSearch({ ...search, transactionId: e.target.value });
                 setPage(1);
               }}
-              placeholder="payment/db/provider transaction..."
+              placeholder="payment / db / provider..."
             />
           </div>
           <div>
@@ -4512,6 +4627,24 @@ export function FinanceiroConciliacao() {
               <option value={100}>100</option>
               <option value={200}>200</option>
             </select>
+          </div>
+        </div>
+        <div className="mt-3 grid grid-cols-2 md:grid-cols-4 gap-3 rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm">
+          <div>
+            <p className="text-gray-500">Registros filtrados</p>
+            <p className="font-bold text-gray-800">{filteredRows.length}</p>
+          </div>
+          <div>
+            <p className="text-gray-500">Página atual</p>
+            <p className="font-bold text-gray-800">{currentPage} de {totalPages}</p>
+          </div>
+          <div>
+            <p className="text-gray-500">Itens por página</p>
+            <p className="font-bold text-gray-800">{pageSize}</p>
+          </div>
+          <div>
+            <p className="text-gray-500">Método filtrado</p>
+            <p className="font-bold text-gray-800">{filters.method || 'Todos'}</p>
           </div>
         </div>
       </section>
@@ -4551,7 +4684,42 @@ export function FinanceiroConciliacao() {
 
           <section className={card}>
             <h2 className="text-lg font-semibold text-gray-800">Consolidado por lote</h2>
-            <div className="overflow-x-auto">
+            <div className="space-y-3 md:hidden">
+              {data.byBatch.map((batch) => (
+                <div key={`${batch.batchId}-mobile`} className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Lote</p>
+                      <p className="font-mono text-sm font-bold text-gray-800">{batch.batchId}</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Bruto</p>
+                      <p className="text-base font-bold text-gray-900">R$ {batch.grossAmount.toFixed(2)}</p>
+                    </div>
+                  </div>
+                  <div className="mt-3 grid grid-cols-3 gap-2 text-center text-xs">
+                    <div className="rounded-lg border border-gray-200 bg-gray-50 px-2 py-2">
+                      <p className="text-gray-500">Qtd</p>
+                      <p className="font-bold text-gray-800">{batch.count}</p>
+                    </div>
+                    <div className="rounded-lg border border-green-200 bg-green-50 px-2 py-2">
+                      <p className="text-green-700">Capturadas</p>
+                      <p className="font-bold text-green-800">{batch.matchedCount}</p>
+                    </div>
+                    <div className="rounded-lg border border-red-200 bg-red-50 px-2 py-2">
+                      <p className="text-red-700">Divergentes</p>
+                      <p className="font-bold text-red-800">{batch.divergentCount}</p>
+                    </div>
+                  </div>
+                </div>
+              ))}
+              {data.byBatch.length === 0 && (
+                <div className="rounded-xl border border-gray-200 bg-gray-50 px-4 py-5 text-center text-sm text-gray-500">
+                  Sem dados de lote no período.
+                </div>
+              )}
+            </div>
+            <div className="hidden overflow-x-auto md:block">
               <table className="min-w-full text-xs border border-gray-200 rounded-lg overflow-hidden">
                 <thead className="bg-gray-100 text-gray-700">
                   <tr>
@@ -4585,10 +4753,10 @@ export function FinanceiroConciliacao() {
           </section>
 
           <section className={card}>
-            <h2 className="text-lg font-semibold text-gray-800">Transacoes ({filteredRows.length})</h2>
+            <h2 className="text-lg font-semibold text-gray-800">Transações ({filteredRows.length})</h2>
             <div className="flex items-center justify-between text-sm">
               <p className="text-gray-600">
-                página {currentPage} de {totalPages}
+                Página {currentPage} de {totalPages} · exibindo {pagedRows.length} registro(s)
               </p>
               <div className="flex gap-2">
                 <button
@@ -4607,21 +4775,73 @@ export function FinanceiroConciliacao() {
                 </button>
               </div>
             </div>
-            <div className="overflow-x-auto">
+            <div className="space-y-3 md:hidden">
+              {pagedRows.map((row) => {
+                const statusMeta = getConciliationStatusMeta(row.reconciliationStatus);
+                return (
+                  <div key={`${row.dbTransactionId}-mobile`} className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Pedido</p>
+                        <p className="font-mono text-sm font-bold text-gray-800">{row.orderId.slice(0, 10)}...</p>
+                      </div>
+                      <span className={`inline-flex rounded-full px-2 py-1 text-[11px] font-semibold ${statusMeta.className}`}>
+                        {statusMeta.label}
+                      </span>
+                    </div>
+
+                    <div className="mt-3 grid grid-cols-1 gap-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Método</p>
+                          <p className="text-sm font-semibold text-gray-700">{row.method}</p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Valor</p>
+                          <p className="text-base font-bold text-gray-900">R$ {row.amount.toFixed(2)}</p>
+                        </div>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">ID da transação</p>
+                        <p className="font-mono text-xs text-gray-700 break-all">{row.paymentTransactionId || row.dbTransactionId}</p>
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">NSU/Autorização</p>
+                          <p className="font-mono text-xs text-gray-700 break-all">{row.authorizationCode || row.nsu || '-'}</p>
+                        </div>
+                        <div>
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Lote</p>
+                          <p className="font-mono text-xs text-gray-700 break-all">{row.batchId}</p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              {pagedRows.length === 0 && (
+                <div className="rounded-xl border border-gray-200 bg-gray-50 px-4 py-5 text-center text-sm text-gray-500">
+                  Nenhuma transação encontrada com os filtros atuais.
+                </div>
+              )}
+            </div>
+            <div className="hidden overflow-x-auto md:block">
               <table className="min-w-full text-xs border border-gray-200 rounded-lg overflow-hidden">
                 <thead className="bg-gray-100 text-gray-700">
                   <tr>
                     <th className="px-3 py-2 text-left">Pedido</th>
                     <th className="px-3 py-2 text-left">Método</th>
                     <th className="px-3 py-2 text-right">Valor</th>
-                    <th className="px-3 py-2 text-left">Transaction ID</th>
+                    <th className="px-3 py-2 text-left">ID da transação</th>
                     <th className="px-3 py-2 text-left">NSU/Autorização</th>
                     <th className="px-3 py-2 text-left">Lote</th>
                     <th className="px-3 py-2 text-left">Status</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {pagedRows.map((row) => (
+                  {pagedRows.map((row) => {
+                    const statusMeta = getConciliationStatusMeta(row.reconciliationStatus);
+                    return (
                     <tr key={row.dbTransactionId} className="border-t border-gray-200">
                       <td className="px-3 py-2 font-mono">{row.orderId.slice(0, 10)}...</td>
                       <td className="px-3 py-2">{row.method}</td>
@@ -4632,26 +4852,17 @@ export function FinanceiroConciliacao() {
                       <td className="px-3 py-2 font-mono">{row.authorizationCode || row.nsu || '-'}</td>
                       <td className="px-3 py-2 font-mono">{row.batchId}</td>
                       <td className="px-3 py-2">
-                        <span
-                          className={`px-2 py-1 rounded text-[11px] font-semibold ${
-                            row.reconciliationStatus === 'MATCHED_CAPTURED'
-                              ? 'bg-green-100 text-green-800'
-                              : row.reconciliationStatus === 'DIVERGENT_FAILED'
-                              ? 'bg-red-100 text-red-800'
-                              : row.reconciliationStatus === 'PENDING'
-                              ? 'bg-yellow-100 text-yellow-800'
-                              : 'bg-gray-100 text-gray-700'
-                          }`}
-                        >
-                          {row.reconciliationStatus}
+                        <span className={`px-2 py-1 rounded text-[11px] font-semibold ${statusMeta.className}`}>
+                          {statusMeta.label}
                         </span>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                   {pagedRows.length === 0 && (
                     <tr>
                       <td colSpan={7} className="px-3 py-4 text-center text-gray-500">
-                        Nenhuma transacao encontrada com os filtros atuais.
+                        Nenhuma transação encontrada com os filtros atuais.
                       </td>
                     </tr>
                   )}
@@ -4664,6 +4875,8 @@ export function FinanceiroConciliacao() {
     </div>
   );
 }
+
+
 
 
 

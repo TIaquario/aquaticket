@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+﻿import { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { apiUrl } from '../lib/apiBase';
 
 type AuditStatus = 'SUCCESS' | 'FAILURE';
 
@@ -283,32 +284,49 @@ export function AuditoriaSistema() {
     setFilters((s) => ({ ...s, action: 'PDV_', entityType: '', status: 'ALL' }));
   };
 
-  const exportCsv = () => {
-    if (!logs.length) return;
-    const header = ['Data', 'Acao', 'Status', 'Entidade', 'ID Entidade', 'Usuario', 'Perfil', 'IP', 'Detalhes'];
-    const rows = logs.map((row) => [
-      new Date(row.created_at).toLocaleString('pt-BR'),
-      row.action,
-      row.status,
-      row.entity_type,
-      row.entity_id || '',
-      row.user_email || '',
-      row.user_role || '',
-      row.ip_address || '',
-      JSON.stringify(row.details || {}),
-    ]);
-    const csv = [header, ...rows]
-      .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
-      .join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `auditoria_sistema_${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+  const exportXlsx = async () => {
+    if (!token || !logs.length) return;
+    try {
+      const rows = logs.map((row) => ({
+        dataHora: new Date(row.created_at).toLocaleString('pt-BR'),
+        acao: row.action,
+        status: row.status,
+        entidade: row.entity_type,
+        idEntidade: row.entity_id || '',
+        usuario: row.user_email || '',
+        perfil: row.user_role || '',
+        ip: row.ip_address || '',
+        detalhes: JSON.stringify(row.details || {}),
+      }));
+
+      const response = await fetch(apiUrl('/relatorios/catalogo/xlsx-custom'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          reportTitle: 'Auditoria do Sistema',
+          data: rows,
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error('Falha ao exportar XLSX');
+      }
+
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `auditoria_sistema_${new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Falha ao exportar XLSX');
+    }
   };
 
   useEffect(() => {
@@ -337,6 +355,7 @@ export function AuditoriaSistema() {
   useEffect(() => {
     if (!token || !initialized) return;
     consultAll().catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, initialized]);
 
   useEffect(() => {
@@ -371,13 +390,13 @@ export function AuditoriaSistema() {
     <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
       <header className={card}>
         <h1 className="text-2xl font-bold text-slate-900">Auditoria do Sistema</h1>
-        <p className="text-sm text-slate-600">Rastreabilidade de acoes criticas para compliance, seguranca e gestao.</p>
+        <p className="text-sm text-slate-600">Rastreabilidade de ações críticas para compliance, segurança e gestão.</p>
       </header>
 
       <section className={`${card} space-y-4`}>
         <div className="flex flex-wrap gap-2">
           <button onClick={() => applyPreset('today')} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100">Hoje</button>
-          <button onClick={() => applyPreset('last7')} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100">Ultimos 7 dias</button>
+          <button onClick={() => applyPreset('last7')} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100">Últimos 7 dias</button>
           <button onClick={() => applyPreset('failures')} className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100">Falhas</button>
           <button onClick={() => applyPreset('pdv')} className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100">PDV</button>
           <button onClick={() => applyPreset('financeiro')} className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100">Financeiro</button>
@@ -386,7 +405,7 @@ export function AuditoriaSistema() {
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <div>
-            <label className={label}>Acao</label>
+            <label className={label}>Ação</label>
             <input className={input} value={filters.action} onChange={(e) => setFilters((s) => ({ ...s, action: e.target.value }))} placeholder="Ex: PDV_ORDER_CREATE" />
           </div>
           <div>
@@ -402,14 +421,14 @@ export function AuditoriaSistema() {
             </select>
           </div>
           <div>
-            <label className={label}>ID Usuario</label>
+            <label className={label}>ID do usuário</label>
             <input className={input} value={filters.userId} onChange={(e) => setFilters((s) => ({ ...s, userId: e.target.value }))} placeholder="Opcional" />
           </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <div>
-            <label className={label}>Inicio</label>
+            <label className={label}>Início</label>
             <input type="date" className={input} value={filters.startDate} onChange={(e) => setFilters((s) => ({ ...s, startDate: e.target.value }))} />
           </div>
           <div>
@@ -424,8 +443,8 @@ export function AuditoriaSistema() {
             <button onClick={consultAll} disabled={loading || summaryLoading} className="flex-1 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">
               {loading || summaryLoading ? 'Carregando...' : 'Consultar'}
             </button>
-            <button onClick={exportCsv} disabled={!logs.length} className="rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60">
-              CSV
+            <button onClick={exportXlsx} disabled={!logs.length} className="rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60">
+              XLSX
             </button>
           </div>
         </div>
@@ -461,17 +480,17 @@ export function AuditoriaSistema() {
 
         {!pdvSummary ? (
           <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">
-            Resumo executivo indisponivel para os filtros atuais.
+            Resumo executivo indisponível para os filtros atuais.
           </div>
         ) : (
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
             <div className="rounded-lg border border-slate-200 overflow-hidden">
-              <div className="bg-slate-100 px-3 py-2 text-sm font-semibold text-slate-700">Por acao</div>
+              <div className="bg-slate-100 px-3 py-2 text-sm font-semibold text-slate-700">Por ação</div>
               <div className="max-h-[320px] overflow-auto">
                 <table className="min-w-full text-sm">
                   <thead className="bg-white sticky top-0">
                     <tr>
-                      <th className="px-3 py-2 text-left">Acao</th>
+                      <th className="px-3 py-2 text-left">Ação</th>
                       <th className="px-3 py-2 text-right">Total</th>
                       <th className="px-3 py-2 text-right">Falhas</th>
                     </tr>
@@ -486,7 +505,7 @@ export function AuditoriaSistema() {
                     ))}
                     {pdvSummary.byAction.length === 0 && (
                       <tr>
-                        <td colSpan={3} className="px-3 py-4 text-center text-slate-500">Sem eventos no periodo.</td>
+                        <td colSpan={3} className="px-3 py-4 text-center text-slate-500">Sem eventos no período.</td>
                       </tr>
                     )}
                   </tbody>
@@ -500,7 +519,7 @@ export function AuditoriaSistema() {
                 <table className="min-w-full text-sm">
                   <thead className="bg-white sticky top-0">
                     <tr>
-                      <th className="px-3 py-2 text-left">Usuario</th>
+                      <th className="px-3 py-2 text-left">Usuário</th>
                       <th className="px-3 py-2 text-right">Total</th>
                       <th className="px-3 py-2 text-right">Falhas</th>
                     </tr>
@@ -518,7 +537,7 @@ export function AuditoriaSistema() {
                     ))}
                     {pdvSummary.byOperator.length === 0 && (
                       <tr>
-                        <td colSpan={3} className="px-3 py-4 text-center text-slate-500">Sem eventos no periodo.</td>
+                        <td colSpan={3} className="px-3 py-4 text-center text-slate-500">Sem eventos no período.</td>
                       </tr>
                     )}
                   </tbody>
@@ -555,10 +574,10 @@ export function AuditoriaSistema() {
             <thead className="bg-slate-100">
               <tr>
                 <th className="px-3 py-2 text-left font-semibold text-slate-700">Data</th>
-                <th className="px-3 py-2 text-left font-semibold text-slate-700">Acao</th>
+                <th className="px-3 py-2 text-left font-semibold text-slate-700">Ação</th>
                 <th className="px-3 py-2 text-left font-semibold text-slate-700">Status</th>
                 <th className="px-3 py-2 text-left font-semibold text-slate-700">Entidade</th>
-                <th className="px-3 py-2 text-left font-semibold text-slate-700">Usuario</th>
+                <th className="px-3 py-2 text-left font-semibold text-slate-700">Usuário</th>
                 <th className="px-3 py-2 text-left font-semibold text-slate-700">Detalhes</th>
               </tr>
             </thead>
@@ -596,3 +615,4 @@ export function AuditoriaSistema() {
     </div>
   );
 }
+

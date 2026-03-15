@@ -4,6 +4,7 @@ import { useAuth } from '../contexts/AuthContext';
 import axios from 'axios';
 import { PublicHeader } from '../components/PublicHeader';
 import { API_BASE_URL } from '../lib/apiBase';
+import { BRAND_MEMORY_SHORT } from '../lib/brandNarrative';
 
 interface CustomerOrder {
   id: string;
@@ -40,6 +41,7 @@ export function MyAccountPage() {
     phone: '',
     document: '',
   });
+  const [uiNotice, setUiNotice] = useState<string>('');
 
   const filteredOrders = orders.filter((order) => {
     if (periodFilter === 'ALL') return true;
@@ -109,6 +111,12 @@ export function MyAccountPage() {
     loadOrders();
   }, [isAuthenticated, customer, navigate]);
 
+  useEffect(() => {
+    if (!uiNotice) return;
+    const timer = window.setTimeout(() => setUiNotice(''), 3500);
+    return () => window.clearTimeout(timer);
+  }, [uiNotice]);
+
   const loadOrders = async () => {
     try {
       const API_KEY = import.meta.env.VITE_API_KEY;
@@ -137,11 +145,11 @@ export function MyAccountPage() {
         name: formData.name,
         phone: formData.phone,
         document: formData.document,
-      } as any);
+      });
       setEditMode(false);
-      alert('Perfil atualizado com sucesso!');
-    } catch (error: any) {
-      alert(error.message || 'Erro ao atualizar perfil');
+      setUiNotice('Perfil atualizado com sucesso!');
+    } catch (error: unknown) {
+      setUiNotice((error as { message?: string })?.message || 'Erro ao atualizar perfil');
     }
   };
 
@@ -169,9 +177,16 @@ export function MyAccountPage() {
 
   return (
     <div className="public-shell min-h-screen text-slate-800">
+      {uiNotice && (
+        <div className="pointer-events-none fixed inset-0 z-[80] flex items-center justify-center p-4">
+          <div className="pointer-events-auto w-full max-w-md rounded-2xl border border-amber-300/70 bg-amber-50/95 px-4 py-3 text-sm font-semibold text-amber-800 shadow-2xl shadow-amber-900/15">
+            {uiNotice}
+          </div>
+        </div>
+      )}
       <PublicHeader
         title="Minha conta"
-        subtitle="Gerencie perfil e histórico de pedidos"
+        subtitle="Seu histórico de experiências, ingressos e momentos especiais"
         backTo="/"
         backLabel="Voltar"
         rightContent={
@@ -182,18 +197,23 @@ export function MyAccountPage() {
       />
 
       <div className="container mx-auto px-4 py-10">
-        <section className="mb-8 rounded-2xl border border-cyan-300/45 bg-white/90 p-6 shadow-2xl shadow-cyan-200/60">
+        <section className="public-panel mb-8 rounded-2xl border border-cyan-300/45 bg-white/90 p-6 shadow-2xl shadow-cyan-200/60">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
-              <p className="text-xs font-bold uppercase tracking-[0.14em] text-cyan-700">Area do cliente</p>
+              <p className="text-xs font-bold uppercase tracking-[0.14em] text-cyan-700">Área do cliente</p>
               <h2 className="mt-1 text-2xl font-black text-cyan-900">Bem-vindo, {customer.name.split(' ')[0]}</h2>
-              <p className="mt-1 text-sm text-slate-700">Acompanhe pedidos, ingressos e dados do seu perfil em tempo real.</p>
+              <p className="mt-1 max-w-2xl text-sm text-slate-700">
+                Aqui ficam guardados os pedidos, os ingressos e as lembranças que começaram com um passeio em família.
+              </p>
+              <p className="mt-3 text-xs font-semibold uppercase tracking-[0.18em] text-cyan-700">
+                {BRAND_MEMORY_SHORT}
+              </p>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Link to="/" className="rounded-xl border border-cyan-300/50 bg-white px-4 py-2 text-xs font-bold uppercase tracking-wide text-cyan-800 transition hover:bg-cyan-50">
-                Ver catalogo
+              <Link to="/" className="public-action rounded-xl border border-cyan-300/50 bg-white px-4 py-2 text-xs font-bold uppercase tracking-wide text-cyan-800 transition hover:bg-cyan-50">
+                Ver catálogo
               </Link>
-              <Link to="/" className="rounded-xl bg-cyan-500 px-4 py-2 text-xs font-black uppercase tracking-wide text-white transition hover:bg-cyan-600">
+              <Link to="/" className="public-action rounded-xl bg-cyan-500 px-4 py-2 text-xs font-black uppercase tracking-wide text-white transition hover:bg-cyan-600">
                 Comprar ingressos
               </Link>
             </div>
@@ -212,7 +232,7 @@ export function MyAccountPage() {
               <p className="mt-1 text-2xl font-black text-emerald-800">{totalTickets}</p>
             </div>
             <div className="rounded-xl border border-indigo-300/45 bg-indigo-50/80 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wide text-indigo-700">Ticket medio</p>
+              <p className="text-xs font-semibold uppercase tracking-wide text-indigo-700">Ticket médio</p>
               <p className="mt-1 text-2xl font-black text-indigo-800">R$ {avgTicket.toFixed(2)}</p>
             </div>
           </div>
@@ -220,7 +240,7 @@ export function MyAccountPage() {
 
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-3">
           <section className="lg:col-span-1">
-            <div className="rounded-2xl border border-cyan-300/45 bg-white/90 p-6 shadow-2xl shadow-cyan-200/60">
+            <div className="public-panel rounded-2xl border border-cyan-300/45 bg-white/90 p-6 shadow-2xl shadow-cyan-200/60">
               <div className="mb-5 flex items-center justify-between">
                 <h2 className="text-xl font-black text-cyan-900">Perfil</h2>
                 {!editMode && (
@@ -239,7 +259,7 @@ export function MyAccountPage() {
                       name="name"
                       value={formData.name}
                       onChange={(e) => setFormData({ ...formData, [e.target.name]: e.target.value })}
-                      className="w-full rounded-xl border border-cyan-300/50 bg-white px-3 py-2 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
+                      className="public-input w-full rounded-xl border border-cyan-300/50 bg-white px-3 py-2 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
                       required
                     />
                   </div>
@@ -251,7 +271,7 @@ export function MyAccountPage() {
                       name="phone"
                       value={formData.phone}
                       onChange={(e) => setFormData({ ...formData, [e.target.name]: e.target.value })}
-                      className="w-full rounded-xl border border-cyan-300/50 bg-white px-3 py-2 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
+                      className="public-input w-full rounded-xl border border-cyan-300/50 bg-white px-3 py-2 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
                     />
                   </div>
 
@@ -262,13 +282,13 @@ export function MyAccountPage() {
                       name="document"
                       value={formData.document}
                       onChange={(e) => setFormData({ ...formData, [e.target.name]: e.target.value })}
-                      className="w-full rounded-xl border border-cyan-300/50 bg-white px-3 py-2 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
+                      className="public-input w-full rounded-xl border border-cyan-300/50 bg-white px-3 py-2 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
                       maxLength={14}
                     />
                   </div>
 
                   <div className="flex gap-2">
-                    <button type="submit" className="flex-1 rounded-xl bg-cyan-400 py-2 font-bold text-slate-950 transition hover:bg-cyan-300">
+                    <button type="submit" className="public-action flex-1 rounded-xl bg-cyan-400 py-2 font-bold text-slate-950 transition hover:bg-cyan-300">
                       Salvar
                     </button>
                     <button
@@ -319,20 +339,20 @@ export function MyAccountPage() {
           </section>
 
           <section className="lg:col-span-2">
-            <div className="rounded-2xl border border-cyan-300/45 bg-white/90 p-6 shadow-2xl shadow-cyan-200/60">
+            <div className="public-panel rounded-2xl border border-cyan-300/45 bg-white/90 p-6 shadow-2xl shadow-cyan-200/60">
               <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
                 <h2 className="text-xl font-black text-cyan-900">Meus pedidos</h2>
                 <div className="flex items-center gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wide text-cyan-700">Periodo</span>
+                  <span className="text-xs font-semibold uppercase tracking-wide text-cyan-700">Período</span>
                   <select
                     value={periodFilter}
                     onChange={(e) => setPeriodFilter(e.target.value as '7' | '30' | '90' | 'ALL')}
-                    className="rounded-lg border border-cyan-300/50 bg-white px-3 py-2 text-sm text-cyan-900 outline-none ring-cyan-300 focus:ring"
+                    className="public-input rounded-lg border border-cyan-300/50 bg-white px-3 py-2 text-sm text-cyan-900 outline-none ring-cyan-300 focus:ring"
                   >
-                    <option value="7">Ultimos 7 dias</option>
-                    <option value="30">Ultimos 30 dias</option>
-                    <option value="90">Ultimos 90 dias</option>
-                    <option value="ALL">Todo periodo</option>
+                    <option value="7">Últimos 7 dias</option>
+                    <option value="30">Últimos 30 dias</option>
+                    <option value="90">Últimos 90 dias</option>
+                    <option value="ALL">Todo período</option>
                   </select>
                 </div>
               </div>

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+﻿import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import { PrintableTicket } from '../components/PrintableTicket';
+import { PrintModal } from '../components/PrintModal';
+import type { PrintModalRef } from '../components/PrintModal';
 
 interface Ticket {
   id: string;
@@ -11,7 +12,7 @@ interface Ticket {
 
 interface CortesiaResponse {
   orderId: string;
-  tickets: Array<{ name: string; qrToken: string }>;
+  tickets: Array<{ name: string; qrToken: string; maxUses?: number }>;
   message: string;
 }
 type CortesiaTab = 'operacao' | 'resultado' | 'impressao';
@@ -31,6 +32,7 @@ export function Cortesia() {
   const [isLoading, setIsLoading] = useState(false);
   const [result, setResult] = useState<CortesiaResponse | null>(null);
   const [error, setError] = useState('');
+  const printModalRef = useRef<PrintModalRef>(null);
 
   const selectedTicket = useMemo(
     () => tickets.find((ticket) => ticket.id === selectedTicketId) || null,
@@ -38,15 +40,15 @@ export function Cortesia() {
   );
   const canGenerate = !!selectedTicketId && quantity > 0 && !!observacao.trim() && !!token && !isLoading;
   const generateDisabledReason = !token
-    ? 'Sessao invalida. Faca login novamente.'
+    ? 'Sessão inválida. Faça login novamente.'
     : !selectedTicketId
       ? 'Selecione um tipo de ingresso para gerar cortesia.'
       : quantity <= 0
-        ? 'Quantidade invalida. Informe ao menos 1.'
+        ? 'Quantidade inválida. Informe ao menos 1.'
         : !observacao.trim()
-          ? 'Informe a observacao obrigatoria para auditoria.'
+          ? 'Informe a observação obrigatória para auditoria.'
           : isLoading
-            ? 'Geracao em andamento. Aguarde concluir.'
+            ? 'Geração em andamento. Aguarde concluir.'
             : null;
 
   useEffect(() => {
@@ -67,7 +69,7 @@ export function Cortesia() {
 
   const handleGenerate = async () => {
     if (!selectedTicketId || quantity <= 0 || !observacao.trim() || !token) {
-      setError('Preencha todos os campos obrigatorios.');
+      setError('Preencha todos os campos obrigatórios.');
       return;
     }
 
@@ -99,7 +101,7 @@ export function Cortesia() {
         setError(data.error || 'Erro ao gerar cortesia.');
       }
     } catch (err) {
-      setError('Erro de conexao com o servidor.');
+      setError('Erro de conexão com o servidor.');
       console.error(err);
     } finally {
       setIsLoading(false);
@@ -107,23 +109,23 @@ export function Cortesia() {
   };
 
   const handlePrint = () => {
-    setTimeout(() => window.print(), 120);
+    printModalRef.current?.handlePrint();
   };
 
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
       <header className={`${card} p-5 no-print`}>
         <h1 className="text-2xl font-bold text-slate-900">Cortesias</h1>
-        <p className="text-sm text-slate-600">Geracao e impressao de ingressos de cortesia com rastreabilidade.</p>
+        <p className="text-sm text-slate-600">Geração e impressão de ingressos de cortesia com rastreabilidade.</p>
       </header>
 
       <main className="max-w-5xl mx-auto space-y-4">
         <section className={`${card} p-4 no-print`}>
           <div className="flex flex-wrap gap-2">
             {[
-              { id: 'operacao', label: 'Operacao' },
+              { id: 'operacao', label: 'Operação' },
               { id: 'resultado', label: 'Resultado' },
-              { id: 'impressao', label: 'Impressao' },
+              { id: 'impressao', label: 'Impressão' },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -177,13 +179,13 @@ export function Cortesia() {
           {selectedTicket && (
             <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">
               <p>
-                <strong>Selecionado:</strong> {selectedTicket.name} | <strong>Preco referencia:</strong> R$ {selectedTicket.price.toFixed(2)}
+                <strong>Selecionado:</strong> {selectedTicket.name} | <strong>Preço de referência:</strong> R$ {selectedTicket.price.toFixed(2)}
               </p>
             </div>
           )}
 
           <div className="mt-4">
-            <label className={label}>Observacao obrigatoria</label>
+            <label className={label}>Observação obrigatória</label>
             <textarea
               value={observacao}
               onChange={(e) => setObservacao(e.target.value)}
@@ -237,7 +239,7 @@ export function Cortesia() {
               </>
             ) : (
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
-                Nenhuma cortesia gerada ainda nesta sessao.
+                Nenhuma cortesia gerada ainda nesta sessão.
               </div>
             )}
           </section>
@@ -245,12 +247,12 @@ export function Cortesia() {
 
         {activeTab === 'impressao' && (
           <section className={`${card} p-5 no-print`}>
-            <h2 className="text-lg font-semibold text-slate-900">Fila de Impressao</h2>
+            <h2 className="text-lg font-semibold text-slate-900">Fila de Impressão</h2>
             {result ? (
               <div className="space-y-3">
                 <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
                   <p>
-                    Pedido <strong>{result.orderId}</strong> pronto para impressao.
+                    Pedido <strong>{result.orderId}</strong> pronto para impressão.
                   </p>
                   <p className="mt-1">Total de bilhetes: <strong>{result.tickets.length}</strong></p>
                 </div>
@@ -263,33 +265,22 @@ export function Cortesia() {
               </div>
             ) : (
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">
-                Gere uma cortesia na aba Operacao para habilitar impressao.
+                Gere uma cortesia na aba Operação para habilitar impressão.
               </div>
             )}
           </section>
         )}
 
         {result && (
-          <div className="print-only">
-            {result.tickets.map((ticket, index) => (
-              <div key={`${ticket.qrToken}-${index}`} className="page-break">
-                <PrintableTicket ticket={ticket} orderId={result.orderId} template="premium" />
-              </div>
-            ))}
-          </div>
+          <PrintModal
+            ref={printModalRef}
+            tickets={result.tickets}
+            orderId={result.orderId}
+            onAfterPrint={() => {}}
+          />
         )}
       </main>
-
-      <style>{`
-        .print-only { display: none; }
-        @media print {
-          .no-print { display: none !important; }
-          .print-only { display: block !important; }
-          .page-break { page-break-after: always; }
-          .page-break:last-child { page-break-after: auto; }
-          body { background: #fff !important; }
-        }
-      `}</style>
     </div>
   );
 }
+

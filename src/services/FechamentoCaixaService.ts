@@ -45,8 +45,30 @@ export interface CaixaConferenciaValores {
   creditoContado: number;
 }
 
+type ClimaAbertura = 'SOL' | 'CHUVA';
+
 export class FechamentoCaixaService {
   private static operationalTablesChecked = false;
+
+  private static extractClimaAbertura(observacoes?: string | null): ClimaAbertura | null {
+    const text = String(observacoes || '');
+    const match = text.match(/clima abertura:\s*(sol|chuva)/i);
+    if (!match?.[1]) return null;
+    const clima = match[1].toUpperCase();
+    return clima === 'SOL' || clima === 'CHUVA' ? (clima as ClimaAbertura) : null;
+  }
+
+  private static mergeObservacoesFechamento(
+    observacoesAbertura?: string | null,
+    observacoesFechamento?: string | null
+  ): string | null {
+    const abertura = String(observacoesAbertura || '').trim();
+    const fechamento = String(observacoesFechamento || '').trim();
+    if (!abertura && !fechamento) return null;
+    if (!abertura) return `Obs fechamento: ${fechamento}`;
+    if (!fechamento) return abertura;
+    return `${abertura} | Obs fechamento: ${fechamento}`;
+  }
 
   private static async ensureOperationalTables() {
     if (this.operationalTablesChecked) return;
@@ -473,7 +495,7 @@ export class FechamentoCaixaService {
         totalCancelado: resumo.totalCancelado,
         quantidadeVendas: resumo.quantidadeVendas,
         quantidadeCancela: resumo.quantidadeCancela,
-        observacoes,
+        observacoes: this.mergeObservacoesFechamento(caixa.observacoes, observacoes),
       },
     });
 
@@ -547,12 +569,21 @@ export class FechamentoCaixaService {
     userId?: string,
     startDate?: Date,
     endDate?: Date,
-    limit: number = 50
+    limit: number = 50,
+    climaAbertura?: ClimaAbertura
   ) {
-    return prisma.fechamentoCaixa.findMany({
+    const rows = await prisma.fechamentoCaixa.findMany({
       where: {
         ...(userId ? { userId } : {}),
         status: 'FECHADO',
+        ...(climaAbertura
+          ? {
+              observacoes: {
+                contains: `Clima abertura: ${climaAbertura}`,
+                mode: 'insensitive',
+              },
+            }
+          : {}),
         ...(startDate && endDate
           ? { dataFechamento: { gte: startDate, lte: endDate } }
           : {}),
@@ -565,6 +596,11 @@ export class FechamentoCaixaService {
       orderBy: { dataFechamento: 'desc' },
       take: limit,
     });
+
+    return rows.map((row) => ({
+      ...row,
+      climaAbertura: this.extractClimaAbertura(row.observacoes),
+    }));
   }
 
   /**
@@ -606,7 +642,13 @@ export class FechamentoCaixaService {
       },
     });
 
-    return { fechamento, vendas };
+    return {
+      fechamento: {
+        ...fechamento,
+        climaAbertura: this.extractClimaAbertura(fechamento.observacoes),
+      },
+      vendas,
+    };
   }
 }
 

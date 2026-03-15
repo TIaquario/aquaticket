@@ -12,6 +12,10 @@ export function Layout({ children }: LayoutProps) {
     () => localStorage.getItem('sidebar-collapsed') === 'true'
   );
 
+  const handleContentClick = () => {
+    window.dispatchEvent(new CustomEvent('sidebar:collapse-request'));
+  };
+
   useEffect(() => {
     // Aplicar classe no body para ajustar margem do conteúdo
     if (isSidebarCollapsed) {
@@ -45,7 +49,7 @@ export function Layout({ children }: LayoutProps) {
   return (
     <div className="layout">
       <Sidebar />
-      <main className="layout-content">
+      <main className="layout-content" onClick={handleContentClick}>
         {children}
       </main>
     </div>

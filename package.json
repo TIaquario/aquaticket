@@ -11,6 +11,8 @@
         "dev:homolog:full:https": "scripts\\dev-homolog-full-https.cmd",
         "dev:all": "scripts\\dev-homolog-full-https.cmd",
         "dev:all:services": "scripts\\dev-all-services.cmd",
+        "start:operacao:stable": "scripts\\start-operacao-estavel.cmd",
+        "start:https:stable": "npm --prefix pdv-frontend run start:https:stable",
         "dev:service": "scripts\\dev-service.cmd",
         "dev:service:full": "scripts\\dev-all-services.cmd",
         "dev:homolog:check": "scripts\\check-homolog.cmd",
@@ -23,7 +25,9 @@
         "start": "ts-node src/server.ts",
         "typecheck": "tsc --noEmit -p tsconfig.json",
         "db:seed": "ts-node prisma/seed.ts",
-        "check:encoding": "node scripts/check-encoding.js"
+        "fix:encoding": "node scripts/fix-encoding.js",
+        "check:encoding": "node scripts/check-encoding.js",
+        "encoding": "npm run fix:encoding && npm run check:encoding"
     },
     "keywords": [],
     "author": "",
@@ -44,6 +48,7 @@
     },
     "dependencies": {
         "@fastify/cors": "^11.2.0",
+        "@fastify/multipart": "^9.4.0",
         "@fastify/rate-limit": "^10.3.0",
         "@fastify/static": "^9.0.0",
         "@prisma/client": "^5.22.0",
@@ -71,4 +76,3 @@
         "xmlbuilder2": "^4.0.3"
     }
 }
-

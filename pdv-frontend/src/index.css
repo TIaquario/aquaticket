@@ -112,6 +112,21 @@
   font-weight: 700;
 }
 
+.ticket-cut-guide {
+  margin-top: 2.4mm;
+  padding-top: 1.6mm;
+  border-top: 2px dashed #000;
+  text-align: center;
+}
+
+.ticket-cut-guide span {
+  display: inline-block;
+  margin-top: 0.8mm;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.8px;
+}
+
 .ticket-template-compacto {
   padding: 3.2mm;
 }
@@ -135,9 +150,13 @@
   font-size: 11px;
 }
 
-.ticket-template-compacto .ticket-divider {
-  margin: 2mm 0;
-}
+  .ticket-template-compacto .ticket-divider {
+    margin: 2mm 0;
+  }
+
+  .ticket-template-compacto .ticket-cut-guide {
+    margin-top: 2.2mm;
+  }
 
 /* Impressao para bobina 80mm */
 @media print {
@@ -217,6 +236,20 @@
   .ticket-legal {
     font-size: 11px;
     color: #000 !important;
+  }
+
+  .ticket-cut-guide {
+    margin-top: 3mm;
+    padding-top: 2mm;
+    border-top: 2px dashed #000;
+    margin-bottom: 4mm;
+  }
+
+  .ticket-cut-guide span {
+    font-size: 12px;
+    font-weight: 900 !important;
+    color: #000 !important;
+    letter-spacing: 1px;
   }
 
   .ticket-divider {

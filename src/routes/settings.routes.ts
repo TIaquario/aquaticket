@@ -1,8 +1,12 @@
 import { FastifyInstance } from 'fastify';
+import fs from 'fs';
+import path from 'path';
+import { pipeline } from 'stream/promises';
 import { authenticateToken, requireAdmin } from '../middleware/auth';
 import { SettingsService } from '../services/SettingsService';
 import { AuditTrailService } from '../services/AuditTrailService';
 import { PublicSiteThemeService } from '../services/PublicSiteThemeService';
+import { PublicSiteThemeAnalyticsService } from '../services/PublicSiteThemeAnalyticsService';
 
 export async function settingsRoutes(server: FastifyInstance) {
   const getUserAgent = (request: any): string | null => {
@@ -185,6 +189,7 @@ export async function settingsRoutes(server: FastifyInstance) {
 
   server.post('/api/settings/public-site-theme', {
     preHandler: [authenticateToken, requireAdmin],
+    bodyLimit: 40 * 1024 * 1024,
   }, async (request, reply) => {
     try {
       const theme = await PublicSiteThemeService.saveTheme(request.body as any);
@@ -194,6 +199,119 @@ export async function settingsRoutes(server: FastifyInstance) {
       await audit(request, 'SETTINGS_PUBLIC_SITE_THEME_SAVE', 'FAILURE', { error: (error as Error).message });
       server.log.error(error);
       return reply.status(500).send({ error: 'Erro ao salvar tema do site publico' });
+    }
+  });
+
+  server.post('/api/settings/public-site-theme/upload-video', {
+    preHandler: [authenticateToken, requireAdmin],
+    bodyLimit: 220 * 1024 * 1024,
+  }, async (request, reply) => {
+    try {
+      const reqAny = request as any;
+      if (typeof reqAny.file !== 'function') {
+        return reply.status(500).send({ error: 'Upload de arquivo nao habilitado no servidor' });
+      }
+
+      const upload = await reqAny.file({
+        limits: { fileSize: 200 * 1024 * 1024, files: 1 },
+      });
+
+      if (!upload) {
+        return reply.status(400).send({ error: 'Arquivo de video nao enviado' });
+      }
+
+      const allowedMimeToExt: Record<string, string> = {
+        'video/mp4': '.mp4',
+        'video/webm': '.webm',
+        'video/ogg': '.ogg',
+        'video/quicktime': '.mov',
+      };
+
+      const rawMime = String(upload.mimetype || '').toLowerCase();
+      const rawFilename = String(upload.filename || '').trim();
+      const extFromName = path.extname(rawFilename).toLowerCase();
+      const ext = allowedMimeToExt[rawMime] || extFromName;
+      const allowedExt = new Set(['.mp4', '.webm', '.ogg', '.mov']);
+
+      if (!allowedExt.has(ext)) {
+        return reply.status(400).send({ error: 'Formato de video invalido. Use MP4, WEBM, OGG ou MOV.' });
+      }
+
+      const baseName = path.basename(rawFilename, path.extname(rawFilename));
+      const safeBase = baseName
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9-_]+/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^-|-$/g, '')
+        .toLowerCase() || 'hero-video';
+
+      const fileName = `${Date.now()}-${safeBase}${ext}`;
+      const videosDir = path.join(process.cwd(), 'site-publico', 'public', 'videos');
+      await fs.promises.mkdir(videosDir, { recursive: true });
+
+      const targetPath = path.join(videosDir, fileName);
+      await pipeline(upload.file, fs.createWriteStream(targetPath));
+      const stat = await fs.promises.stat(targetPath);
+
+      const payload = {
+        url: `/videos/${fileName}`,
+        fileName,
+        sizeBytes: stat.size,
+        mimeType: rawMime || null,
+      };
+
+      await audit(request, 'SETTINGS_PUBLIC_SITE_THEME_UPLOAD_VIDEO', 'SUCCESS', payload);
+      return reply.send(payload);
+    } catch (error) {
+      await audit(request, 'SETTINGS_PUBLIC_SITE_THEME_UPLOAD_VIDEO', 'FAILURE', { error: (error as Error).message });
+      server.log.error(error);
+      return reply.status(500).send({ error: 'Erro ao fazer upload do video do site publico' });
+    }
+  });
+
+  server.get('/api/settings/public-site-theme/history', {
+    preHandler: [authenticateToken, requireAdmin],
+  }, async (_request, reply) => {
+    try {
+      const versions = await PublicSiteThemeService.listVersions(40);
+      return reply.send({ versions });
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({ error: 'Erro ao buscar historico de temas' });
+    }
+  });
+
+  server.post('/api/settings/public-site-theme/restore', {
+    preHandler: [authenticateToken, requireAdmin],
+  }, async (request, reply) => {
+    try {
+      const body = request.body as { versionId?: string };
+      const versionId = String(body?.versionId || '').trim();
+      if (!versionId) {
+        return reply.status(400).send({ error: 'versionId obrigatorio' });
+      }
+      const theme = await PublicSiteThemeService.restoreVersion(versionId);
+      await audit(request, 'SETTINGS_PUBLIC_SITE_THEME_RESTORE', 'SUCCESS', { versionId });
+      return reply.send(theme);
+    } catch (error) {
+      await audit(request, 'SETTINGS_PUBLIC_SITE_THEME_RESTORE', 'FAILURE', { error: (error as Error).message });
+      server.log.error(error);
+      return reply.status(500).send({ error: 'Erro ao restaurar versao do tema' });
+    }
+  });
+
+  server.get('/api/settings/public-site-theme/analytics', {
+    preHandler: [authenticateToken, requireAdmin],
+  }, async (request, reply) => {
+    try {
+      const q = request.query as { days?: string };
+      const days = Number(q?.days || 30);
+      const summary = await PublicSiteThemeAnalyticsService.summary(days);
+      return reply.send(summary);
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({ error: 'Erro ao buscar analytics do tema' });
     }
   });
 }

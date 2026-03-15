@@ -13,6 +13,8 @@ interface OperationalSettings {
   pdvEndDate: string | null;
   siteStartDate: string | null;
   siteEndDate: string | null;
+  blockedDatesPdv: string[];
+  blockedDatesSite: string[];
   enableTimeSlots: boolean;
   slotDurationMinutes: number;
   slotCapacity: number;
@@ -34,6 +36,8 @@ const defaults: OperationalSettings = {
   pdvEndDate: null,
   siteStartDate: null,
   siteEndDate: null,
+  blockedDatesPdv: [],
+  blockedDatesSite: [],
   enableTimeSlots: false,
   slotDurationMinutes: 60,
   slotCapacity: 100,
@@ -69,6 +73,8 @@ export function Operacional() {
   const [activeTab, setActiveTab] = useState<OperacionalTab>('horarios');
   const [data, setData] = useState<OperationalSettings>(defaults);
   const [notice, setNotice] = useState<Notice>(null);
+  const [newBlockedDatePdv, setNewBlockedDatePdv] = useState('');
+  const [newBlockedDateSite, setNewBlockedDateSite] = useState('');
 
   const api = 'http://localhost:3000';
   const authHeaders = useMemo<Record<string, string> | null>(
@@ -117,7 +123,7 @@ export function Operacional() {
     if (data.slotCapacity < 1) return 'Capacidade por slot deve ser >= 1.';
     if (data.maxOverallCapacity < 1) return 'Capacidade maxima total deve ser >= 1.';
     if (data.slotCapacity > data.maxOverallCapacity) {
-      return 'Capacidade por slot nao pode ser maior que capacidade maxima total.';
+      return 'Capacidade por slot não pode ser maior que capacidade máxima total.';
     }
     if (data.openingTime >= data.closingTime) {
       return 'Horario de abertura deve ser menor que horario de fechamento.';
@@ -126,13 +132,13 @@ export function Operacional() {
       return 'Selecione ao menos um dia para o PDV.';
     }
     if (data.siteSalesEnabled && (!Array.isArray(data.openWeekDaysSite) || data.openWeekDaysSite.length === 0)) {
-      return 'Selecione ao menos um dia para o Site publico.';
+      return 'Selecione ao menos um dia para o Site público.';
     }
     if (data.pdvStartDate && data.pdvEndDate && data.pdvStartDate > data.pdvEndDate) {
-      return 'Periodo do PDV invalido: data inicial maior que final.';
+      return 'Período do PDV inválido: data inicial maior que final.';
     }
     if (data.siteStartDate && data.siteEndDate && data.siteStartDate > data.siteEndDate) {
-      return 'Periodo do Site invalido: data inicial maior que final.';
+      return 'Período do Site inválido: data inicial maior que final.';
     }
     return null;
   };
@@ -148,6 +154,26 @@ export function Operacional() {
           : [...current, day].sort((a, b) => a - b),
       };
     });
+  };
+
+  const addBlockedDate = (field: 'blockedDatesPdv' | 'blockedDatesSite', value: string) => {
+    const date = String(value || '').trim();
+    if (!date) return;
+    setData((prev) => {
+      const current = Array.isArray(prev[field]) ? prev[field] : [];
+      if (current.includes(date)) return prev;
+      return {
+        ...prev,
+        [field]: [...current, date].sort(),
+      };
+    });
+  };
+
+  const removeBlockedDate = (field: 'blockedDatesPdv' | 'blockedDatesSite', value: string) => {
+    setData((prev) => ({
+      ...prev,
+      [field]: (prev[field] || []).filter((entry) => entry !== value),
+    }));
   };
 
   const save = async () => {
@@ -180,7 +206,7 @@ export function Operacional() {
 
       const json = await res.json().catch(() => null);
       if (!res.ok) throw new Error(json?.error || 'Falha ao salvar operacional');
-      notify('success', 'Configuracoes operacionais salvas com sucesso.');
+      notify('success', 'Configurações operacionais salvas com sucesso.');
     } catch (error: unknown) {
       notify('error', `Erro ao salvar operacional: ${getErrorMessage(error)}`);
     } finally {
@@ -188,14 +214,14 @@ export function Operacional() {
     }
   };
 
-  if (loading) return <div className="p-3 sm:p-4 md:p-6 text-gray-600">Carregando configuracoes operacionais...</div>;
+  if (loading) return <div className="p-3 sm:p-4 md:p-6 text-gray-600">Carregando configurações operacionais...</div>;
 
   return (
     <div className="p-3 sm:p-4 md:p-6 space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-gray-800">Configuracoes Operacionais</h1>
+        <h1 className="text-2xl font-bold text-gray-800">Configurações Operacionais</h1>
         <p className="text-sm text-gray-500 mt-1">
-          Defina regras separadas para PDV e Site publico, com pausa imediata de venda online.
+          Defina regras separadas para PDV e Site público, com pausa imediata de venda online.
         </p>
       </div>
 
@@ -280,12 +306,48 @@ export function Operacional() {
                     ))}
                   </div>
                 </div>
+                <div>
+                  <label className={label}>Datas bloqueadas PDV</label>
+                  <div className="flex gap-2">
+                    <input
+                      type="date"
+                      className={input}
+                      value={newBlockedDatePdv}
+                      onChange={(e) => setNewBlockedDatePdv(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        addBlockedDate('blockedDatesPdv', newBlockedDatePdv);
+                        setNewBlockedDatePdv('');
+                      }}
+                      className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      Adicionar
+                    </button>
+                  </div>
+                  {data.blockedDatesPdv.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {data.blockedDatesPdv.map((date) => (
+                        <button
+                          type="button"
+                          key={`pdv-block-${date}`}
+                          onClick={() => removeBlockedDate('blockedDatesPdv', date)}
+                          className="rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-xs font-semibold text-rose-700"
+                          title="Remover bloqueio"
+                        >
+                          {date} x
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="border border-gray-200 rounded-xl p-4 space-y-4 bg-blue-50">
                 <label className="flex items-center gap-2 text-sm font-semibold text-gray-800">
                   <input type="checkbox" checked={data.siteSalesEnabled} onChange={(e) => setData({ ...data, siteSalesEnabled: e.target.checked })} />
-                  Site publico habilitado
+                  Site público habilitado
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -312,6 +374,42 @@ export function Operacional() {
                       </label>
                     ))}
                   </div>
+                </div>
+                <div>
+                  <label className={label}>Datas bloqueadas Site</label>
+                  <div className="flex gap-2">
+                    <input
+                      type="date"
+                      className={input}
+                      value={newBlockedDateSite}
+                      onChange={(e) => setNewBlockedDateSite(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        addBlockedDate('blockedDatesSite', newBlockedDateSite);
+                        setNewBlockedDateSite('');
+                      }}
+                      className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      Adicionar
+                    </button>
+                  </div>
+                  {data.blockedDatesSite.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {data.blockedDatesSite.map((date) => (
+                        <button
+                          type="button"
+                          key={`site-block-${date}`}
+                          onClick={() => removeBlockedDate('blockedDatesSite', date)}
+                          className="rounded-md border border-rose-200 bg-rose-50 px-2 py-1 text-xs font-semibold text-rose-700"
+                          title="Remover bloqueio"
+                        >
+                          {date} x
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -340,7 +438,7 @@ export function Operacional() {
         )}
 
         <div className="rounded-lg bg-blue-50 border border-blue-200 px-4 py-3 text-sm text-blue-800">
-          Dica: para parar vendas online imediatamente, desmarque "Site publico habilitado" e salve.
+          Dica: para parar vendas online imediatamente, desmarque "Site público habilitado" e salve.
         </div>
 
         <div className="flex justify-stretch md:justify-end">
@@ -356,3 +454,4 @@ export function Operacional() {
     </div>
   );
 }
+

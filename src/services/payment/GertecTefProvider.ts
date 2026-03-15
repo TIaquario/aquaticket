@@ -210,14 +210,6 @@ export class GertecTefProvider implements ITefProvider {
       transactionId: string,
       password?: string
     ): Promise<CancelPaymentResponse> => {
-      // Senha gerencial padrão Gertec: 123456
-      if (password !== '123456' && password !== undefined) {
-        return {
-          success: false,
-          message: 'Senha gerencial inválida',
-        };
-      }
-
       return this.cancelPayment({
         transactionId,
         orderId: '',

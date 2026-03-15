@@ -15,9 +15,11 @@ interface MenuItem {
 type IconKey =
   | 'operacao'
   | 'pdv'
+  | 'agendamentos'
   | 'gate'
   | 'caixa'
   | 'estornos'
+  | 'catraca'
   | 'ingressos'
   | 'cortesia'
   | 'financeiro'
@@ -46,9 +48,12 @@ const menuItems: MenuItem[] = [
     roles: ['CASHIER', 'GATE', 'ADMIN'],
     children: [
       { path: '/', icon: 'pdv', label: 'PDV Bilheteria', roles: ['CASHIER', 'ADMIN'] },
+      { path: '/operacao/agendamentos', icon: 'agendamentos', label: 'Agendamentos', roles: ['CASHIER', 'ADMIN'] },
       { path: '/portaria', icon: 'gate', label: 'Portaria', roles: ['GATE', 'ADMIN'] },
       { path: '/fechamento-caixa', icon: 'caixa', label: 'Caixa', roles: ['CASHIER', 'ADMIN'] },
       { path: '/operacao/estornos', icon: 'estornos', label: 'Estornos', roles: ['CASHIER', 'ADMIN'] },
+      { path: '/operacao/catraca-leituras', icon: 'catraca', label: 'Leituras Catraca', roles: ['GATE', 'ADMIN'] },
+      { path: '/operacao/catraca', icon: 'catraca', label: 'Comunicação Catraca', roles: ['GATE', 'ADMIN'] },
       { path: '/gerenciar-ingressos', icon: 'ingressos', label: 'Ingressos', roles: ['ADMIN'] },
       { path: '/cortesia', icon: 'cortesia', label: 'Cortesias', roles: ['ADMIN'] },
     ],
@@ -76,6 +81,7 @@ const menuItems: MenuItem[] = [
     roles: ['ADMIN'],
     children: [
       { path: '/gestao/modulos', icon: 'modulos', label: 'Módulos', roles: ['ADMIN'] },
+      { path: '/inteligencia/visitantes-tempo-real', icon: 'dashboard', label: 'Visitantes Tempo Real', roles: ['ADMIN'] },
       { path: '/relatorios', icon: 'relatorios', label: 'Relatórios', roles: ['ADMIN'] },
       { path: '/relatorio/cortesias', icon: 'relatorio-cortesias', label: 'Cortesias', roles: ['ADMIN'] },
     ],
@@ -134,9 +140,11 @@ const findActiveParentPath = (items: MenuItem[], pathname: string): string | nul
 const iconPaths: Record<IconKey, string> = {
   operacao: 'M3 12h18M6 7h12M8 17h8',
   pdv: 'M4 6h16v12H4zM4 10h16',
+  agendamentos: 'M7 3v3M17 3v3M4 8h16M5 6h14a1 1 0 0 1 1 1v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a1 1 0 0 1 1-1zM9 13h6M9 17h4',
   gate: 'M5 3h10v18H5zM15 12h4',
   caixa: 'M3 7h18v10H3zM7 12h10',
   estornos: 'M5 12h14M12 5l7 7-7 7',
+  catraca: 'M4 7h16v10H4zM8 7V5h8v2M8 17v2h8v-2M12 9v6',
   ingressos: 'M4 8h16v8H4zM8 8v8M16 8v8',
   cortesia: 'M12 4l2.5 4.5L20 9l-4 3.5 1 5L12 15l-5 2.5 1-5L4 9l5.5-.5z',
   financeiro: 'M4 16l4-4 3 3 5-6 4 2',
@@ -198,6 +206,26 @@ export function Sidebar() {
     };
   }, [isMobile, isMobileMenuOpen]);
 
+  useEffect(() => {
+    const handleCollapseRequest = () => {
+      if (isMobile) {
+        setIsMobileMenuOpen(false);
+        return;
+      }
+
+      if (!isCollapsed) {
+        setIsCollapsed(true);
+        localStorage.setItem('sidebar-collapsed', 'true');
+        window.dispatchEvent(new CustomEvent('sidebar:toggle', { detail: { collapsed: true } }));
+      }
+    };
+
+    window.addEventListener('sidebar:collapse-request', handleCollapseRequest as EventListener);
+    return () => {
+      window.removeEventListener('sidebar:collapse-request', handleCollapseRequest as EventListener);
+    };
+  }, [isMobile, isCollapsed]);
+
   const filteredItems = useMemo(() => {
     if (!user) return [];
     return filterMenuByRole(menuItems, user.role);
@@ -239,17 +267,11 @@ export function Sidebar() {
   }, [filteredItems, menuSearch]);
 
   const [openSubmenu, setOpenSubmenu] = useState<string | null>(() => null);
-
-  useEffect(() => {
-    if (!user) return;
-    if (!isMobile && isCollapsed) {
-      setOpenSubmenu(null);
-      return;
-    }
-
-    const activeParent = findActiveParentPath(filteredItems, location.pathname);
-    if (activeParent) setOpenSubmenu(activeParent);
-  }, [isCollapsed, location.pathname, filteredItems, user]);
+  const effectiveOpenSubmenu = useMemo(() => {
+    if (!user || (!isMobile && isCollapsed)) return null;
+    if (openSubmenu) return openSubmenu;
+    return findActiveParentPath(filteredItems, location.pathname);
+  }, [user, isMobile, isCollapsed, openSubmenu, filteredItems, location.pathname]);
 
   if (!user) return null;
 
@@ -289,7 +311,7 @@ export function Sidebar() {
 
   const renderNavItems = (items: MenuItem[]) => {
     return items.map((item) => {
-      const isSubmenuOpen = openSubmenu === item.path;
+      const isSubmenuOpen = effectiveOpenSubmenu === item.path;
       const isParentActive = item.children?.some(
         (child) => location.pathname === child.path || location.pathname.startsWith(`${child.path}/`)
       );

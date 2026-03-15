@@ -1,0 +1,82 @@
+﻿[
+    {
+        "step":  "login_admin",
+        "status":  "APROVADO",
+        "detail":  "userId=cmmplr09w0000e9i3sqjjpx9m"
+    },
+    {
+        "step":  "caixa_status",
+        "status":  "APROVADO",
+        "detail":  "{\"isOpen\":true,\"caixa\":{\"id\":\"cmmpltlfg000qq1hum18aj3k0\",\"userId\":\"cmmplr09w0000e9i3sqjjpx9m\",\"dataAbertura\":\"2026-03-14T00:45:28.636Z\",\"dataFechamento\":null,\"totalDinheiro\":0,\"totalPix\":0,\"totalDebito\":0,\"totalCredito\":0,\"totalCortesias\":0,\"totalVendido\":0,\"totalCancelado\":0,\"quantidadeVendas\":0,\"quantidadeCancela\":0,\"observacoes\":\"Clima abertura: SOL | Homologacao automatizada\",\"status\":\"ABERTO\",\"createdAt\":\"2026-03-14T00:45:28.636Z\",\"updatedAt\":\"2026-03-14T00:45:28.636Z\"}}"
+    },
+    {
+        "step":  "tickets_pdv",
+        "status":  "APROVADO",
+        "detail":  "cash=8347-15; split=8348-20"
+    },
+    {
+        "step":  "venda_dinheiro",
+        "status":  "APROVADO",
+        "detail":  "orderId=cmmpnbn1u000s6jh04cgz4kun"
+    },
+    {
+        "step":  "reprint_order_cash",
+        "status":  "APROVADO",
+        "detail":  "{\"id\":\"cmmpnbn1u000s6jh04cgz4kun\",\"userId\":\"cmmplr09w0000e9i3sqjjpx9m\",\"status\":\"PAID\",\"total\":15,\"createdAt\":\"2026-03-14T01:27:30.163Z\",\"updatedAt\":\"2026-03-14T01:27:30.163Z\",\"canceledAt\":null,\"canceledBy\":null,\"cancelReason\":null,\"User\":{\"id\":\"cmmplr09w0000e9i3sqjjpx9m\",\"name\":\"Administrador\",\"email\":\"admin@aquaticket.com\"},\"OrderItem\":[{\"id\":\"cmmpnbn1u000u6jh0qrmlqgjl\",\"orderId\":\"cmmpnbn1u000s6jh04cgz4kun\",\"ticketId\":\"cmlwwtto2000bnw2r1hpwf46h\",\"productId\":null,\"quantity\":1,\"price\":15,\"createdAt\":\"2026-03-14T01:27:30.163Z\",\"updatedAt\":\"2026-03-14T01:27:30.163Z\",\"Ticket\":{\"id\":\"cmlwwtto2000bnw2r1hpwf46h\",\"name\":\"Grupo R$15 Escola Pública SEM Monitor\",\"code\":\"8347\",\"category\":\"Grupo Escolar\",\"imageUrl\":null,\"imageFit\":\"CONTAIN\",\"description\":\"Ingresso de grupo para escola pública sem monitor acompanhante.\",\"price\":15,\"serviceFee\":0,\"taxRate\":0,\"stock\":5001,\"minPerOrder\":1,\"maxPerOrder\":10,\"isActive\":true,\"allowCourtesy\":false,\"allowPdv\":true,\"allowSite\":false,\"saleStartAt\":null,\"saleEndAt\":null,\"sessionDate\":null,\"createdAt\":\"2026-02-21T22:48:15.986Z\",\"updatedAt\":\"2026-03-14T00:49:14.855Z\",\"ticketsPerUnit\":1},\"TicketInstance\":[{\"id\":\"cmmpnbn1x000x6jh0im5q03z9\",\"orderItemId\":\"cmmpnbn1u000u6jh0qrmlqgjl\",\"status\":\"VALID\",\"checkInAt\":null,\"createdAt\":\"2026-03-14T01:27:30.165Z\",\"updatedAt\":\"2026-03-14T01:27:30.167Z\",\"maxUses\":1,\"usedCount\":0,\"qrCode\":\"514952731\"}]}],\"Transaction\":[{\"id\":\"cmmpnbn1u000v6jh0zcnm4osz\",\"orderId\":\"cmmpnbn1u000s6jh04cgz4kun\",\"paymentMethod\":\"DINHEIRO\",\"amount\":15,\"status\":\"APPROVED\",\"fiscalData\":null,\"createdAt\":\"2026-03-14T01:27:30.163Z\",\"updatedAt\":\"2026-03-14T01:27:30.163Z\"}]}"
+    },
+    {
+        "step":  "init_pix",
+        "status":  "APROVADO",
+        "detail":  "tx=pix_231a3f5ee8a8bc31a557a91d4019935f status=PENDING"
+    },
+    {
+        "step":  "confirm_pix_mock",
+        "status":  "APROVADO",
+        "detail":  "{\"success\":true,\"transactionId\":\"pix_231a3f5ee8a8bc31a557a91d4019935f\",\"status\":\"APPROVED\",\"message\":\"Pagamento aprovado\"}"
+    },
+    {
+        "step":  "init_credito",
+        "status":  "APROVADO",
+        "detail":  "tx=tef_ef72332ef58ad5d42e0f9429693e01fb status=APPROVED amount=10"
+    },
+    {
+        "step":  "venda_split_pix_credito",
+        "status":  "APROVADO",
+        "detail":  "{\"orderId\":\"cmmpnbtr900106jh0ewyfgbai\",\"tickets\":[{\"name\":\"Grupo R$20 Escola Pública COM Monitor\",\"qrToken\":\"591931746\",\"maxUses\":1}]}"
+    },
+    {
+        "step":  "tef_reprint_credito",
+        "status":  "APROVADO",
+        "detail":  "{\"receipt\":\"========================================\\n          COMPROVANTE SIMULADO          \\n========================================\\n\\nVIA: LOJA\\n\\nESTABELECIMENTO: AQUATICKET PARK\\nCNPJ: 00.000.000/0001-00\\nTERMINAL: SW000001\\n\\n----------------------------------------\\n\\nTRANSACAO: CREDITO\\nVALOR: R$ 10.00\\n\\nDATA: 13/03/2026\\nHORA: 22:27:38\\n\\nNSU: 451658307\\nAUTORIZACAO: 8GOL1U\\nREDE: CIELO\\n\\nCARTAO: **** **** **** 1234\\n\\n----------------------------------------\\n\\n** TRANSACAO SIMULADA - MODO TESTE **\\n\\nPara usar servidor SiTef real,\\nconfigure SITEF_IP no arquivo .env\\n\\n========================================\"}"
+    },
+    {
+        "step":  "cancel_senha_errada",
+        "status":  "APROVADO",
+        "detail":  "{\"error\":\"Senha gerencial invalida\"}"
+    },
+    {
+        "step":  "cancel_senha_correta",
+        "status":  "APROVADO",
+        "detail":  "{\"message\":\"Pedido cancelado com sucesso\",\"financialSync\":[{\"transactionId\":\"cmmpnbtr900136jh0caxiieep\",\"paymentMethod\":\"PIX\",\"paymentTransactionId\":\"pix_231a3f5ee8a8bc31a557a91d4019935f\",\"status\":\"CANCELED\",\"message\":\"Pagamento aprovado marcado para estorno/cancelamento.\"},{\"transactionId\":\"cmmpnbtr900146jh0r5bsubis\",\"paymentMethod\":\"CREDITO\",\"paymentTransactionId\":\"tef_ef72332ef58ad5d42e0f9429693e01fb\",\"status\":\"CANCELED\",\"message\":\"Cancelada administrativamente no PDV\"}],\"order\":{\"id\":\"cmmpnbtr900106jh0ewyfgbai\",\"userId\":\"cmmplr09w0000e9i3sqjjpx9m\",\"status\":\"CANCELED\",\"total\":20,\"createdAt\":\"2026-03-14T01:27:38.853Z\",\"updatedAt\":\"2026-03-14T01:27:39.405Z\",\"canceledAt\":\"2026-03-14T01:27:39.403Z\",\"canceledBy\":\"cmmplr09w0000e9i3sqjjpx9m\",\"cancelReason\":\"homologacao cancelamento | aprovado_por_admin:cmmplr09w0000e9i3sqjjpx9m\",\"OrderItem\":[{\"id\":\"cmmpnbtr900126jh056v9cnkw\",\"orderId\":\"cmmpnbtr900106jh0ewyfgbai\",\"ticketId\":\"cmlwwtto4000cnw2rb78skh0h\",\"productId\":null,\"quantity\":1,\"price\":20,\"createdAt\":\"2026-03-14T01:27:38.853Z\",\"updatedAt\":\"2026-03-14T01:27:38.853Z\",\"TicketInstance\":[{\"id\":\"cmmpnbtrc00166jh0i1f97fkb\",\"orderItemId\":\"cmmpnbtr900126jh056v9cnkw\",\"status\":\"INVALID\",\"checkInAt\":null,\"createdAt\":\"2026-03-14T01:27:38.857Z\",\"updatedAt\":\"2026-03-14T01:27:39.404Z\",\"maxUses\":1,\"usedCount\":0,\"qrCode\":\"591931746\"}],\"Ticket\":{\"id\":\"cmlwwtto4000cnw2rb78skh0h\",\"name\":\"Grupo R$20 Escola Pública COM Monitor\",\"code\":\"8348\",\"category\":\"Grupo Escolar\",\"imageUrl\":null,\"imageFit\":\"CONTAIN\",\"description\":\"Ingresso de grupo para escola pública com monitor acompanhante.\",\"price\":20,\"serviceFee\":0,\"taxRate\":0,\"stock\":5001,\"minPerOrder\":1,\"maxPerOrder\":10,\"isActive\":true,\"allowCourtesy\":false,\"allowPdv\":true,\"allowSite\":false,\"saleStartAt\":null,\"saleEndAt\":null,\"sessionDate\":null,\"createdAt\":\"2026-02-21T22:48:15.988Z\",\"updatedAt\":\"2026-03-14T01:26:33.216Z\",\"ticketsPerUnit\":1}}],\"Transaction\":[{\"id\":\"cmmpnbtr900136jh0caxiieep\",\"orderId\":\"cmmpnbtr900106jh0ewyfgbai\",\"paymentMethod\":\"PIX\",\"amount\":10,\"status\":\"APPROVED\",\"fiscalData\":{\"source\":\"payment_orchestrator\",\"paymentTransactionId\":\"pix_231a3f5ee8a8bc31a557a91d4019935f\"},\"createdAt\":\"2026-03-14T01:27:38.853Z\",\"updatedAt\":\"2026-03-14T01:27:38.853Z\"},{\"id\":\"cmmpnbtr900146jh0r5bsubis\",\"orderId\":\"cmmpnbtr900106jh0ewyfgbai\",\"paymentMethod\":\"CREDITO\",\"amount\":10,\"status\":\"APPROVED\",\"fiscalData\":{\"source\":\"payment_orchestrator\",\"paymentTransactionId\":\"tef_ef72332ef58ad5d42e0f9429693e01fb\"},\"createdAt\":\"2026-03-14T01:27:38.853Z\",\"updatedAt\":\"2026-03-14T01:27:38.853Z\"}]},\"invalidatedTickets\":1,\"stockRestored\":1}"
+    },
+    {
+        "step":  "cancel_receipt",
+        "status":  "APROVADO",
+        "detail":  "{\"orderId\":\"cmmpnbtr900106jh0ewyfgbai\",\"status\":\"CANCELED\",\"receiptType\":\"TOTAL\",\"protocol\":\"DE92BDFE5F98\",\"receipt\":\"AQUATICKET - TOTAL\\nCOMPROVANTE DE CANCELAMENTO\\n------------------------------------------\\nPEDIDO: cmmpnbtr900106jh0ewyfgbai\\nEMISSAO: 13/03/2026, 22:27:39\\nSTATUS: CANCELED\\nOPERADOR: Administrador\\nCANCELADO EM: 13/03/2026, 22:27:39\\nMOTIVO: homologacao cancelamento | aprovado_por_admin:cmmplr09w0000e9i3sqjjpx9m\\n------------------------------------------\\nCANCELAMENTO TOTAL - FINANCEIRO\\n------------------------------------------\\n1. PIX | R$ 10.00\\n   STATUS: CANCELED\\n   TXID: pix_231a3f5ee8a8bc31a557a91d4019935f\\n   MSG: Pagamento aprovado marcado para estorno/cancelamento.\\n\\n2. CREDITO | R$ 10.00\\n   STATUS: CANCELED\\n   TXID: tef_ef72332ef58ad5d42e0f9429693e01fb\\n   MSG: Cancelada administrativamente no PDV\\n\\n------------------------------------------\\nRESUMO\\n------------------------------------------\\nTOTAL CANCELADO: R$ 20.00\\n------------------------------------------\\nPROTOCOLO: DE92BDFE5F98\\n------------------------------------------\\nDOCUMENTO AUXILIAR - NAO FISCAL\"}"
+    },
+    {
+        "step":  "reuso_tx_pix",
+        "status":  "APROVADO",
+        "detail":  "{\"error\":\"Pagamento nao apto para captura: Pagamento cancelado\",\"paymentStatus\":\"CANCELED\"}"
+    },
+    {
+        "step":  "init_credito2_debito2",
+        "status":  "APROVADO",
+        "detail":  "cc=tef_4a28ae1265c6d6c8d6cc90a30353214c db=tef_4329dff62f6923656fa4e0040409b137 total=20"
+    },
+    {
+        "step":  "venda_split_credito_debito",
+        "status":  "APROVADO",
+        "detail":  "{\"orderId\":\"cmmpnc7if00196jh0liin54o4\",\"tickets\":[{\"name\":\"Grupo R$20 Escola Pública COM Monitor\",\"qrToken\":\"556958282\",\"maxUses\":1}]}"
+    }
+]

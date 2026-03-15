@@ -1,3 +1,5 @@
+﻿import { apiUrl } from '../lib/apiBase';
+
 export interface BrandPrintProfile {
   displayName: string;
   legalName: string;
@@ -85,17 +87,22 @@ export function getBrandPrintProfile(): BrandPrintProfile {
   }
 }
 
-export async function syncBrandProfileFromApi(apiBaseUrl: string, token: string | null) {
+export async function syncBrandProfileFromApi(_apiBaseUrl: string, token: string | null) {
   if (typeof window === 'undefined' || !token) return;
   try {
-    const base = (apiBaseUrl || '').replace(/\/+$/, '');
-    const url = `${base}/api/settings/company/print`;
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) return;
-    const company = await res.json();
-    saveBrandProfileFromCompany(company);
+    const primary = apiUrl('/api/settings/company/print');
+    const legacy = apiUrl('/settings/company/print');
+    const candidates = primary === legacy ? [primary] : [primary, legacy];
+
+    for (const url of candidates) {
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) continue;
+      const company = await res.json();
+      saveBrandProfileFromCompany(company);
+      return;
+    }
   } catch {
     // keep local fallback
   }

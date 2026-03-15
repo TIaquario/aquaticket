@@ -7,6 +7,8 @@ import { PublicHeader } from '../components/PublicHeader';
 import { getCurrentPublicTheme, resolvePublicTicketImage } from '../utils/publicTheme';
 import { usePublicOperationalStatus } from '../hooks/usePublicOperationalStatus';
 import { API_BASE_URL } from '../lib/apiBase';
+import { trackBeginCheckout } from '../lib/googleAds';
+import { BRAND_MEMORY_CHECKOUT, BRAND_MEMORY_SHORT } from '../lib/brandNarrative';
 
 interface CheckoutPageProps {
   cart: CartItem[];
@@ -23,32 +25,78 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<'PIX' | 'CREDIT' | 'DEBIT'>('PIX');
   const [imageErrors, setImageErrors] = useState<Record<string, boolean>>({});
-  const { operationalStatus } = usePublicOperationalStatus(visitDate);
+  const [uiNotice, setUiNotice] = useState<string>('');
+  const [showFinalConfirmation, setShowFinalConfirmation] = useState(false);
+  const [showCardSimulation, setShowCardSimulation] = useState(false);
+  const [buyerConfirmed, setBuyerConfirmed] = useState(false);
+  const { operationalStatus, loadingOperationalStatus } = usePublicOperationalStatus(visitDate);
   const publicTheme = getCurrentPublicTheme();
+  const enabledMethods = operationalStatus.sitePaymentMethodsEnabled || ['PIX', 'CREDITO', 'DEBITO'];
+  const canPayPix = enabledMethods.includes('PIX');
+  const canPayCredit = enabledMethods.includes('CREDITO');
+  const canPayDebit = enabledMethods.includes('DEBITO');
+  const hasAnyMethodEnabled = canPayPix || canPayCredit || canPayDebit;
 
   useEffect(() => {
     if (!isAuthenticated) {
-      alert('Você precisa fazer login para finalizar a compra.');
       navigate('/login');
     }
   }, [isAuthenticated, navigate]);
 
-  const handleSubmit = async () => {
+  useEffect(() => {
+    if (!uiNotice) return;
+    const timer = window.setTimeout(() => setUiNotice(''), 3500);
+    return () => window.clearTimeout(timer);
+  }, [uiNotice]);
+
+  useEffect(() => {
+    if (paymentMethod === 'PIX' && canPayPix) return;
+    if (paymentMethod === 'CREDIT' && canPayCredit) return;
+    if (paymentMethod === 'DEBIT' && canPayDebit) return;
+    if (canPayPix) setPaymentMethod('PIX');
+    else if (canPayCredit) setPaymentMethod('CREDIT');
+    else if (canPayDebit) setPaymentMethod('DEBIT');
+  }, [paymentMethod, canPayPix, canPayCredit, canPayDebit]);
+
+  useEffect(() => {
+    if (!isAuthenticated || cart.length === 0 || total <= 0) return;
+    const signature = cart
+      .map((item) => `${item.id}:${item.quantity}`)
+      .sort()
+      .join('|');
+    const key = `@AquaTicket:ads:begin_checkout:${signature}:${total.toFixed(2)}`;
+    if (sessionStorage.getItem(key)) return;
+    trackBeginCheckout({
+      value: Number(total),
+      currency: 'BRL',
+      itemCount: cart.reduce((acc, item) => acc + item.quantity, 0),
+    });
+    sessionStorage.setItem(key, new Date().toISOString());
+  }, [isAuthenticated, cart, total]);
+
+  const validateCheckoutBeforeSubmit = (): string | null => {
+    if (loadingOperationalStatus) {
+      return 'Validando disponibilidade para a data selecionada...';
+    }
     if (!operationalStatus.isOpen) {
-      alert(operationalStatus.message || 'Vendas online indisponiveis no momento.');
-      return;
+      return operationalStatus.message || 'Vendas online indisponiveis no momento.';
     }
 
     if (cart.length === 0) {
-      alert('Carrinho vazio!');
-      return;
+      return 'Carrinho vazio.';
     }
 
     if (!acceptedTerms) {
-      alert('Você precisa aceitar os termos antes de continuar.');
-      return;
+      return 'Voce precisa aceitar os termos antes de continuar.';
     }
 
+    if (!hasAnyMethodEnabled) {
+      return 'Nenhuma forma de pagamento esta habilitada para o site publico.';
+    }
+    return null;
+  };
+
+  const processSubmit = async () => {
     setLoading(true);
 
     try {
@@ -77,24 +125,59 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
       navigate(`/sucesso/${response.data.orderId}`, {
         state: { orderData: response.data },
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Erro ao processar pedido:', error);
+      const payload =
+        (error as { response?: { data?: { error?: string; details?: string; message?: string } } })?.response?.data;
       const apiError =
-        error?.response?.data?.error ||
-        error?.response?.data?.details ||
-        error?.response?.data?.message ||
-        error?.message ||
+        payload?.error ||
+        payload?.details ||
+        payload?.message ||
+        (error as { message?: string })?.message ||
         'Falha desconhecida';
-      alert('Erro ao processar pedido: ' + apiError);
+      setUiNotice('Erro ao processar pedido: ' + apiError);
     } finally {
       setLoading(false);
     }
   };
 
+  const handleOpenFinalConfirmation = () => {
+    const validationError = validateCheckoutBeforeSubmit();
+    if (validationError) {
+      setUiNotice(validationError);
+      return;
+    }
+    setBuyerConfirmed(false);
+    setShowFinalConfirmation(true);
+  };
+
+  const handleConfirmAndSubmit = async () => {
+    if (!buyerConfirmed) {
+      setUiNotice('Confirme que os dados do pedido estao corretos para concluir a compra.');
+      return;
+    }
+    setShowFinalConfirmation(false);
+    if (paymentMethod === 'CREDIT' || paymentMethod === 'DEBIT') {
+      setShowCardSimulation(true);
+      return;
+    }
+    await processSubmit();
+  };
+
+  const handleSimulatedCardApproved = async () => {
+    setShowCardSimulation(false);
+    await processSubmit();
+  };
+
+  const handleSimulatedCardDeclined = () => {
+    setShowCardSimulation(false);
+    setUiNotice('Pagamento com cartao recusado na simulacao. Tente novamente ou escolha outra forma.');
+  };
+
     if (cart.length === 0 || !customer) {
     return (
       <div className="public-shell flex min-h-screen items-center justify-center px-4 py-12 text-slate-800">
-        <div className="w-full max-w-xl rounded-2xl border border-cyan-300/45 bg-white/90 p-10 text-center shadow-2xl shadow-cyan-200/60">
+        <div className="public-panel w-full max-w-xl rounded-2xl border border-cyan-300/45 bg-white/90 p-10 text-center shadow-2xl shadow-cyan-200/60">
           <h2 className="text-3xl font-black text-cyan-900">{!customer ? 'Faça login' : 'Carrinho vazio'}</h2>
           <p className="mt-3 text-slate-700">
             {!customer
@@ -103,7 +186,7 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
           </p>
           <button
             onClick={() => navigate(customer ? '/' : '/login')}
-            className="mt-6 rounded-xl bg-cyan-400 px-8 py-3 text-sm font-black uppercase tracking-wide text-slate-950 transition hover:bg-cyan-300"
+            className="public-action mt-6 rounded-xl bg-cyan-400 px-8 py-3 text-sm font-black uppercase tracking-wide text-slate-950 transition hover:bg-cyan-300"
           >
             {customer ? 'Voltar para ingressos' : 'Fazer login'}
           </button>
@@ -114,9 +197,16 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
 
   return (
     <div className="public-shell min-h-screen text-slate-800">
+      {uiNotice && (
+        <div className="pointer-events-none fixed inset-0 z-[80] flex items-center justify-center p-4">
+          <div className="pointer-events-auto w-full max-w-md rounded-2xl border border-amber-300/70 bg-amber-50/95 px-4 py-3 text-sm font-semibold text-amber-800 shadow-2xl shadow-amber-900/15">
+            {uiNotice}
+          </div>
+        </div>
+      )}
       <PublicHeader
         title="Finalizar compra"
-        subtitle="Confirme seus dados e conclua o pagamento"
+        subtitle="Confirme seus dados e prepare um passeio para guardar na memória"
         backTo="/"
         backLabel="Voltar"
         operationalNotice={operationalStatus}
@@ -125,8 +215,14 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
       <div className="container mx-auto px-4 py-10">
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-3">
           <section className="lg:col-span-2">
-            <div className="rounded-2xl border border-cyan-300/45 bg-white/90 p-8 shadow-2xl shadow-cyan-200/60">
+            <div className="public-panel rounded-2xl border border-cyan-300/45 bg-white/90 p-8 shadow-2xl shadow-cyan-200/60">
               <h2 className="text-2xl font-black text-cyan-900">Seus dados</h2>
+              <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-700">
+                Estamos a um passo de confirmar uma experiência que pode virar uma das lembranças mais bonitas da infância em família.
+              </p>
+              <p className="mt-3 text-xs font-semibold uppercase tracking-[0.18em] text-cyan-700">
+                {BRAND_MEMORY_SHORT}
+              </p>
 
               <div className="mt-6 space-y-3">
                 <div className="flex items-center justify-between border-b border-cyan-300/40 pb-2">
@@ -152,41 +248,49 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('PIX')}
-                      className={`rounded-lg border px-3 py-2 text-sm font-bold transition ${
+                      disabled={!canPayPix}
+                      className={`public-action rounded-lg border px-3 py-2 text-sm font-bold transition ${
                         paymentMethod === 'PIX'
                           ? 'border-cyan-600 bg-cyan-500 text-white'
                           : 'border-cyan-300 bg-white text-cyan-900 hover:bg-cyan-50'
-                      }`}
+                      } ${!canPayPix ? 'cursor-not-allowed opacity-40' : ''}`}
                     >
                       PIX
                     </button>
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('CREDIT')}
-                      className={`rounded-lg border px-3 py-2 text-sm font-bold transition ${
+                      disabled={!canPayCredit}
+                      className={`public-action rounded-lg border px-3 py-2 text-sm font-bold transition ${
                         paymentMethod === 'CREDIT'
                           ? 'border-cyan-600 bg-cyan-500 text-white'
                           : 'border-cyan-300 bg-white text-cyan-900 hover:bg-cyan-50'
-                      }`}
+                      } ${!canPayCredit ? 'cursor-not-allowed opacity-40' : ''}`}
                     >
                       Credito
                     </button>
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('DEBIT')}
-                      className={`rounded-lg border px-3 py-2 text-sm font-bold transition ${
+                      disabled={!canPayDebit}
+                      className={`public-action rounded-lg border px-3 py-2 text-sm font-bold transition ${
                         paymentMethod === 'DEBIT'
                           ? 'border-cyan-600 bg-cyan-500 text-white'
                           : 'border-cyan-300 bg-white text-cyan-900 hover:bg-cyan-50'
-                      }`}
+                      } ${!canPayDebit ? 'cursor-not-allowed opacity-40' : ''}`}
                     >
                       Debito
                     </button>
                   </div>
+                  {!hasAnyMethodEnabled && (
+                    <div className="mt-3 text-sm font-semibold text-rose-700">
+                      Nenhuma forma de pagamento habilitada no site.
+                    </div>
+                  )}
                   <div className="mt-3 text-sm text-cyan-900/80">
-                    Metodo selecionado:{' '}
+                    Método selecionado:{' '}
                     <span className="font-bold">
-                      {paymentMethod === 'PIX' ? 'PIX' : paymentMethod === 'CREDIT' ? 'Cartao de Credito' : 'Cartao de Debito'}
+                      {paymentMethod === 'PIX' ? 'PIX' : paymentMethod === 'CREDIT' ? 'Cartão de Crédito' : 'Cartão de Débito'}
                     </span>
                   </div>
                 </div>
@@ -224,22 +328,27 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
               </div>
 
               <button
-                onClick={handleSubmit}
-                disabled={loading || !operationalStatus.isOpen}
-                className="mt-6 w-full rounded-xl bg-emerald-400 py-4 text-lg font-black text-emerald-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-60"
+                onClick={handleOpenFinalConfirmation}
+                disabled={loading || loadingOperationalStatus || !operationalStatus.isOpen || !hasAnyMethodEnabled}
+                className="public-action mt-6 w-full rounded-xl bg-emerald-400 py-4 text-lg font-black text-emerald-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {loading
                   ? 'Processando...'
                   : operationalStatus.isOpen
-                  ? `Pagar R$ ${total.toFixed(2)}`
+                  ? hasAnyMethodEnabled
+                    ? `Revisar e pagar R$ ${total.toFixed(2)}`
+                    : 'Sem pagamento disponivel'
                   : 'Vendas online pausadas'}
               </button>
             </div>
           </section>
 
           <aside className="lg:col-span-1">
-            <div className="sticky top-28 rounded-2xl border border-cyan-300/45 bg-white/95 p-6 shadow-2xl shadow-cyan-200/60">
+            <div className="public-panel sticky top-28 rounded-2xl border border-cyan-300/45 bg-white/95 p-6 shadow-2xl shadow-cyan-200/60">
               <h3 className="text-xl font-black text-cyan-900">Resumo do pedido</h3>
+              <p className="mt-2 text-sm leading-relaxed text-slate-700">
+                Cada ingresso aqui representa um momento que pode marcar a história da sua família.
+              </p>
 
               <div className="mt-4 space-y-3">
                 {cart.map((item) => (
@@ -296,12 +405,139 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
               </div>
 
               <div className="mt-5 rounded-xl border border-amber-300/45 bg-amber-50/90 p-3 text-xs text-amber-800">
-                Após o pagamento, seus ingressos ficam disponíveis em poucos segundos.
+                Após o pagamento, seus ingressos ficam disponíveis em poucos segundos para você seguir rumo a um dia inesquecível.
               </div>
             </div>
           </aside>
         </div>
       </div>
+
+      {showFinalConfirmation && (
+        <div className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="w-full max-w-2xl rounded-2xl border border-cyan-300/45 bg-white p-6 shadow-2xl">
+            <h3 className="text-2xl font-black text-cyan-900">Confirmação final da compra</h3>
+            <p className="mt-1 text-sm text-slate-600">
+              Revise os dados abaixo e confirme para concluir a compra com segurança.
+            </p>
+
+            <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <p className="text-sm text-slate-700">
+                <span className="font-semibold">Pedido:</span>{' '}
+                {cart.reduce((acc, item) => acc + item.quantity, 0)} ingresso(s) em {cart.length} item(ns)
+              </p>
+              <p className="mt-1 text-sm text-slate-700">
+                <span className="font-semibold">Valor total:</span> R$ {total.toFixed(2)}
+              </p>
+              <p className="mt-3 text-sm leading-relaxed text-slate-700">{BRAND_MEMORY_CHECKOUT}</p>
+              <p className="mt-1 text-sm text-slate-700">
+                <span className="font-semibold">Forma de pagamento:</span>{' '}
+                {paymentMethod === 'PIX' ? 'PIX' : paymentMethod === 'CREDIT' ? 'Cartao de Credito' : 'Cartao de Debito'}
+              </p>
+              <p className="mt-1 text-sm text-slate-700">
+                <span className="font-semibold">Data da visita:</span> {visitDate.split('-').reverse().join('/')}
+              </p>
+            </div>
+
+            <div className="mt-4 max-h-52 overflow-auto rounded-xl border border-slate-200">
+              <table className="min-w-full text-sm">
+                <thead className="bg-slate-100">
+                  <tr>
+                    <th className="px-3 py-2 text-left">Ingresso</th>
+                    <th className="px-3 py-2 text-right">Qtd.</th>
+                    <th className="px-3 py-2 text-right">Subtotal</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {cart.map((item) => (
+                    <tr key={item.id} className="border-t border-slate-200">
+                      <td className="px-3 py-2">{item.name}</td>
+                      <td className="px-3 py-2 text-right">{item.quantity}</td>
+                      <td className="px-3 py-2 text-right">R$ {(item.price * item.quantity).toFixed(2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <label className="mt-4 flex items-start gap-3 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                checked={buyerConfirmed}
+                onChange={(e) => setBuyerConfirmed(e.target.checked)}
+                className="mt-1"
+              />
+              <span>Confirmo que sou o comprador e que os dados do pedido e do pagamento estao corretos.</span>
+            </label>
+
+            <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                onClick={() => setShowFinalConfirmation(false)}
+                className="rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Voltar e revisar
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmAndSubmit()}
+                disabled={loading || !buyerConfirmed}
+                className="rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-black text-emerald-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                Confirmar compra
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showCardSimulation && (
+        <div className="fixed inset-0 z-[96] flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-cyan-300/45 bg-white p-6 shadow-2xl">
+            <h3 className="text-2xl font-black text-cyan-900">Simulacao de cartao</h3>
+            <p className="mt-1 text-sm text-slate-600">
+              Ambiente de teste do site publico. Escolha o resultado da autorizacao.
+            </p>
+
+            <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">
+              <p>
+                <span className="font-semibold">Metodo:</span>{' '}
+                {paymentMethod === 'CREDIT' ? 'Cartao de Credito' : 'Cartao de Debito'}
+              </p>
+              <p className="mt-1">
+                <span className="font-semibold">Valor:</span> R$ {total.toFixed(2)}
+              </p>
+            </div>
+
+            <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={handleSimulatedCardApproved}
+                disabled={loading}
+                className="rounded-xl bg-emerald-500 px-4 py-3 text-sm font-black text-emerald-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                Aprovar pagamento
+              </button>
+              <button
+                type="button"
+                onClick={handleSimulatedCardDeclined}
+                disabled={loading}
+                className="rounded-xl bg-rose-500 px-4 py-3 text-sm font-black text-white transition hover:bg-rose-400 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                Recusar pagamento
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowCardSimulation(false)}
+              disabled={loading}
+              className="mt-3 w-full rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              Voltar ao checkout
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

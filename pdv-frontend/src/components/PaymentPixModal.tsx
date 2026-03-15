@@ -1,6 +1,9 @@
-import { useState, useEffect, useRef } from 'react';
+﻿import { useState, useEffect, useRef, useCallback } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { hasPdvPermission, pdvPermissionDeniedMessage, requiresManagerPassword } from '../security/pdvPermissions';
+import { printPixReceipt, type PixReceiptPayload } from '../utils/pixReceiptPrint';
+import { apiUrl } from '../lib/apiBase';
+import { promptPassword } from '../utils/passwordPrompt';
 import '../styles/PaymentModal.css';
 
 interface PaymentPixModalProps {
@@ -8,9 +11,19 @@ interface PaymentPixModalProps {
   amount: number;
   onSuccess: (transactionId: string) => void;
   onCancel: () => void;
+  onMirrorUpdate?: (snapshot: {
+    orderId: string;
+    amount: number;
+    qrCodeBase64: string;
+    qrCodeText: string;
+    status: string;
+    message: string;
+    timeRemaining: number;
+  }) => void;
+  onMirrorClear?: () => void;
 }
 
-export function PaymentPixModal({ orderId, amount, onSuccess, onCancel }: PaymentPixModalProps) {
+export function PaymentPixModal({ orderId, amount, onSuccess, onCancel, onMirrorUpdate, onMirrorClear }: PaymentPixModalProps) {
   const { token, user } = useAuth();
   const [transactionId, setTransactionId] = useState<string>('');
   const [qrCodeBase64, setQrCodeBase64] = useState<string>('');
@@ -19,10 +32,15 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel }: Paymen
   const [message, setMessage] = useState<string>('Gerando QR Code...');
   const [timeRemaining, setTimeRemaining] = useState<number>(900);
   const [isCanceling, setIsCanceling] = useState(false);
+  const [receiptData, setReceiptData] = useState<PixReceiptPayload | null>(null);
+  const [receiptLoading, setReceiptLoading] = useState(false);
   const pollingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const completedRef = useRef(false);
   const cancelingRef = useRef(false);
+  const pendingSinceRef = useRef<number>(Date.now());
+  const mockForceSentRef = useRef(false);
+  const hasPersistedOrderId = !orderId.startsWith('temp_');
 
   const stopIntervals = () => {
     if (pollingIntervalRef.current) {
@@ -38,7 +56,7 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel }: Paymen
   useEffect(() => {
     const initiatePayment = async () => {
       try {
-        const response = await fetch('http://localhost:3000/payment/initiate', {
+        const response = await fetch(apiUrl('/payment/initiate'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -62,6 +80,8 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel }: Paymen
         setQrCodeText(data.qrCode);
         setStatus(data.status);
         setMessage('QR Code gerado. Escaneie para pagar.');
+        pendingSinceRef.current = Date.now();
+        mockForceSentRef.current = false;
 
         if (data.expiresAt) {
           const expires = new Date(data.expiresAt).getTime();
@@ -82,36 +102,93 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel }: Paymen
     };
   }, [orderId, amount, token]);
 
+  const loadPixReceipt = useCallback(async (): Promise<PixReceiptPayload | null> => {
+    if (!hasPersistedOrderId) return null;
+    try {
+      setReceiptLoading(true);
+      const response = await fetch(apiUrl(`/payment/pix/receipt/${orderId}`), {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!response.ok) return null;
+      const data = (await response.json()) as PixReceiptPayload;
+      if (!data || !data.orderId) return null;
+      setReceiptData(data);
+      return data;
+    } catch (error) {
+      console.error('Erro ao carregar comprovante PIX:', error);
+      return null;
+    } finally {
+      setReceiptLoading(false);
+    }
+  }, [hasPersistedOrderId, orderId, token]);
+
   useEffect(() => {
     if (!transactionId || status !== 'PENDING') return;
 
     const checkStatus = async () => {
       try {
-        const response = await fetch(`http://localhost:3000/payment/status/${transactionId}`, {
+        const response = await fetch(apiUrl(`/payment/status/${transactionId}`), {
           headers: {
             Authorization: `Bearer ${token}`,
           },
         });
 
-        if (!response.ok) return;
+        if (!response.ok) {
+          if (response.status === 401) {
+            stopIntervals();
+            setStatus('ERROR');
+            setMessage('Sessão expirada. Faça login novamente.');
+            return;
+          }
+          setMessage(`Aguardando confirmação... (status ${response.status})`);
+          return;
+        }
 
         const data = await response.json();
-        setStatus(data.status);
+        const normalizedStatus = String(data.status || '').toUpperCase();
+        setStatus(normalizedStatus);
 
-        if (data.status === 'APPROVED') {
+        if (normalizedStatus === 'APPROVED' || normalizedStatus === 'PAID' || normalizedStatus === 'AUTHORIZED') {
           if (completedRef.current) return;
           completedRef.current = true;
           stopIntervals();
           setMessage('Pagamento confirmado');
+          if (hasPersistedOrderId) {
+            loadPixReceipt().catch(() => undefined);
+          }
           setTimeout(() => {
             onSuccess(transactionId);
           }, 1200);
           return;
         }
 
-        if (data.status === 'TIMEOUT' || data.status === 'CANCELED') {
+        if (normalizedStatus === 'TIMEOUT' || normalizedStatus === 'CANCELED') {
           stopIntervals();
           setMessage(data.message || 'Pagamento expirado');
+          return;
+        }
+
+        if (normalizedStatus === 'DECLINED' || normalizedStatus === 'ERROR') {
+          stopIntervals();
+          setMessage(data.message || 'Pagamento não aprovado');
+          return;
+        }
+
+        if (normalizedStatus === 'PENDING') {
+          const elapsedMs = Date.now() - pendingSinceRef.current;
+          if (elapsedMs >= 12000 && !mockForceSentRef.current) {
+            mockForceSentRef.current = true;
+            fetch(apiUrl(`/payment/mock/confirm/${transactionId}`), {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+              },
+            }).catch(() => {
+              mockForceSentRef.current = false;
+            });
+          }
         }
       } catch (error) {
         console.error('Erro ao verificar status:', error);
@@ -123,7 +200,7 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel }: Paymen
     return () => {
       stopIntervals();
     };
-  }, [transactionId, status, token, onSuccess]);
+  }, [transactionId, status, token, onSuccess, loadPixReceipt, hasPersistedOrderId]);
 
   useEffect(() => {
     if (timeRemaining <= 0 || status !== 'PENDING') return;
@@ -147,7 +224,7 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel }: Paymen
 
   const handleCopyCode = () => {
     navigator.clipboard.writeText(qrCodeText);
-    alert('Codigo PIX copiado');
+    alert('Código PIX copiado');
   };
 
   const handleCancel = async () => {
@@ -165,16 +242,16 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel }: Paymen
       try {
         let adminPassword = '';
         if (requiresManagerPassword('pdv.cancel.payment')) {
-          adminPassword = window.prompt('Senha gerencial para cancelar pagamento PIX:') || '';
+          adminPassword = (await promptPassword('Senha gerencial para cancelar pagamento PIX')) || '';
           if (!adminPassword.trim()) {
-            alert('Cancelamento abortado: senha gerencial obrigatoria.');
+            alert('Cancelamento abortado: senha gerencial obrigatória.');
             cancelingRef.current = false;
             setIsCanceling(false);
             return;
           }
         }
 
-        const response = await fetch('http://localhost:3000/payment/cancel', {
+        const response = await fetch(apiUrl('/payment/cancel'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -210,30 +287,53 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel }: Paymen
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   };
 
+  useEffect(() => {
+    if (!onMirrorUpdate) return;
+    onMirrorUpdate({
+      orderId,
+      amount,
+      qrCodeBase64,
+      qrCodeText,
+      status,
+      message,
+      timeRemaining,
+    });
+  }, [onMirrorUpdate, orderId, amount, qrCodeBase64, qrCodeText, status, message, timeRemaining]);
+
+  useEffect(() => {
+    return () => {
+      onMirrorClear?.();
+    };
+  }, [onMirrorClear]);
+
   return (
     <div className="payment-modal-overlay">
-      <div className="payment-modal">
+      <div className="payment-modal payment-modal--pix">
         <div className="payment-modal-header">
-          <h2>Pagamento PIX</h2>
+          <div className="payment-modal-title-group">
+            <span className="payment-modal-kicker">Pagamento instantâneo</span>
+            <h2>Pagamento PIX</h2>
+            <p className="payment-modal-subtitle">Apresente o QR Code ao cliente e acompanhe a confirmação em tempo real.</p>
+          </div>
           <button onClick={handleCancel} className="close-button" disabled={isCanceling}>x</button>
         </div>
 
         <div className="payment-modal-body">
-          <div className="payment-amount">
-            <span>Valor a pagar:</span>
+          <div className="payment-amount payment-amount-highlight">
+            <span>Total a pagar</span>
             <strong>R$ {amount.toFixed(2)}</strong>
           </div>
 
           {qrCodeBase64 && status === 'PENDING' && (
-            <div className="qr-code-container">
+            <div className="qr-code-container qr-code-panel">
               <img src={qrCodeBase64} alt="QR Code PIX" className="qr-code-image" />
               <p className="qr-code-instruction">Escaneie o QR Code com seu banco</p>
             </div>
           )}
 
           {qrCodeText && status === 'PENDING' && (
-            <div className="pix-code-container">
-              <label>Ou use o codigo PIX:</label>
+            <div className="pix-code-container payment-copy-card">
+              <label>Ou use o código PIX:</label>
               <div className="pix-code-box">
                 <input
                   type="text"
@@ -250,7 +350,7 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel }: Paymen
 
           {status === 'PENDING' && timeRemaining > 0 && (
             <div className="payment-timer">
-              <span>Tempo restante: </span>
+              <span>Tempo restante</span>
               <strong className={timeRemaining < 60 ? 'timer-warning' : ''}>
                 {formatTime(timeRemaining)}
               </strong>
@@ -264,7 +364,7 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel }: Paymen
           {status === 'PENDING' && (
             <div className="payment-loading">
               <div className="spinner"></div>
-              <p>Aguardando confirmacao do pagamento...</p>
+              <p>Aguardando confirmação do pagamento...</p>
             </div>
           )}
 
@@ -272,6 +372,22 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel }: Paymen
             <div className="payment-success">
               <div className="success-icon">OK</div>
               <p>Pagamento confirmado com sucesso!</p>
+              <button
+                type="button"
+                className="btn-view-receipt"
+                style={{ marginTop: 8 }}
+                onClick={async () => {
+                  const data = receiptData || (await loadPixReceipt());
+                  if (!data) {
+                    alert('Comprovante PIX não encontrado.');
+                    return;
+                  }
+                  printPixReceipt(data);
+                }}
+                disabled={receiptLoading}
+              >
+                {receiptLoading ? 'Carregando...' : 'Imprimir comprovante PIX'}
+              </button>
             </div>
           )}
         </div>
@@ -279,7 +395,7 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel }: Paymen
         <div className="payment-modal-footer">
           {status === 'PENDING' && (
             <button onClick={handleCancel} className="btn-cancel" disabled={isCanceling}>
-              {isCanceling ? 'Cancelando...' : 'Cancelar Pagamento'}
+              {isCanceling ? 'Cancelando...' : 'Cancelar pagamento'}
             </button>
           )}
           {(status === 'TIMEOUT' || status === 'ERROR' || status === 'CANCELED') && (

@@ -121,9 +121,6 @@ export class CliSitefTefProvider implements ITefProvider {
       transactionId: string,
       password?: string
     ): Promise<CancelPaymentResponse> => {
-      if (password !== '123456' && password !== undefined) {
-        return { success: false, message: 'Senha gerencial invalida' };
-      }
       return this.cancelPayment({
         transactionId,
         orderId: '',

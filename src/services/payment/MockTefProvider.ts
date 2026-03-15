@@ -141,14 +141,6 @@ export class MockTefProvider implements ITefProvider {
       transactionId: string,
       password?: string
     ): Promise<CancelPaymentResponse> => {
-      // Em produção, validar senha gerencial
-      if (password !== '123456' && password !== undefined) {
-        return {
-          success: false,
-          message: 'Senha gerencial inválida',
-        };
-      }
-
       return this.cancelPayment({
         transactionId,
         orderId: '',

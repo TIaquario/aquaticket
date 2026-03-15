@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from 'react';
+﻿import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 
 type Health = 'HEALTHY' | 'WARNING' | 'CRITICAL' | 'UNKNOWN';
@@ -38,6 +38,13 @@ const healthClass = (status: Health) => {
   return 'bg-gray-100 text-gray-700';
 };
 
+const healthLabel = (status: Health) => {
+  if (status === 'HEALTHY') return 'Saudável';
+  if (status === 'WARNING') return 'Atenção';
+  if (status === 'CRITICAL') return 'Crítico';
+  return 'Indefinido';
+};
+
 export function GestaoModulos() {
   const { token } = useAuth();
   const [loading, setLoading] = useState(false);
@@ -46,7 +53,7 @@ export function GestaoModulos() {
   const [overviewUnavailable, setOverviewUnavailable] = useState(false);
   const [activeView, setActiveView] = useState<ModuleView>('executivo');
 
-  const fetchOverview = async () => {
+  const fetchOverview = useCallback(async () => {
     if (!token) return;
     setLoading(true);
     setError('');
@@ -60,7 +67,7 @@ export function GestaoModulos() {
         return;
       }
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Falha ao carregar visao de modulos');
+      if (!res.ok) throw new Error(json.error || 'Falha ao carregar visão de módulos');
       setOverviewUnavailable(false);
       setData(json);
     } catch (e) {
@@ -68,11 +75,11 @@ export function GestaoModulos() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [token]);
 
   useEffect(() => {
     fetchOverview().catch(() => undefined);
-  }, [token]);
+  }, [fetchOverview]);
 
   return (
     <div className="p-6 space-y-6">
@@ -130,31 +137,31 @@ export function GestaoModulos() {
               <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
                 <p className="text-gray-500">API</p>
                 <span className={`inline-block mt-1 px-2 py-1 rounded text-xs font-semibold ${healthClass(data.platform.api.status)}`}>
-                  {data.platform.api.status}
+                    {healthLabel(data.platform.api.status)}
                 </span>
               </div>
               <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
                 <p className="text-gray-500">Database</p>
                 <span className={`inline-block mt-1 px-2 py-1 rounded text-xs font-semibold ${healthClass(data.platform.database.status)}`}>
-                  {data.platform.database.status}
+                    {healthLabel(data.platform.database.status)}
                 </span>
               </div>
               <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
                 <p className="text-gray-500">Redis</p>
                 <span className={`inline-block mt-1 px-2 py-1 rounded text-xs font-semibold ${healthClass(data.platform.redis.status)}`}>
-                  {data.platform.redis.status}
+                    {healthLabel(data.platform.redis.status)}
                 </span>
               </div>
               <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
                 <p className="text-gray-500">Filas</p>
                 <span className={`inline-block mt-1 px-2 py-1 rounded text-xs font-semibold ${healthClass(data.platform.queues.status)}`}>
-                  {data.platform.queues.status}
+                    {healthLabel(data.platform.queues.status)}
                 </span>
               </div>
               <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
                 <p className="text-gray-500">Conciliação</p>
                 <span className={`inline-block mt-1 px-2 py-1 rounded text-xs font-semibold ${healthClass(data.financeiro.reconciliationStatus)}`}>
-                  {data.financeiro.reconciliationStatus}
+                    {healthLabel(data.financeiro.reconciliationStatus)}
                 </span>
               </div>
             </div>
@@ -166,14 +173,14 @@ export function GestaoModulos() {
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-sm">
               {[
                 ['API', data.platform.api.status, data.platform.api.detail],
-                ['Database', data.platform.database.status, data.platform.database.detail],
+                ['Banco de dados', data.platform.database.status, data.platform.database.detail],
                 ['Redis', data.platform.redis.status, data.platform.redis.detail],
                 ['Filas', data.platform.queues.status, data.platform.queues.detail],
               ].map(([name, status, detail]) => (
                 <div key={String(name)} className="rounded-lg border border-gray-200 bg-gray-50 p-3">
                   <p className="text-gray-500">{name}</p>
                   <span className={`inline-block mt-1 px-2 py-1 rounded text-xs font-semibold ${healthClass(status as Health)}`}>
-                    {status}
+                    {healthLabel(status as Health)}
                   </span>
                   <p className="text-xs text-gray-600 mt-2">{detail}</p>
                 </div>
@@ -193,7 +200,7 @@ export function GestaoModulos() {
               <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
                 <p className="text-gray-500">Vendas pausadas</p>
                 <p className={`font-bold ${data.operations.vendasPausadas ? 'text-red-700' : 'text-green-700'}`}>
-                  {data.operations.vendasPausadas ? 'SIM' : 'NAO'}
+                  {data.operations.vendasPausadas ? 'Sim' : 'Não'}
                 </p>
               </div>
               <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
@@ -215,9 +222,9 @@ export function GestaoModulos() {
               <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
                 <p className="text-gray-500">Scheduler DRE</p>
                 <p className={`font-bold ${data.financeiro.scheduler.enabled ? 'text-green-700' : 'text-red-700'}`}>
-                  {data.financeiro.scheduler.enabled ? 'ATIVO' : 'DESATIVADO'}
+                  {data.financeiro.scheduler.enabled ? 'Ativo' : 'Desativado'}
                 </p>
-                <p className="text-xs text-gray-600 mt-1">Horario: {data.financeiro.scheduler.scheduleLocal}</p>
+                <p className="text-xs text-gray-600 mt-1">Horário: {data.financeiro.scheduler.scheduleLocal}</p>
                 <p className="text-xs text-gray-600">Próxima: {data.financeiro.scheduler.nextRunAt ? new Date(data.financeiro.scheduler.nextRunAt).toLocaleString('pt-BR') : '-'}</p>
               </div>
               <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
@@ -227,7 +234,7 @@ export function GestaoModulos() {
               <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
                 <p className="text-gray-500">Conciliação financeira</p>
                 <span className={`inline-block mt-1 px-2 py-1 rounded text-xs font-semibold ${healthClass(data.financeiro.reconciliationStatus)}`}>
-                  {data.financeiro.reconciliationStatus}
+                  {healthLabel(data.financeiro.reconciliationStatus)}
                 </span>
               </div>
             </div>
@@ -241,6 +248,7 @@ export function GestaoModulos() {
     </div>
   );
 }
+
 
 
 

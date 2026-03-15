@@ -33,35 +33,47 @@ interface RegisterData {
   document?: string;
 }
 
-const AuthContext = createContext<AuthContextData>({} as AuthContextData);
+const AuthContext = createContext<AuthContextData | undefined>(undefined);
 
 const API_URL = API_BASE_URL;
 const API_KEY = import.meta.env.VITE_API_KEY;
 
+const readStoredToken = (): string | null => {
+  if (typeof window === 'undefined') return null;
+  return localStorage.getItem('@AquaTicket:token');
+};
+
+const readStoredCustomer = (): Customer | null => {
+  if (typeof window === 'undefined') return null;
+  const raw = localStorage.getItem('@AquaTicket:customer');
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as Customer;
+  } catch {
+    return null;
+  }
+};
+
+const getAxiosErrorMessage = (error: unknown, fallback: string): string => {
+  if (axios.isAxiosError(error)) {
+    return String((error.response?.data as { error?: string } | undefined)?.error || fallback);
+  }
+  return fallback;
+};
+
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [customer, setCustomer] = useState<Customer | null>(null);
-  const [token, setToken] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [customer, setCustomer] = useState<Customer | null>(() => readStoredCustomer());
+  const [token, setToken] = useState<string | null>(() => readStoredToken());
+  const [isLoading] = useState(false);
 
-  // Carregar token do localStorage ao iniciar
   useEffect(() => {
-    const storedToken = localStorage.getItem('@AquaTicket:token');
-    const storedCustomer = localStorage.getItem('@AquaTicket:customer');
-
-    if (storedToken && storedCustomer) {
-      setToken(storedToken);
-      setCustomer(JSON.parse(storedCustomer));
-      
-      // Configurar axios para incluir token e API key
-      axios.defaults.headers.common['Authorization'] = `Bearer ${storedToken}`;
-      axios.defaults.headers.common['x-api-key'] = API_KEY;
-    } else {
-      // Configurar apenas API key se não estiver autenticado
-      axios.defaults.headers.common['x-api-key'] = API_KEY;
+    axios.defaults.headers.common['x-api-key'] = API_KEY;
+    if (token) {
+      axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
+      return;
     }
-
-    setIsLoading(false);
-  }, []);
+    delete axios.defaults.headers.common['Authorization'];
+  }, [token]);
 
   const login = async (email: string, password: string) => {
     try {
@@ -85,8 +97,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       // Configurar axios
       axios.defaults.headers.common['Authorization'] = `Bearer ${tokenData}`;
-    } catch (error: any) {
-      throw new Error(error.response?.data?.error || 'Erro ao fazer login');
+    } catch (error: unknown) {
+      throw new Error(getAxiosErrorMessage(error, 'Erro ao fazer login'));
     }
   };
 
@@ -109,8 +121,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       // Configurar axios
       axios.defaults.headers.common['Authorization'] = `Bearer ${tokenData}`;
-    } catch (error: any) {
-      throw new Error(error.response?.data?.error || 'Erro ao criar conta');
+    } catch (error: unknown) {
+      throw new Error(getAxiosErrorMessage(error, 'Erro ao criar conta'));
     }
   };
 
@@ -137,8 +149,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setCustomer(updatedCustomer);
 
       localStorage.setItem('@AquaTicket:customer', JSON.stringify(updatedCustomer));
-    } catch (error: any) {
-      throw new Error(error.response?.data?.error || 'Erro ao atualizar perfil');
+    } catch (error: unknown) {
+      throw new Error(getAxiosErrorMessage(error, 'Erro ao atualizar perfil'));
     }
   };
 
@@ -147,7 +159,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       value={{
         customer,
         token,
-        isAuthenticated: !!customer,
+        isAuthenticated: !!customer && !!token,
         isLoading,
         login,
         register,
@@ -160,6 +172,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
   const context = useContext(AuthContext);
 
@@ -169,3 +182,4 @@ export function useAuth() {
 
   return context;
 }
+

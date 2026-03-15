@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+﻿import { useEffect } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { getBrandPrintProfile } from '../constants/brandPrint';
 
@@ -25,7 +25,7 @@ export const PrintableTicket = ({ ticket, orderId, onReady, template = 'premium'
     .toUpperCase();
   const isCortesia = normalizedName.includes('CORTESIA');
   const totalEntries = Number.isFinite(ticket.maxUses as number) && Number(ticket.maxUses) > 0 ? Number(ticket.maxUses) : 1;
-  const usageText = totalEntries > 1 ? `Valido para ${totalEntries} entradas` : 'Valido para 1 entrada';
+  const usageText = totalEntries > 1 ? `Válido para ${totalEntries} entradas` : 'Válido para 1 entrada';
   const issuedAt = new Date().toLocaleString('pt-BR', {
     day: '2-digit',
     month: '2-digit',
@@ -73,7 +73,8 @@ export const PrintableTicket = ({ ticket, orderId, onReady, template = 'premium'
 
         <footer className="ticket-footer">
           <p><strong>Pedido:</strong> {orderId.slice(0, 12)}</p>
-          <p><strong>Emissao:</strong> {issuedAt}</p>
+          <p><strong>Emissão:</strong> {issuedAt}</p>
+          <p><strong>Momento especial:</strong> Um passeio em família para guardar na memória.</p>
 
           {template === 'premium' && (
             <>
@@ -85,7 +86,12 @@ export const PrintableTicket = ({ ticket, orderId, onReady, template = 'premium'
             </>
           )}
         </footer>
+
+        <div className="ticket-cut-guide">
+          <span>PICOTE AQUI</span>
+        </div>
       </div>
     </div>
   );
 };
+

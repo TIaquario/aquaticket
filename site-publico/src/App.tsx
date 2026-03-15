@@ -1,15 +1,17 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
-import { HomePage } from './pages/HomePage';
-import { CheckoutPage } from './pages/CheckoutPage';
-import { SuccessPage } from './pages/SuccessPage';
-import { LoginPage } from './pages/LoginPage';
-import { RegisterPage } from './pages/RegisterPage';
-import { MyAccountPage } from './pages/MyAccountPage';
-import { OrderTicketsPage } from './pages/OrderTicketsPage';
 import { getCurrentPublicTheme, loadPublicTheme, type PublicSiteTheme } from './utils/publicTheme';
+import { configureGoogleAds, initGoogleAdsTag } from './lib/googleAds';
 import './App.css';
+
+const HomePage = lazy(() => import('./pages/HomePage').then((m) => ({ default: m.HomePage })));
+const CheckoutPage = lazy(() => import('./pages/CheckoutPage').then((m) => ({ default: m.CheckoutPage })));
+const SuccessPage = lazy(() => import('./pages/SuccessPage').then((m) => ({ default: m.SuccessPage })));
+const LoginPage = lazy(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })));
+const RegisterPage = lazy(() => import('./pages/RegisterPage').then((m) => ({ default: m.RegisterPage })));
+const MyAccountPage = lazy(() => import('./pages/MyAccountPage').then((m) => ({ default: m.MyAccountPage })));
+const OrderTicketsPage = lazy(() => import('./pages/OrderTicketsPage').then((m) => ({ default: m.OrderTicketsPage })));
 
 export interface Ticket {
   id: string;
@@ -41,11 +43,26 @@ function App() {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [visitDate, setVisitDate] = useState<string>(getTodayLocalDate());
   const [publicTheme, setPublicTheme] = useState<PublicSiteTheme>(getCurrentPublicTheme());
+  const cartRef = useRef<CartItem[]>([]);
+
+  useEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
 
   useEffect(() => {
     let mounted = true;
     loadPublicTheme().then((theme) => {
-      if (mounted) setPublicTheme(theme);
+      if (mounted) {
+        setPublicTheme(theme);
+        configureGoogleAds({
+          enabled: Boolean(theme.googleAds?.enabled),
+          adsId: String(theme.googleAds?.adsId || ''),
+          conversionLabelPurchase: String(theme.googleAds?.conversionLabelPurchase || ''),
+          conversionLabelBeginCheckout: String(theme.googleAds?.conversionLabelBeginCheckout || ''),
+          debug: Boolean(theme.googleAds?.debug),
+        });
+        initGoogleAdsTag();
+      }
     });
     return () => {
       mounted = false;
@@ -53,22 +70,23 @@ function App() {
   }, []);
 
   const addToCart = (ticket: Ticket): boolean => {
-    let added = true;
+    const currentCart = cartRef.current;
+    const existing = currentCart.find((item) => item.id === ticket.id);
+    const maxPerOrder = typeof ticket.maxPerOrder === 'number' && ticket.maxPerOrder > 0 ? ticket.maxPerOrder : 999999;
+    if (existing && existing.quantity >= maxPerOrder) {
+      return false;
+    }
+
     setCart((prevCart) => {
-      const existing = prevCart.find((item) => item.id === ticket.id);
-      const maxPerOrder = typeof ticket.maxPerOrder === 'number' && ticket.maxPerOrder > 0 ? ticket.maxPerOrder : 999999;
-      if (existing) {
-        if (existing.quantity >= maxPerOrder) {
-          added = false;
-          return prevCart;
-        }
+      const prevExisting = prevCart.find((item) => item.id === ticket.id);
+      if (prevExisting) {
         return prevCart.map((item) =>
           item.id === ticket.id ? { ...item, quantity: item.quantity + 1 } : item
         );
       }
       return [...prevCart, { ...ticket, quantity: 1 }];
     });
-    return added;
+    return true;
   };
 
   const removeFromCart = (ticketId: string) => {
@@ -92,39 +110,47 @@ function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <Routes>
-          <Route
-            path="/"
-            element={
-              <HomePage
-                cart={cart}
-                addToCart={addToCart}
-                removeFromCart={removeFromCart}
-                total={total}
-                publicTheme={publicTheme}
-                visitDate={visitDate}
-                setVisitDate={setVisitDate}
-              />
-            }
-          />
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/registrar" element={<RegisterPage />} />
-          <Route path="/minha-conta" element={<MyAccountPage />} />
-          <Route path="/pedido/:id" element={<OrderTicketsPage />} />
-          <Route
-            path="/checkout"
-            element={
-              <CheckoutPage
-                cart={cart}
-                total={total}
-                clearCart={clearCart}
-                removeFromCart={removeFromCart}
-                visitDate={visitDate}
-              />
-            }
-          />
-          <Route path="/sucesso/:orderId" element={<SuccessPage />} />
-        </Routes>
+        <Suspense
+          fallback={
+            <div className="flex min-h-screen items-center justify-center bg-white text-slate-700">
+              Carregando...
+            </div>
+          }
+        >
+          <Routes>
+            <Route
+              path="/"
+              element={
+                <HomePage
+                  cart={cart}
+                  addToCart={addToCart}
+                  removeFromCart={removeFromCart}
+                  total={total}
+                  publicTheme={publicTheme}
+                  visitDate={visitDate}
+                  setVisitDate={setVisitDate}
+                />
+              }
+            />
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/registrar" element={<RegisterPage />} />
+            <Route path="/minha-conta" element={<MyAccountPage />} />
+            <Route path="/pedido/:id" element={<OrderTicketsPage />} />
+            <Route
+              path="/checkout"
+              element={
+                <CheckoutPage
+                  cart={cart}
+                  total={total}
+                  clearCart={clearCart}
+                  removeFromCart={removeFromCart}
+                  visitDate={visitDate}
+                />
+              }
+            />
+            <Route path="/sucesso/:orderId" element={<SuccessPage />} />
+          </Routes>
+        </Suspense>
       </BrowserRouter>
     </AuthProvider>
   );

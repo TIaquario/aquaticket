@@ -24,6 +24,16 @@ export interface CancelOrderItemsRequest {
 }
 
 export class OrderCancellationService {
+  private static hasUsedTicketInOrder(order: {
+    OrderItem: Array<{
+      TicketInstance: Array<{ usedCount: number }>;
+    }>;
+  }): boolean {
+    return order.OrderItem.some((item) =>
+      item.TicketInstance.some((instance) => Number(instance.usedCount || 0) > 0)
+    );
+  }
+
   /**
    * Cancela um pedido e invalida todos os QR codes associados
    */
@@ -56,9 +66,7 @@ export class OrderCancellationService {
     }
 
     // 2. Verificar se algum ingresso já foi usado
-    const hasUsedTickets = order.OrderItem.some((item) =>
-      item.TicketInstance.some((instance) => instance.usedCount > 0)
-    );
+    const hasUsedTickets = OrderCancellationService.hasUsedTicketInOrder(order);
 
     if (hasUsedTickets) {
       throw new Error(
@@ -71,8 +79,9 @@ export class OrderCancellationService {
 
     for (const item of order.OrderItem) {
       for (const instance of item.TicketInstance) {
-        // Deletar do Redis
+        // Deletar do Redis (registro principal + contador auxiliar)
         qrCodePromises.push(redis.del(`ticket:${instance.id}`));
+        qrCodePromises.push(redis.del(`ticket:${instance.id}:usedCount`));
 
         // Marcar como INVALID no PostgreSQL
         qrCodePromises.push(
@@ -165,6 +174,9 @@ export class OrderCancellationService {
 
     if (!order) throw new Error('Pedido não encontrado');
     if (order.status !== 'PAID') throw new Error('Apenas pedidos pagos podem receber cancelamento parcial');
+    if (OrderCancellationService.hasUsedTicketInOrder(order)) {
+      throw new Error('Não é possível estornar/cancelar venda com ingresso já utilizado');
+    }
 
     const itemMap = new Map(order.OrderItem.map((item) => [item.id, item]));
     const now = new Date();
@@ -393,9 +405,7 @@ export class OrderCancellationService {
       throw new Error('Pedido não encontrado');
     }
 
-    const hasUsedTickets = order.OrderItem.some((item) =>
-      item.TicketInstance.some((instance) => instance.usedCount > 0)
-    );
+    const hasUsedTickets = OrderCancellationService.hasUsedTicketInOrder(order);
 
     return {
       order,

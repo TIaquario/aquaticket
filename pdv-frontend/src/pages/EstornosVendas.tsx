@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+﻿import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import {
   PAYMENT_METHOD_LABEL,
@@ -10,6 +10,8 @@ import { apiUrl } from '../lib/apiBase';
 interface TicketInstance {
   id: string;
   status: string;
+  usedCount?: number;
+  maxUses?: number;
 }
 
 interface OrderItem {
@@ -43,8 +45,19 @@ interface Order {
   } | null;
 }
 
+interface CancelReceiptResponse {
+  protocol?: string;
+}
+
 const card = 'bg-white rounded-xl border border-slate-200 shadow-sm p-5';
 const input = 'w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none';
+const PAGE_SIZE_OPTIONS = [10, 20, 30, 50] as const;
+const normalizeText = (value: string) =>
+  value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
 const toNumber = (value: unknown): number => {
   const n = Number(value);
   return Number.isFinite(n) ? n : 0;
@@ -64,21 +77,40 @@ export function EstornosVendas() {
   const [endDate, setEndDate] = useState('');
   const [operatorFilter, setOperatorFilter] = useState('TODOS');
   const [paymentFilter, setPaymentFilter] = useState<PaymentMethodCanonical | 'TODOS'>('TODOS');
+  const [onlyUsedBlocked, setOnlyUsedBlocked] = useState(false);
+  const [paidPage, setPaidPage] = useState(1);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [paidPageSize, setPaidPageSize] = useState<number>(20);
+  const [historyPageSize, setHistoryPageSize] = useState<number>(20);
+  const [paidSearch, setPaidSearch] = useState('');
+  const [historySearch, setHistorySearch] = useState('');
+  const [cancelProtocols, setCancelProtocols] = useState<Record<string, string>>({});
 
   const notify = (type: 'success' | 'error', text: string) => {
     setNotice({ type, text });
     window.setTimeout(() => setNotice(null), 4500);
   };
 
-  const normalizeOrder = (raw: any): Order => ({
-    ...raw,
-    total: toNumber(raw?.total),
-    items: raw.OrderItem || raw.items || [],
-    transactions: raw.Transaction || raw.transactions || [],
-    user: raw.User || raw.user || null,
-  });
+  const normalizeOrder = (raw: unknown): Order => {
+    const src = (raw || {}) as Record<string, unknown>;
+    const id = String(src.id || src.orderId || '');
+    const status = String(src.status || 'PENDING');
+    const createdAt = String(src.createdAt || new Date().toISOString());
+    return {
+      ...src,
+      id,
+      status,
+      createdAt,
+      total: toNumber(src.total),
+      items: (src.OrderItem as OrderItem[]) || (src.items as OrderItem[]) || [],
+      transactions: (src.Transaction as Transaction[]) || (src.transactions as Transaction[]) || [],
+      user: (src.User as Order['user']) || (src.user as Order['user']) || null,
+      canceledAt: src.canceledAt ? String(src.canceledAt) : null,
+      cancelReason: src.cancelReason ? String(src.cancelReason) : null,
+    };
+  };
 
-  const loadOrders = async () => {
+  const loadOrders = useCallback(async () => {
     if (!token) return;
     setLoading(true);
     try {
@@ -100,7 +132,7 @@ export function EstornosVendas() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [token, user?.role, logout]);
 
   useEffect(() => {
     const now = new Date();
@@ -114,14 +146,62 @@ export function EstornosVendas() {
 
   useEffect(() => {
     loadOrders().catch(() => undefined);
-  }, [token, user?.role]);
+  }, [loadOrders]);
 
-  const inDateRange = (value?: string | null) => {
+  useEffect(() => {
+    if (!token) return;
+    const candidateOrderIds = Array.from(
+      new Set(
+        orders
+          .filter((order) => hasCancellationEvidence(order))
+          .map((order) => order.id)
+          .filter(Boolean)
+      )
+    );
+
+    if (!candidateOrderIds.length) {
+      setCancelProtocols({});
+      return;
+    }
+
+    let cancelled = false;
+    const loadProtocols = async () => {
+      const protocolEntries = await Promise.all(
+        candidateOrderIds.map(async (orderId) => {
+          try {
+            const response = await fetch(apiUrl(`/orders/${orderId}/cancel-receipt`), {
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            const data = (await response.json().catch(() => ({}))) as CancelReceiptResponse;
+            if (!response.ok || !data.protocol) return null;
+            return [orderId, String(data.protocol)] as const;
+          } catch {
+            return null;
+          }
+        })
+      );
+
+      if (cancelled) return;
+      const next: Record<string, string> = {};
+      protocolEntries.forEach((entry) => {
+        if (!entry) return;
+        next[entry[0]] = entry[1];
+      });
+      setCancelProtocols(next);
+    };
+
+    loadProtocols().catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [orders, token]);
+
+  const inDateRange = useCallback((value?: string | null) => {
     if (!startDate || !endDate) return true;
     if (!value) return false;
     const dateOnly = value.slice(0, 10);
     return dateOnly >= startDate && dateOnly <= endDate;
-  };
+  }, [startDate, endDate]);
 
   const getOrderPaymentMethods = (order: Order): PaymentMethodCanonical[] =>
     Array.from(
@@ -135,13 +215,38 @@ export function EstornosVendas() {
   const getOrderPaymentMethodsLabel = (order: Order) =>
     getOrderPaymentMethods(order).map((method) => PAYMENT_METHOD_LABEL[method]).join(', ') || '-';
 
+  const getOrderPaymentSummary = (order: Order) =>
+    (order.transactions || [])
+      .map((tx, idx) => {
+        const method = normalizePaymentMethod(tx.paymentMethod);
+        return {
+          id: `${order.id}-${idx}-${tx.paymentMethod}`,
+          label: method ? PAYMENT_METHOD_LABEL[method] : tx.paymentMethod || 'Outro',
+        };
+      })
+      .filter((entry, index, array) => array.findIndex((item) => item.label === entry.label) === index);
+
+  const hasCancellationEvidence = (order: Order) => {
+    if (order.status === 'CANCELED') return true;
+    return (order.transactions || []).some((tx) => {
+      const fiscalMap =
+        tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>)
+          : {};
+      return (
+        !!fiscalMap.refundStatus ||
+        (Array.isArray(fiscalMap.partialCancellations) && fiscalMap.partialCancellations.length > 0)
+      );
+    });
+  };
+
   const paidOrders = useMemo(
     () => orders.filter((o) => o.status === 'PAID' && inDateRange(o.createdAt)),
-    [orders, startDate, endDate]
+    [orders, inDateRange]
   );
   const canceledOrders = useMemo(
     () => orders.filter((o) => o.status === 'CANCELED' && inDateRange(o.canceledAt || o.createdAt)),
-    [orders, startDate, endDate]
+    [orders, inDateRange]
   );
 
   const operators = useMemo(() => {
@@ -168,9 +273,22 @@ export function EstornosVendas() {
           (order.user?.name || '').trim().toLowerCase() === operatorFilter.trim().toLowerCase();
         const byPayment =
           paymentFilter === 'TODOS' || getOrderPaymentMethods(order).includes(paymentFilter);
-        return byOperator && byPayment;
+        const usage = getOrderUsageSummary(order);
+        const byUsage = !onlyUsedBlocked || usage.hasUsed;
+        const search = normalizeText(paidSearch);
+        const bySearch =
+          !search ||
+          normalizeText(
+            [
+              order.id,
+              order.user?.name || '',
+              getOrderPaymentMethodsLabel(order),
+              ...(order.items || []).map((item) => item.ticket?.name || item.Ticket?.name || ''),
+            ].join(' ')
+          ).includes(search);
+        return byOperator && byPayment && byUsage && bySearch;
       }),
-    [paidOrders, operatorFilter, paymentFilter]
+    [paidOrders, operatorFilter, paymentFilter, onlyUsedBlocked, paidSearch]
   );
 
   const filteredCanceledOrders = useMemo(
@@ -186,6 +304,23 @@ export function EstornosVendas() {
     [canceledOrders, operatorFilter, paymentFilter]
   );
 
+  const paidUsageSummary = useMemo(() => {
+    return filteredPaidOrders.reduce(
+      (acc, order) => {
+        const usage = getOrderUsageSummary(order);
+        if (usage.hasUsed) acc.blocked += 1;
+        else acc.eligible += 1;
+        return acc;
+      },
+      { eligible: 0, blocked: 0 }
+    );
+  }, [filteredPaidOrders]);
+
+  const getHistoryTypeStyle = (type: 'TOTAL' | 'PARCIAL') =>
+    type === 'TOTAL'
+      ? 'bg-rose-100 text-rose-700'
+      : 'bg-amber-100 text-amber-700';
+
   const cancellationHistory = useMemo(() => {
     const entries: Array<{
       id: string;
@@ -196,7 +331,8 @@ export function EstornosVendas() {
       reason: string;
       amount: number;
       operator: string;
-      paymentMethods: string[];
+      paymentMethods: PaymentMethodCanonical[];
+      protocol: string;
     }> = [];
 
     filteredCanceledOrders.forEach((order) => {
@@ -210,6 +346,7 @@ export function EstornosVendas() {
         amount: toNumber(order.total),
         operator: order.user?.name || '-',
         paymentMethods: getOrderPaymentMethods(order),
+        protocol: cancelProtocols[order.id] || '-',
       });
     });
 
@@ -222,7 +359,7 @@ export function EstornosVendas() {
       );
 
       const events = tx?.fiscalData && typeof tx.fiscalData === 'object'
-        ? ((tx.fiscalData as Record<string, unknown>).partialCancellations as any[])
+        ? ((tx.fiscalData as Record<string, unknown>).partialCancellations as Array<Record<string, unknown>>)
         : [];
 
       events.forEach((event, idx) => {
@@ -239,12 +376,29 @@ export function EstornosVendas() {
           amount: toNumber(event?.amount),
           operator: order.user?.name || '-',
           paymentMethods: getOrderPaymentMethods(order),
+          protocol: cancelProtocols[order.id] || '-',
         });
       });
     });
 
     return entries.sort((a, b) => b.canceledAt.localeCompare(a.canceledAt));
-  }, [filteredCanceledOrders, filteredPaidOrders, startDate, endDate]);
+  }, [filteredCanceledOrders, filteredPaidOrders, inDateRange, cancelProtocols]);
+
+  const filteredCancellationHistory = useMemo(() => {
+    const search = normalizeText(historySearch);
+    if (!search) return cancellationHistory;
+    return cancellationHistory.filter((entry) =>
+      normalizeText(
+        [
+          entry.orderId,
+          entry.operator,
+          entry.reason,
+          entry.type,
+          ...(entry.paymentMethods || []).map((method) => PAYMENT_METHOD_LABEL[method] || method),
+        ].join(' ')
+      ).includes(search)
+    );
+  }, [cancellationHistory, historySearch]);
 
   const kpis = useMemo(() => {
     const vendido = filteredPaidOrders.reduce((sum, o) => sum + toNumber(o.total), 0);
@@ -257,6 +411,39 @@ export function EstornosVendas() {
       liquido: vendido - cancelado,
     };
   }, [filteredPaidOrders, filteredCanceledOrders]);
+
+  const paidTotalPages = Math.max(1, Math.ceil(filteredPaidOrders.length / paidPageSize));
+  const historyTotalPages = Math.max(1, Math.ceil(filteredCancellationHistory.length / historyPageSize));
+
+  useEffect(() => {
+    setPaidPage(1);
+  }, [startDate, endDate, operatorFilter, paymentFilter, onlyUsedBlocked, paidSearch]);
+
+  useEffect(() => {
+    setHistoryPage(1);
+  }, [historySearch, startDate, endDate, operatorFilter, paymentFilter]);
+
+  useEffect(() => {
+    if (paidPage > paidTotalPages) {
+      setPaidPage(paidTotalPages);
+    }
+  }, [paidPage, paidTotalPages]);
+
+  useEffect(() => {
+    if (historyPage > historyTotalPages) {
+      setHistoryPage(historyTotalPages);
+    }
+  }, [historyPage, historyTotalPages]);
+
+  const pagedPaidOrders = useMemo(() => {
+    const start = (paidPage - 1) * paidPageSize;
+    return filteredPaidOrders.slice(start, start + paidPageSize);
+  }, [filteredPaidOrders, paidPage, paidPageSize]);
+
+  const pagedHistory = useMemo(() => {
+    const start = (historyPage - 1) * historyPageSize;
+    return filteredCancellationHistory.slice(start, start + historyPageSize);
+  }, [filteredCancellationHistory, historyPage, historyPageSize]);
 
   const openModal = (order: Order) => {
     const initial: Record<string, number> = {};
@@ -277,78 +464,99 @@ export function EstornosVendas() {
     setPartialQuantities({});
   };
 
-  const exportCsv = () => {
-    const rows: string[] = [];
-    rows.push(
-      [
-        'tipo_registro',
-        'pedido',
-        'status',
-        'data_criacao',
-        'data_cancelamento',
-        'operador',
-        'email_operador',
-        'forma_pagamento',
-        'valor_total',
-        'motivo_cancelamento',
-      ].join(',')
-    );
+  const exportXlsx = async () => {
+    if (!token) return;
 
-    for (const order of filteredPaidOrders) {
-      rows.push(
-        [
-          'ELEGIVEL_ESTORNO',
-          order.id,
-          order.status,
-          order.createdAt,
-          '',
-          order.user?.name || '',
-          order.user?.email || '',
-          getOrderPaymentMethods(order).map((method) => PAYMENT_METHOD_LABEL[method]).join(' | '),
-          toNumber(order.total).toFixed(2),
-          '',
-        ]
-          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
-          .join(',')
-      );
+    try {
+      const rows: Array<Record<string, unknown>> = [];
+
+      for (const order of filteredPaidOrders) {
+        rows.push({
+          tipoRegistro: 'ELEGIVEL_ESTORNO',
+          pedido: order.id,
+          status: order.status,
+          dataCriacao: order.createdAt,
+          dataCancelamento: '',
+          operador: order.user?.name || '',
+          emailOperador: order.user?.email || '',
+          formaPagamento: getOrderPaymentMethods(order).map((method) => PAYMENT_METHOD_LABEL[method]).join(' | '),
+          valorTotal: toNumber(order.total),
+          motivoCancelamento: '',
+          protocoloCancelamento: '',
+        });
+      }
+
+      for (const order of filteredCanceledOrders) {
+        rows.push({
+          tipoRegistro: 'CANCELADA',
+          pedido: order.id,
+          status: order.status,
+          dataCriacao: order.createdAt,
+          dataCancelamento: order.canceledAt || '',
+          operador: order.user?.name || '',
+          emailOperador: order.user?.email || '',
+          formaPagamento: getOrderPaymentMethods(order).map((method) => PAYMENT_METHOD_LABEL[method]).join(' | '),
+          valorTotal: toNumber(order.total),
+          motivoCancelamento: order.cancelReason || '',
+          protocoloCancelamento: cancelProtocols[order.id] || '',
+        });
+      }
+
+      const response = await fetch(apiUrl('/relatorios/catalogo/xlsx-custom'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          reportTitle: 'Relatório de Estornos',
+          data: rows,
+        }),
+      });
+
+      if (!response.ok) {
+        throw new Error('Falha ao exportar XLSX de estornos');
+      }
+
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `estornos_${startDate || 'inicio'}_${endDate || 'fim'}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      notify('success', 'XLSX de estornos exportado.');
+    } catch (error) {
+      notify('error', (error as Error).message);
     }
-
-    for (const order of filteredCanceledOrders) {
-      rows.push(
-        [
-          'CANCELADA',
-          order.id,
-          order.status,
-          order.createdAt,
-          order.canceledAt || '',
-          order.user?.name || '',
-          order.user?.email || '',
-          getOrderPaymentMethods(order).map((method) => PAYMENT_METHOD_LABEL[method]).join(' | '),
-          toNumber(order.total).toFixed(2),
-          order.cancelReason || '',
-        ]
-          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
-          .join(',')
-      );
-    }
-
-    const csv = rows.join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `estornos_${startDate || 'inicio'}_${endDate || 'fim'}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.URL.revokeObjectURL(url);
-    notify('success', 'CSV de estornos exportado.');
   };
 
-  const getCancelableQty = (item: OrderItem) => {
+  function getCancelableQty(item: OrderItem) {
     const instances = item.TicketInstance || item.ticketInstances || [];
     return instances.filter((instance) => instance.status === 'VALID').length;
-  };
+  }
+
+  function getUsedQty(item: OrderItem) {
+    const instances = item.TicketInstance || item.ticketInstances || [];
+    return instances.reduce((sum, instance) => sum + Number(instance.usedCount || 0), 0);
+  }
+
+  function getTotalEntries(item: OrderItem) {
+    const instances = item.TicketInstance || item.ticketInstances || [];
+    return instances.reduce((sum, instance) => sum + Math.max(1, Number(instance.maxUses || 1)), 0);
+  }
+
+  function getOrderUsageSummary(order: Order) {
+    const used = (order.items || []).reduce((sum, item) => sum + getUsedQty(item), 0);
+    const total = (order.items || []).reduce((sum, item) => sum + getTotalEntries(item), 0);
+    return {
+      used,
+      total,
+      hasUsed: used > 0,
+    };
+  }
 
   const submitTotalCancel = async () => {
     if (!selected || !token) return;
@@ -496,10 +704,21 @@ export function EstornosVendas() {
               {loading ? 'Atualizando...' : 'Atualizar'}
             </button>
             <button
-              onClick={exportCsv}
+              type="button"
+              onClick={() => setOnlyUsedBlocked((v) => !v)}
+              className={`rounded-lg border px-4 py-2 text-sm font-semibold ${
+                onlyUsedBlocked
+                  ? 'border-rose-600 bg-rose-600 text-white hover:bg-rose-700'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              {onlyUsedBlocked ? 'Mostrando só bloqueados' : 'Só bloqueados por uso'}
+            </button>
+            <button
+              onClick={exportXlsx}
               className="rounded-lg border border-emerald-700 bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
             >
-              Exportar CSV
+              Exportar XLSX
             </button>
           </div>
         </div>
@@ -541,8 +760,111 @@ export function EstornosVendas() {
       </section>
 
       <section className={card}>
-        <h2 className="text-lg font-semibold text-slate-900 mb-3">Fila de Estorno (Pedidos Pagos)</h2>
-        <div className="overflow-auto">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-semibold text-slate-900">Fila de Estorno (Pedidos Pagos)</h2>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <input
+              value={paidSearch}
+              onChange={(e) => setPaidSearch(e.target.value)}
+              className="rounded-md border border-slate-300 px-2.5 py-1.5 text-sm min-w-[220px]"
+              placeholder="Buscar pedido, operador, pagamento..."
+            />
+            <span className="text-slate-500">Itens por página</span>
+            <select
+              value={paidPageSize}
+              onChange={(e) => {
+                setPaidPageSize(Number(e.target.value || 20));
+                setPaidPage(1);
+              }}
+              className="rounded-md border border-slate-300 px-2 py-1 text-sm"
+            >
+              {PAGE_SIZE_OPTIONS.map((size) => (
+                <option key={size} value={size}>
+                  {size}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="mb-3 flex flex-wrap gap-2 text-xs">
+          <span className="inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 font-semibold text-emerald-700">
+            Elegíveis agora: {paidUsageSummary.eligible}
+          </span>
+          <span className="inline-flex rounded-full border border-rose-200 bg-rose-50 px-3 py-1 font-semibold text-rose-700">
+            Bloqueados por uso: {paidUsageSummary.blocked}
+          </span>
+        </div>
+        <div className="space-y-3 md:hidden">
+          {pagedPaidOrders.map((order) => {
+            const usage = getOrderUsageSummary(order);
+            return (
+              <div key={`${order.id}-mobile`} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="font-bold text-slate-900">#{order.id.slice(0, 8)}</p>
+                    <p className="text-xs text-slate-500">{new Date(order.createdAt).toLocaleString('pt-BR')}</p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-xs text-slate-500">Total</p>
+                    <p className="text-lg font-bold text-slate-900">R$ {toNumber(order.total).toFixed(2)}</p>
+                  </div>
+                </div>
+
+                <div className="mt-3 grid grid-cols-1 gap-3">
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Operador</p>
+                    <p className="text-sm text-slate-700">{order.user?.name || '-'}</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Pagamento</p>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {getOrderPaymentSummary(order).map((payment) => (
+                        <span
+                          key={`${payment.id}-mobile`}
+                          className="inline-flex rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700"
+                        >
+                          {payment.label}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Uso de ingresso</p>
+                    <div className="mt-1 flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold text-slate-700">
+                        {usage.used}/{usage.total} entrada(s) usada(s)
+                      </span>
+                      {usage.hasUsed ? (
+                        <span className="inline-flex rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-700">
+                          Bloqueado para estorno
+                        </span>
+                      ) : (
+                        <span className="inline-flex rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                          Elegível para estorno
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  onClick={() => openModal(order)}
+                  disabled={usage.hasUsed}
+                  title={usage.hasUsed ? 'Venda com ingresso já utilizado não pode ser estornada' : 'Estornar venda'}
+                  className="mt-4 w-full rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Estornar
+                </button>
+              </div>
+            );
+          })}
+          {pagedPaidOrders.length === 0 && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-5 text-center text-sm text-slate-500">
+              Nenhum pedido pago disponível para estorno.
+            </div>
+          )}
+        </div>
+        <div className="hidden overflow-auto md:block">
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-slate-600">
               <tr>
@@ -550,33 +872,64 @@ export function EstornosVendas() {
                 <th className="px-3 py-2 text-left">Data</th>
                 <th className="px-3 py-2 text-left">Operador</th>
                 <th className="px-3 py-2 text-left">Pagamento</th>
+                <th className="px-3 py-2 text-left">Uso de ingresso</th>
                 <th className="px-3 py-2 text-right">Total</th>
                 <th className="px-3 py-2 text-right">Ações</th>
               </tr>
             </thead>
             <tbody>
-              {filteredPaidOrders.map((order) => (
-                <tr key={order.id} className="border-t border-slate-100">
-                  <td className="px-3 py-2 font-semibold text-slate-800">#{order.id.slice(0, 8)}</td>
-                  <td className="px-3 py-2 text-slate-600">{new Date(order.createdAt).toLocaleString('pt-BR')}</td>
-                  <td className="px-3 py-2 text-slate-600">{order.user?.name || '-'}</td>
-                  <td className="px-3 py-2 text-slate-600">
-                    {getOrderPaymentMethodsLabel(order)}
-                  </td>
-                  <td className="px-3 py-2 text-right font-semibold text-slate-800">R$ {toNumber(order.total).toFixed(2)}</td>
-                  <td className="px-3 py-2 text-right">
-                    <button
-                      onClick={() => openModal(order)}
-                      className="rounded-lg border border-amber-400 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
-                    >
-                      Estornar
-                    </button>
-                  </td>
-                </tr>
-              ))}
-              {filteredPaidOrders.length === 0 && (
+              {pagedPaidOrders.map((order) => {
+                const usage = getOrderUsageSummary(order);
+                return (
+                  <tr key={order.id} className="border-t border-slate-100">
+                    <td className="px-3 py-2 font-semibold text-slate-800">#{order.id.slice(0, 8)}</td>
+                    <td className="px-3 py-2 text-slate-600">{new Date(order.createdAt).toLocaleString('pt-BR')}</td>
+                    <td className="px-3 py-2 text-slate-600">{order.user?.name || '-'}</td>
+                    <td className="px-3 py-2 text-slate-600">
+                      <div className="flex flex-wrap gap-1.5">
+                        {getOrderPaymentSummary(order).map((payment) => (
+                          <span
+                            key={payment.id}
+                            className="inline-flex rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700"
+                          >
+                            {payment.label}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2 text-slate-700">
+                      <div className="flex flex-col gap-1">
+                        <span className="text-xs font-semibold">
+                          {usage.used}/{usage.total} entrada(s) usada(s)
+                        </span>
+                        {usage.hasUsed ? (
+                          <span className="inline-flex w-fit rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-700">
+                            Bloqueado para estorno
+                          </span>
+                        ) : (
+                          <span className="inline-flex w-fit rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                            Elegível para estorno
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2 text-right font-semibold text-slate-800">R$ {toNumber(order.total).toFixed(2)}</td>
+                    <td className="px-3 py-2 text-right">
+                      <button
+                        onClick={() => openModal(order)}
+                        disabled={usage.hasUsed}
+                          title={usage.hasUsed ? 'Venda com ingresso já utilizado não pode ser estornada' : 'Estornar venda'}
+                        className="rounded-lg border border-amber-400 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        Estornar
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+              {pagedPaidOrders.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="px-3 py-4 text-center text-slate-500">
+                  <td colSpan={7} className="px-3 py-4 text-center text-slate-500">
                     Nenhum pedido pago disponível para estorno.
                   </td>
                 </tr>
@@ -584,11 +937,105 @@ export function EstornosVendas() {
             </tbody>
           </table>
         </div>
+        {filteredPaidOrders.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span className="text-slate-500">
+              Página {paidPage} de {paidTotalPages} • {filteredPaidOrders.length} registro(s)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPaidPage((prev) => Math.max(1, prev - 1))}
+                disabled={paidPage <= 1}
+                className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              >
+                Anterior
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaidPage((prev) => Math.min(paidTotalPages, prev + 1))}
+                disabled={paidPage >= paidTotalPages}
+                className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              >
+                Próxima
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       <section className={card}>
-        <h2 className="text-lg font-semibold text-slate-900 mb-3">Histórico de Cancelamentos</h2>
-        <div className="overflow-auto">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-semibold text-slate-900">Histórico de Cancelamentos</h2>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <input
+              value={historySearch}
+              onChange={(e) => setHistorySearch(e.target.value)}
+              className="rounded-md border border-slate-300 px-2.5 py-1.5 text-sm min-w-[260px]"
+              placeholder="Buscar pedido, operador, motivo..."
+            />
+            <span className="text-slate-500">Itens por página</span>
+            <select
+              value={historyPageSize}
+              onChange={(e) => {
+                setHistoryPageSize(Number(e.target.value || 20));
+                setHistoryPage(1);
+              }}
+              className="rounded-md border border-slate-300 px-2 py-1 text-sm"
+            >
+              {PAGE_SIZE_OPTIONS.map((size) => (
+                <option key={size} value={size}>
+                  {size}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="space-y-3 md:hidden">
+          {pagedHistory.map((entry) => (
+            <div key={`${entry.id}-mobile`} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="font-bold text-slate-900">#{entry.orderId.slice(0, 8)}</p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Criado em {new Date(entry.createdAt).toLocaleString('pt-BR')}
+                  </p>
+                </div>
+                <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${getHistoryTypeStyle(entry.type)}`}>
+                  {entry.type}
+                </span>
+              </div>
+
+              <div className="mt-3 grid grid-cols-1 gap-3">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Cancelado em</p>
+                  <p className="text-sm text-slate-700">
+                    {entry.canceledAt ? new Date(entry.canceledAt).toLocaleString('pt-BR') : '-'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Motivo</p>
+                  <p className="text-sm text-slate-700">{entry.reason || '-'}</p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Protocolo</p>
+                  <p className="font-mono text-xs text-slate-700">{entry.protocol || '-'}</p>
+                </div>
+              </div>
+
+              <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-rose-700">Valor</p>
+                <p className="text-base font-bold text-rose-700">R$ {toNumber(entry.amount).toFixed(2)}</p>
+              </div>
+            </div>
+          ))}
+          {pagedHistory.length === 0 && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-5 text-center text-sm text-slate-500">
+              Nenhum cancelamento no recorte atual.
+            </div>
+          )}
+        </div>
+        <div className="hidden overflow-auto md:block">
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-slate-600">
               <tr>
@@ -597,11 +1044,12 @@ export function EstornosVendas() {
                 <th className="px-3 py-2 text-left">Cancelado em</th>
                 <th className="px-3 py-2 text-left">Tipo</th>
                 <th className="px-3 py-2 text-left">Motivo</th>
+                <th className="px-3 py-2 text-left">Protocolo</th>
                 <th className="px-3 py-2 text-right">Valor</th>
               </tr>
             </thead>
             <tbody>
-              {cancellationHistory.map((entry) => (
+              {pagedHistory.map((entry) => (
                 <tr key={entry.id} className="border-t border-slate-100">
                   <td className="px-3 py-2 font-semibold text-slate-800">#{entry.orderId.slice(0, 8)}</td>
                   <td className="px-3 py-2 text-slate-600">{new Date(entry.createdAt).toLocaleString('pt-BR')}</td>
@@ -610,22 +1058,19 @@ export function EstornosVendas() {
                   </td>
                   <td className="px-3 py-2 text-slate-600">
                     <span
-                      className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${
-                        entry.type === 'TOTAL'
-                          ? 'bg-rose-100 text-rose-700'
-                          : 'bg-amber-100 text-amber-700'
-                      }`}
+                      className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${getHistoryTypeStyle(entry.type)}`}
                     >
                       {entry.type}
                     </span>
                   </td>
                   <td className="px-3 py-2 text-slate-600">{entry.reason || '-'}</td>
+                  <td className="px-3 py-2 text-slate-700 font-mono text-xs">{entry.protocol || '-'}</td>
                   <td className="px-3 py-2 text-right font-semibold text-rose-700">R$ {toNumber(entry.amount).toFixed(2)}</td>
                 </tr>
               ))}
-              {cancellationHistory.length === 0 && (
+              {pagedHistory.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="px-3 py-4 text-center text-slate-500">
+                  <td colSpan={7} className="px-3 py-4 text-center text-slate-500">
                     Nenhum cancelamento no recorte atual.
                   </td>
                 </tr>
@@ -633,6 +1078,31 @@ export function EstornosVendas() {
             </tbody>
           </table>
         </div>
+        {filteredCancellationHistory.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span className="text-slate-500">
+              Página {historyPage} de {historyTotalPages} • {filteredCancellationHistory.length} registro(s)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setHistoryPage((prev) => Math.max(1, prev - 1))}
+                disabled={historyPage <= 1}
+                className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              >
+                Anterior
+              </button>
+              <button
+                type="button"
+                onClick={() => setHistoryPage((prev) => Math.min(historyTotalPages, prev + 1))}
+                disabled={historyPage >= historyTotalPages}
+                className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              >
+                Próxima
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {selected && (
@@ -655,7 +1125,7 @@ export function EstornosVendas() {
                         <div>
                           <p className="font-semibold text-slate-800">{ticketName}</p>
                           <p className="text-xs text-slate-500">
-                            Vendido: {item.quantity} | Cancelável: {cancelable}
+                            Vendido: {item.quantity} | Usado: {getUsedQty(item)} | Entradas: {getTotalEntries(item)} | Cancelável: {cancelable}
                           </p>
                         </div>
                         <input
@@ -730,3 +1200,4 @@ export function EstornosVendas() {
     </div>
   );
 }
+

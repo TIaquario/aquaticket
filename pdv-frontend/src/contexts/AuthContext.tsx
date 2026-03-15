@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect } from 'react';
+﻿import { createContext, useContext, useState, useEffect } from 'react';
 import type { ReactNode } from 'react';
 import { setPdvPermissionOverrides } from '../security/pdvPermissions';
 import { syncBrandProfileFromApi } from '../constants/brandPrint';
@@ -21,10 +21,42 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+const getErrorMessage = (error: unknown, fallback: string): string => {
+  if (error && typeof error === 'object' && 'message' in error) {
+    const maybeMessage = (error as { message?: unknown }).message;
+    if (typeof maybeMessage === 'string' && maybeMessage.trim()) return maybeMessage;
+  }
+  return fallback;
+};
+
+const readStoredToken = (): string | null => {
+  if (typeof window === 'undefined') return null;
+  return localStorage.getItem('auth_token');
+};
+
+const readStoredUser = (): User | null => {
+  if (typeof window === 'undefined') return null;
+  const raw = localStorage.getItem('auth_user');
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as User;
+  } catch {
+    return null;
+  }
+};
+
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [token, setToken] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [user, setUser] = useState<User | null>(() => readStoredUser());
+  const [token, setToken] = useState<string | null>(() => readStoredToken());
+  const [isLoading] = useState(false);
+
+  const clearAuthSession = () => {
+    setUser(null);
+    setToken(null);
+    localStorage.removeItem('auth_token');
+    localStorage.removeItem('auth_user');
+    setPdvPermissionOverrides(null);
+  };
 
   const hydratePermissions = async (jwtToken: string) => {
     try {
@@ -32,6 +64,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         headers: { Authorization: `Bearer ${jwtToken}` },
       });
       if (!response.ok) {
+        if (response.status === 401 || response.status === 403) {
+          clearAuthSession();
+          return;
+        }
         setPdvPermissionOverrides(null);
       } else {
         const data = await response.json();
@@ -53,55 +89,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   useEffect(() => {
-    const storedToken = localStorage.getItem('auth_token');
-    const storedUser = localStorage.getItem('auth_user');
-
-    if (storedToken && storedUser) {
-      try {
-        setToken(storedToken);
-        setUser(JSON.parse(storedUser));
-        hydratePermissions(storedToken).catch(() => undefined);
-      } catch (error) {
-        console.error('Erro ao carregar sessão:', error);
-        localStorage.removeItem('auth_token');
-        localStorage.removeItem('auth_user');
-      }
-    }
-    setIsLoading(false);
-  }, []);
+    if (!token) return;
+    hydratePermissions(token).catch(() => undefined);
+  }, [token]);
 
   const login = async (email: string, password: string) => {
-    try {
-      const response = await fetch(apiUrl('/login'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
-      });
+    const response = await fetch(apiUrl('/login'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
 
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || 'Falha ao fazer login');
-      }
-
-      const data = await response.json();
-      
-      setToken(data.token);
-      setUser(data.user);
-      await hydratePermissions(data.token);
-      
-      localStorage.setItem('auth_token', data.token);
-      localStorage.setItem('auth_user', JSON.stringify(data.user));
-    } catch (error: any) {
-      throw error;
+    if (!response.ok) {
+      const errorData = (await response.json().catch(() => null)) as { error?: string } | null;
+      throw new Error(errorData?.error || 'Falha ao fazer login');
     }
+
+    const data = (await response.json()) as { token: string; user: User };
+
+    setToken(data.token);
+    setUser(data.user);
+    await hydratePermissions(data.token);
+
+    localStorage.setItem('auth_token', data.token);
+    localStorage.setItem('auth_user', JSON.stringify(data.user));
   };
 
   const logout = () => {
-    setUser(null);
-    setToken(null);
-    localStorage.removeItem('auth_token');
-    localStorage.removeItem('auth_user');
-    setPdvPermissionOverrides(null);
+    clearAuthSession();
   };
 
   return (
@@ -111,10 +126,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
   const context = useContext(AuthContext);
   if (context === undefined) {
-    throw new Error('useAuth deve ser usado dentro de um AuthProvider');
+    throw new Error(getErrorMessage(undefined, 'useAuth deve ser usado dentro de um AuthProvider'));
   }
   return context;
 }

@@ -3,6 +3,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { PrintModal } from './PrintModal';
 import type { PrintModalRef } from './PrintModal';
 import { hasPdvPermission, pdvPermissionDeniedMessage } from '../security/pdvPermissions';
+import { printPixReceipt, type PixReceiptPayload } from '../utils/pixReceiptPrint';
 import '../styles/UltimasVendas.css';
 
 interface TicketInstance {
@@ -31,9 +32,7 @@ interface Transaction {
   id: string;
   paymentMethod: string;
   amount: number;
-  fiscalData?: {
-    source?: string;
-  } | null;
+  fiscalData?: Record<string, unknown> | null;
 }
 
 interface Order {
@@ -55,6 +54,26 @@ interface UltimasVendasProps {
   onClose: () => void;
 }
 
+type CancelStepStatus = 'idle' | 'running' | 'done' | 'error';
+
+interface CancelFlowState {
+  financial: CancelStepStatus;
+  order: CancelStepStatus;
+  message: string;
+}
+
+interface CancelSummaryState {
+  level: 'success' | 'warning';
+  lines: string[];
+}
+
+interface CancelReceiptResponse {
+  receipt?: string;
+  receiptType?: string;
+  protocol?: string;
+  error?: string;
+}
+
 export default function UltimasVendas({ onClose }: UltimasVendasProps) {
   const { token, user } = useAuth();
   const [orders, setOrders] = useState<Order[]>([]);
@@ -67,10 +86,53 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
   const [adminPassword, setAdminPassword] = useState('');
   const [cancelingOrderId, setCancelingOrderId] = useState<string | null>(null);
   const [partialQuantities, setPartialQuantities] = useState<Record<string, number>>({});
+  const [cancelSummary, setCancelSummary] = useState<CancelSummaryState | null>(null);
+  const [cancelFlow, setCancelFlow] = useState<CancelFlowState | null>(null);
+  const [cancelProtocols, setCancelProtocols] = useState<Record<string, string>>({});
   const printModalRef = useRef<PrintModalRef>(null);
+
+  const getStepVisual = (status: CancelStepStatus) => {
+    if (status === 'done') {
+      return {
+        dotClass: 'bg-emerald-500',
+        textClass: 'text-emerald-700',
+        label: 'concluído',
+      };
+    }
+    if (status === 'error') {
+      return {
+        dotClass: 'bg-rose-500',
+        textClass: 'text-rose-700',
+        label: 'erro',
+      };
+    }
+    if (status === 'running') {
+      return {
+        dotClass: 'bg-amber-500 animate-pulse',
+        textClass: 'text-amber-700',
+        label: 'em andamento',
+      };
+    }
+    return {
+      dotClass: 'bg-slate-300',
+      textClass: 'text-slate-500',
+      label: 'aguardando',
+    };
+  };
+
+  const normalizeOrder = (order: unknown): Order => {
+    const raw = (order || {}) as Record<string, unknown>;
+    return {
+      ...(raw as unknown as Order),
+      items: (raw.OrderItem as OrderItem[]) || (raw.items as OrderItem[]) || [],
+      transactions: (raw.Transaction as Transaction[]) || (raw.transactions as Transaction[]) || [],
+      user: (raw.User as Order['user']) || (raw.user as Order['user']) || undefined,
+    };
+  };
 
   useEffect(() => {
     carregarPedidos();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const carregarPedidos = async () => {
@@ -89,17 +151,42 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       const data = await response.json();
       
       // Mapear para garantir compatibilidade com PascalCase
-      const mappedOrders = data.map((order: any) => ({
-        ...order,
-        items: order.OrderItem || order.items || [],
-        transactions: order.Transaction || order.transactions || [],
-        user: order.User || order.user || null,
-      }));
+      const mappedOrders = (Array.isArray(data) ? data : []).map(normalizeOrder);
       
       setOrders(mappedOrders);
+
+      const ordersWithCancellation = mappedOrders.filter((order) => hasCancellationReceipt(order));
+      if (!ordersWithCancellation.length) {
+        setCancelProtocols({});
+        return;
+      }
+
+      const protocolEntries = await Promise.all(
+        ordersWithCancellation.map(async (order) => {
+          try {
+            const receiptResp = await fetch(`http://localhost:3000/orders/${order.id}/cancel-receipt`, {
+              headers: {
+                Authorization: `Bearer ${token}`,
+              },
+            });
+            const receiptData = (await receiptResp.json().catch(() => ({}))) as CancelReceiptResponse;
+            if (!receiptResp.ok || !receiptData.protocol) return null;
+            return [order.id, String(receiptData.protocol)] as const;
+          } catch {
+            return null;
+          }
+        })
+      );
+
+      const nextProtocols: Record<string, string> = {};
+      protocolEntries.forEach((entry) => {
+        if (!entry) return;
+        nextProtocols[entry[0]] = entry[1];
+      });
+      setCancelProtocols(nextProtocols);
     } catch (error) {
       console.error('Erro ao carregar pedidos:', error);
-      alert('Erro ao carregar ultimas vendas');
+      alert('Erro ao carregar últimas vendas');
     } finally {
       setLoading(false);
     }
@@ -125,7 +212,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       });
 
       if (!response.ok) {
-        throw new Error('Erro ao buscar dados para reimpressao');
+        throw new Error('Erro ao buscar dados para reimpressão');
       }
 
       const order = await response.json();
@@ -140,17 +227,17 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       console.log('Items:', mappedOrder.items);
       console.log('TicketInstances do primeiro item:', mappedOrder.items[0]?.TicketInstance || mappedOrder.items[0]?.ticketInstances);
 
-      // Registrar reimpressao
+      // Registrar reimpressão
       await fetch(`http://localhost:3000/orders/${orderId}/reprint`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`,
         },
-        body: JSON.stringify({ reason: 'Reimpressao solicitada pelo operador' }),
+        body: JSON.stringify({ reason: 'Reimpressão solicitada pelo operador' }),
       });
 
-      // Preparar dados para impressao
+      // Preparar dados para impressão
       const tickets: Array<{ name: string; qrToken: string }> = mappedOrder.items.flatMap((item: OrderItem) => {
         const instances = item.TicketInstance || item.ticketInstances || [];
         return instances.map((instance: TicketInstance) => {
@@ -164,7 +251,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
         });
       });
 
-      console.log('Tickets preparados para impressao:', tickets);
+      console.log('Tickets preparados para impress�o:', tickets);
       
       if (tickets.length === 0) {
         alert('Nenhum ingresso encontrado para reimprimir');
@@ -172,18 +259,18 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       }
       
       if (tickets.some((t) => !t.qrToken)) {
-        alert('Erro: alguns ingressos não têm QR Code válido');
-        console.error('Tickets invalidos:', tickets);
+        alert('Erro: alguns ingressos n�o t�m QR Code v�lido');
+        console.error('Tickets inv�lidos:', tickets);
         return;
       }
 
-      console.log('Dados para impressao:', { orderId, tickets });
+      console.log('Dados para impress�o:', { orderId, tickets });
       
-      // Configurar dados para impressao
+      // Configurar dados para impress�o
       setTicketsToPrint(tickets);
       setOrderIdToPrint(orderId);
       
-      // Disparar impressao
+      // Disparar impress�o
       setTimeout(() => {
         printModalRef.current?.handlePrint();
       }, 100);
@@ -195,6 +282,197 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
     }
   };
 
+  const handleComprovantePix = async (orderId: string) => {
+    if (!hasPdvPermission(user?.role ?? null, 'pdv.reprint')) {
+      alert(pdvPermissionDeniedMessage('pdv.reprint'));
+      return;
+    }
+    try {
+      const response = await fetch(`http://localhost:3000/payment/pix/receipt/${orderId}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      const data = (await response.json().catch(() => ({}))) as PixReceiptPayload & { error?: string };
+      if (!response.ok) {
+        alert(data.error || 'Erro ao carregar comprovante PIX');
+        return;
+      }
+      if (!data?.orderId) {
+        alert('Comprovante PIX n�o encontrado.');
+        return;
+      }
+      printPixReceipt(data);
+    } catch (error) {
+      console.error('Erro ao reimprimir comprovante PIX:', error);
+      alert('Erro ao reimprimir comprovante PIX');
+    }
+  };
+
+  const hasPixTransaction = (order: Order) =>
+    (order.transactions || []).some((tx) => String(tx.paymentMethod || '').toUpperCase() === 'PIX');
+
+  const hasTefTransaction = (order: Order) =>
+    (order.transactions || []).some((tx) => {
+      const method = String(tx.paymentMethod || '').toUpperCase();
+      return method === 'CREDITO' || method === 'CREDIT' || method === 'DEBITO' || method === 'DEBIT';
+    });
+
+  const hasCancellationReceipt = (order: Order) => {
+    if (order.status === 'CANCELED') return true;
+    return (order.transactions || []).some((tx) => {
+      const fiscalMap =
+        tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>)
+          : {};
+      return (
+        !!fiscalMap.refundStatus ||
+        (Array.isArray(fiscalMap.partialCancellations) && fiscalMap.partialCancellations.length > 0)
+      );
+    });
+  };
+
+  const extractPaymentTransactionId = (tx: Transaction): string => {
+    const fiscalMap =
+      tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+        ? (tx.fiscalData as Record<string, unknown>)
+        : {};
+    return String(fiscalMap.paymentTransactionId || '').trim();
+  };
+
+  const printTefReceipt = (content: string, title: string) => {
+    const printWindow = window.open('', '', 'width=300,height=700');
+    if (!printWindow) {
+      alert('Permita pop-up para imprimir comprovante TEF.');
+      return;
+    }
+    printWindow.document.write(`
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <title>${title}</title>
+          <style>
+            @page { size: 80mm auto; margin: 0; }
+            html, body {
+              margin: 0;
+              padding: 0;
+              width: 80mm;
+              max-width: 80mm;
+              background: #fff;
+              color: #000;
+              font-family: "Courier New", monospace;
+              font-size: 14px;
+              font-weight: 800;
+              line-height: 1.3;
+              -webkit-print-color-adjust: exact;
+              print-color-adjust: exact;
+            }
+            .receipt-wrap { box-sizing: border-box; width: 80mm; max-width: 80mm; padding: 2mm; }
+            .title { text-align: center; font-size: 16px; font-weight: 900; margin: 0 0 6px 0; }
+            .sep { border-top: 2px dashed #000; margin: 6px 0; }
+            pre {
+              margin: 0;
+              white-space: pre-wrap;
+              word-break: break-word;
+              color: #000;
+              font-size: 14px;
+              font-weight: 800;
+            }
+          </style>
+        </head>
+        <body>
+          <div class="receipt-wrap">
+            <div class="title">${title}</div>
+            <div class="sep"></div>
+            <pre>${String(content || '').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</pre>
+          </div>
+        </body>
+      </html>
+    `);
+    printWindow.document.close();
+    printWindow.print();
+  };
+
+  const handleComprovanteTef = async (order: Order) => {
+    if (!hasPdvPermission(user?.role ?? null, 'pdv.reprint')) {
+      alert(pdvPermissionDeniedMessage('pdv.reprint'));
+      return;
+    }
+    try {
+      const tefTxIds = Array.from(
+        new Set(
+          (order.transactions || [])
+            .filter((tx) => {
+              const method = String(tx.paymentMethod || '').toUpperCase();
+              return method === 'CREDITO' || method === 'CREDIT' || method === 'DEBITO' || method === 'DEBIT';
+            })
+            .map((tx) => extractPaymentTransactionId(tx))
+            .filter((txId) => txId.startsWith('tef_'))
+        )
+      );
+
+      if (!tefTxIds.length) {
+        alert('N�o h� transa��o TEF associada a este pedido.');
+        return;
+      }
+
+      const receipts: string[] = [];
+      for (const txId of tefTxIds) {
+        const response = await fetch('http://localhost:3000/payment/tef/reprint', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ transactionId: txId }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data?.receipt) {
+          receipts.push(`TEF ${txId}\nFalha ao obter comprovante.`);
+          continue;
+        }
+        receipts.push(`TEF ${txId}\n${String(data.receipt)}`);
+      }
+
+      printTefReceipt(receipts.join('\n\n--------------------------------\n\n'), `COMPROVANTE TEF - PEDIDO ${order.id.slice(0, 8)}`);
+    } catch (error) {
+      console.error('Erro ao reimprimir comprovante TEF:', error);
+      alert('Erro ao reimprimir comprovante TEF');
+    }
+  };
+
+  const handleComprovanteCancelamento = async (orderId: string) => {
+    if (!hasPdvPermission(user?.role ?? null, 'pdv.reprint')) {
+      alert(pdvPermissionDeniedMessage('pdv.reprint'));
+      return;
+    }
+    try {
+      const response = await fetch(`http://localhost:3000/orders/${orderId}/cancel-receipt`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const data = (await response.json().catch(() => ({}))) as CancelReceiptResponse;
+      if (!response.ok || !data?.receipt) {
+        alert(data.error || 'Erro ao carregar comprovante de cancelamento');
+        return;
+      }
+      if (data.protocol) {
+        setCancelProtocols((current) => ({ ...current, [orderId]: String(data.protocol) }));
+      }
+      const receiptType = String(data.receiptType || '').toUpperCase();
+      let titlePrefix = 'COMPROVANTE CANCELAMENTO';
+      if (receiptType === 'PARCIAL') titlePrefix = 'COMPROVANTE ESTORNO PARCIAL';
+      if (receiptType === 'MISTO') titlePrefix = 'COMPROVANTE CANCELAMENTO / ESTORNO';
+      if (receiptType === 'TOTAL') titlePrefix = 'COMPROVANTE CANCELAMENTO TOTAL';
+      printTefReceipt(String(data.receipt), `${titlePrefix} - PEDIDO ${orderId.slice(0, 8)}`);
+    } catch (error) {
+      console.error('Erro ao imprimir comprovante de cancelamento:', error);
+      alert('Erro ao imprimir comprovante de cancelamento');
+    }
+  };
+
   const abrirCancelamento = (order: Order) => {
     if (!hasPdvPermission(user?.role ?? null, 'pdv.cancel.order')) {
       alert(pdvPermissionDeniedMessage('pdv.cancel.order'));
@@ -203,6 +481,8 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
     setCancelTarget(order);
     setCancelReason('');
     setAdminPassword('');
+    setCancelSummary(null);
+    setCancelFlow(null);
     const initialQuantities: Record<string, number> = {};
     (order.items || []).forEach((item) => {
       initialQuantities[item.id] = 0;
@@ -215,7 +495,20 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
     setCancelTarget(null);
     setCancelReason('');
     setAdminPassword('');
+    setCancelSummary(null);
+    setCancelFlow(null);
     setPartialQuantities({});
+  };
+
+  const buildFinancialSummary = (financialSync: Array<Record<string, unknown>>) => {
+    const lines = financialSync.map((entry) => {
+      const method = String(entry.paymentMethod || 'PAGAMENTO').toUpperCase();
+      const status = String(entry.status || 'DESCONHECIDO').toUpperCase();
+      const message = String(entry.message || '').trim();
+      return `${method}: ${status}${message ? ` - ${message}` : ''}`;
+    });
+    const hasPending = financialSync.some((entry) => String(entry.status || '').toUpperCase() !== 'CANCELED');
+    return { level: hasPending ? 'warning' as const : 'success' as const, lines };
   };
 
   const confirmarCancelamento = async () => {
@@ -228,9 +521,24 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       alert('Informe a senha gerencial.');
       return;
     }
+    const totalItems = (cancelTarget.items || []).reduce((acc, item) => acc + Number(item.quantity || 0), 0);
+    const totalValue = Number(cancelTarget.total || 0).toFixed(2);
+    const confirmMessage =
+      `Confirma o cancelamento total da venda #${cancelTarget.id.slice(0, 8)}?\n\n` +
+      `Itens da venda: ${totalItems}\n` +
+      `Valor total: R$ ${totalValue}\n` +
+      `Motivo: ${cancelReason.trim()}`;
+    if (!window.confirm(confirmMessage)) {
+      return;
+    }
 
     try {
       setCancelingOrderId(cancelTarget.id);
+      setCancelFlow({
+        financial: 'running',
+        order: 'idle',
+        message: 'Etapa 1/2: cancelando financeiro (PIX/Cart�o)...',
+      });
       const response = await fetch(`http://localhost:3000/orders/${cancelTarget.id}/cancel`, {
         method: 'POST',
         headers: {
@@ -245,18 +553,59 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
 
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        alert(data.error || 'Falha ao cancelar venda');
+        const errorMessage = String(data.error || 'Falha ao cancelar venda');
+        const lower = errorMessage.toLowerCase();
+        if (lower.includes('senha gerencial invalida')) {
+          setCancelFlow({
+            financial: 'error',
+            order: 'idle',
+            message: 'Senha gerencial inv�lida. Cancelamento bloqueado.',
+          });
+        } else if (lower.includes('financeir') || lower.includes('transa��o') || lower.includes('transacao')) {
+          setCancelFlow({
+            financial: 'error',
+            order: 'idle',
+            message: errorMessage,
+          });
+        } else {
+          setCancelFlow({
+            financial: 'done',
+            order: 'error',
+            message: errorMessage,
+          });
+        }
+        alert(errorMessage);
         return;
       }
 
-      alert('Venda cancelada com sucesso.');
+      setCancelFlow({
+        financial: 'done',
+        order: 'running',
+        message: 'Etapa 2/2: finalizando cancelamento da venda...',
+      });
+
+      const financialSync = Array.isArray(data.financialSync) ? (data.financialSync as Array<Record<string, unknown>>) : [];
+      if (financialSync.length) {
+        setCancelSummary(buildFinancialSummary(financialSync));
+      } else {
+        setCancelSummary({
+          level: 'success',
+          lines: ['Venda cancelada com sucesso.'],
+        });
+      }
+      setCancelFlow({
+        financial: 'done',
+        order: 'done',
+        message: 'Cancelamento total concluído com sucesso.',
+      });
       await carregarPedidos();
-      setCancelTarget(null);
-      setCancelReason('');
-      setAdminPassword('');
-      setPartialQuantities({});
     } catch (error) {
       console.error('Erro ao cancelar pedido:', error);
+      setCancelFlow({
+        financial: 'error',
+        order: 'idle',
+        message: 'Erro inesperado ao cancelar venda.',
+      });
       alert('Erro ao cancelar venda');
     } finally {
       setCancelingOrderId(null);
@@ -371,6 +720,49 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
     return <span className="origem-badge origem-fisica">Física</span>;
   };
 
+  const normalizePaymentMethodLabel = (method: string) => {
+    const normalized = String(method || '').trim().toUpperCase();
+    if (normalized === 'PIX') return 'PIX';
+    if (normalized === 'DINHEIRO' || normalized === 'CASH' || normalized === 'MONEY') return 'Dinheiro';
+    if (normalized === 'CREDITO' || normalized === 'CREDIT') return 'Crédito';
+    if (normalized === 'DEBITO' || normalized === 'DEBIT') return 'Débito';
+    return normalized || 'Outro';
+  };
+
+  const isSplitPayment = (order: Order) => (order.transactions || []).length > 1;
+
+  const getPaymentBreakdown = (order: Order) => {
+    const txs = (order.transactions || []).filter((tx) => Number(tx.amount) > 0);
+    return txs
+      .map((tx) => `${normalizePaymentMethodLabel(tx.paymentMethod)} R$ ${Number(tx.amount || 0).toFixed(2)}`)
+      .join(' + ');
+  };
+
+  const getPaymentSummary = (order: Order) =>
+    (order.transactions || [])
+      .filter((tx) => Number(tx.amount) > 0)
+      .map((tx, idx) => ({
+        id: `${order.id}-${idx}-${tx.paymentMethod}`,
+        label: normalizePaymentMethodLabel(tx.paymentMethod),
+        amount: Number(tx.amount || 0),
+      }));
+
+  const partialSelection = cancelTarget
+    ? (cancelTarget.items || []).reduce(
+        (acc, item) => {
+          const selected = Math.max(0, Number(partialQuantities[item.id] || 0));
+          if (!selected) return acc;
+          acc.items += 1;
+          acc.units += selected;
+          acc.value += selected * Number(item.price || 0);
+          return acc;
+        },
+        { items: 0, units: 0, value: 0 }
+      )
+    : { items: 0, units: 0, value: 0 };
+
+  const hasPartialSelection = partialSelection.units > 0;
+
   return (
     <div className="ultimas-vendas-overlay">
       <div className="ultimas-vendas-modal">
@@ -382,6 +774,14 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
         </div>
 
         <div className="modal-content">
+          {!loading && orders.length > 0 && (
+            <div className="mb-4 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold">{orders.length} vendas recentes carregadas</span>
+                <span className="text-slate-500">Use esta tela para reimpressão, comprovantes e cancelamentos.</span>
+              </div>
+            </div>
+          )}
           {loading ? (
             <div className="loading-container">
               <div className="spinner"></div>
@@ -400,6 +800,9 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
                       <span className="order-id">#{order.id.slice(0, 8)}</span>
                       {getStatusBadge(order.status)}
                       {getOrigemBadge(order)}
+                      {isSplitPayment(order) && (
+                        <span className="pagamento-badge pagamento-split">Pagamento dividido</span>
+                      )}
                     </div>
                     <span className="order-date">{formatDate(order.createdAt)}</span>
                   </div>
@@ -413,28 +816,103 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
                     ))}
                   </div>
 
+                  <div className="order-financial-strip">
+                    <div className="order-payment-chips">
+                      {getPaymentSummary(order).map((payment) => (
+                        <span key={payment.id} className="order-payment-chip">
+                          <strong>{payment.label}</strong>
+                          <span>R$ {payment.amount.toFixed(2)}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
                   <div className="order-footer">
                     <div className="order-total">
                       <span>Total:</span>
                       <span className="total-value">R$ {order.total.toFixed(2)}</span>
+                      {isSplitPayment(order) && (
+                        <span className="payment-breakdown">{getPaymentBreakdown(order)}</span>
+                      )}
+                      {cancelProtocols[order.id] && (
+                        <span className="payment-breakdown">Protocolo canc.: {cancelProtocols[order.id]}</span>
+                      )}
                     </div>
 
                     {order.status === 'PAID' && (
-                      <div className="flex items-center gap-2">
-                        <button
-                          className="btn-reimprimir"
-                          onClick={() => handleReimprimir(order.id)}
-                          disabled={reimprimindo === order.id || cancelingOrderId === order.id || !hasPdvPermission(user?.role ?? null, 'pdv.reprint')}
-                        >
-                           {reimprimindo === order.id ? 'Reimprimindo...' : 'Reimprimir'}
-                         </button>
-                        <button
-                          className="btn-reimprimir"
-                          onClick={() => abrirCancelamento(order)}
-                          disabled={cancelingOrderId === order.id || !hasPdvPermission(user?.role ?? null, 'pdv.cancel.order')}
-                        >
-                          {cancelingOrderId === order.id ? 'Cancelando...' : 'Cancelar venda'}
-                        </button>
+                      <div className="order-actions-panel">
+                        <div className="order-action-group">
+                          <span className="order-action-label">Ingressos</span>
+                          <button
+                            className="btn-reimprimir btn-ticket"
+                            onClick={() => handleReimprimir(order.id)}
+                            disabled={
+                              reimprimindo === order.id ||
+                              cancelingOrderId === order.id ||
+                              !hasPdvPermission(user?.role ?? null, 'pdv.reprint')
+                            }
+                          >
+                            {reimprimindo === order.id ? 'Reimprimindo...' : 'Reimprimir ingressos'}
+                          </button>
+                        </div>
+
+                        <div className="order-action-group">
+                          <span className="order-action-label">Comprovantes</span>
+                          <div className="order-action-buttons">
+                            {hasCancellationReceipt(order) && (
+                              <button
+                                className="btn-reimprimir btn-cancel-receipt"
+                                onClick={() => handleComprovanteCancelamento(order.id)}
+                                disabled={cancelingOrderId === order.id || !hasPdvPermission(user?.role ?? null, 'pdv.reprint')}
+                              >
+                                Comp. cancel.
+                              </button>
+                            )}
+                            {hasPixTransaction(order) && (
+                              <button
+                                className="btn-reimprimir btn-pix"
+                                onClick={() => handleComprovantePix(order.id)}
+                                disabled={cancelingOrderId === order.id || !hasPdvPermission(user?.role ?? null, 'pdv.reprint')}
+                              >
+                                PIX
+                              </button>
+                            )}
+                            {hasTefTransaction(order) && (
+                              <button
+                                className="btn-reimprimir btn-tef"
+                                onClick={() => handleComprovanteTef(order)}
+                                disabled={cancelingOrderId === order.id || !hasPdvPermission(user?.role ?? null, 'pdv.reprint')}
+                              >
+                                TEF
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="order-action-group order-action-group-danger">
+                          <span className="order-action-label">Cancelamento</span>
+                          <button
+                            className="btn-reimprimir btn-danger"
+                            onClick={() => abrirCancelamento(order)}
+                            disabled={cancelingOrderId === order.id || !hasPdvPermission(user?.role ?? null, 'pdv.cancel.order')}
+                          >
+                            {cancelingOrderId === order.id ? 'Cancelando...' : 'Cancelar venda'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {order.status === 'CANCELED' && (
+                      <div className="order-actions-panel order-actions-panel-single">
+                        <div className="order-action-group">
+                          <span className="order-action-label">Comprovantes</span>
+                          <button
+                            className="btn-reimprimir btn-cancel-receipt"
+                            onClick={() => handleComprovanteCancelamento(order.id)}
+                            disabled={!hasPdvPermission(user?.role ?? null, 'pdv.reprint')}
+                          >
+                            Comprovante de cancelamento
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -445,7 +923,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
         </div>
       </div>
 
-      {/* PrintModal para reimpressao */}
+      {/* PrintModal para reimpressão */}
       {ticketsToPrint.length > 0 && (
         <PrintModal
           ref={printModalRef}
@@ -461,41 +939,138 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
 
       {cancelTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
-          <div className="w-full max-w-md rounded-xl bg-white shadow-2xl border border-slate-200">
+          <div className="cancel-modal w-full max-w-2xl rounded-xl bg-white shadow-2xl border border-slate-200">
             <div className="px-5 py-4 border-b border-slate-200">
-              <h3 className="text-lg font-bold text-slate-900">Cancelar venda #{cancelTarget.id.slice(0, 8)}</h3>
-              <p className="text-sm text-slate-600 mt-1">Operacao critica: exige senha gerencial.</p>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900">Cancelar venda #{cancelTarget.id.slice(0, 8)}</h3>
+                  <p className="text-sm text-slate-600 mt-1">Operação crítica: exige senha gerencial.</p>
+                </div>
+                <div className="cancel-modal-order-summary">
+                  <span className="cancel-modal-summary-label">Total da venda</span>
+                  <strong>R$ {Number(cancelTarget.total || 0).toFixed(2)}</strong>
+                </div>
+              </div>
             </div>
-            <div className="px-5 py-4 space-y-3">
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                <p className="text-sm font-semibold text-slate-800 mb-2">Cancelamento parcial por item</p>
-                <div className="space-y-2 max-h-44 overflow-auto">
+              <div className="px-5 py-4 space-y-4">
+                <div className="cancel-mode-grid">
+                  <div className="cancel-mode-card">
+                    <span className="cancel-mode-step">1</span>
+                    <div>
+                      <p className="cancel-mode-title">Cancelamento parcial</p>
+                      <p className="cancel-mode-text">Escolha quantidades específicas por item e preserve o restante da venda.</p>
+                    </div>
+                  </div>
+                  <div className="cancel-mode-card cancel-mode-card-danger">
+                    <span className="cancel-mode-step">2</span>
+                    <div>
+                      <p className="cancel-mode-title">Cancelamento total</p>
+                      <p className="cancel-mode-text">Cancela toda a venda e sincroniza o financeiro antes de encerrar o pedido.</p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="cancel-confirmation-strip">
+                  <div className="cancel-confirmation-block">
+                    <span className="cancel-confirmation-label">Parcial selecionado</span>
+                    <strong>{hasPartialSelection ? `${partialSelection.units} unidade(s)` : 'Nenhuma seleção'}</strong>
+                    <span>Valor estimado: R$ {partialSelection.value.toFixed(2)}</span>
+                  </div>
+                  <div className="cancel-confirmation-block cancel-confirmation-block-danger">
+                    <span className="cancel-confirmation-label">Total da venda</span>
+                    <strong>R$ {Number(cancelTarget.total || 0).toFixed(2)}</strong>
+                    <span>Use o total somente quando toda a venda deve ser cancelada.</span>
+                  </div>
+                </div>
+
+                {cancelFlow && (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <p className="text-sm font-semibold text-slate-800 mb-2">Progresso do cancelamento</p>
+                    <div className="space-y-1 text-xs">
+                      <div className="flex items-center gap-2">
+                        <span className={`h-2.5 w-2.5 rounded-full ${getStepVisual(cancelFlow.financial).dotClass}`} />
+                        <p className={getStepVisual(cancelFlow.financial).textClass}>
+                          1. Financeiro (PIX/Cartão): {getStepVisual(cancelFlow.financial).label}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className={`h-2.5 w-2.5 rounded-full ${getStepVisual(cancelFlow.order).dotClass}`} />
+                        <p className={getStepVisual(cancelFlow.order).textClass}>
+                          2. Venda (pedido): {getStepVisual(cancelFlow.order).label}
+                        </p>
+                      </div>
+                    </div>
+                    <p className="mt-2 text-xs text-slate-700">{cancelFlow.message}</p>
+                  </div>
+                )}
+                {cancelSummary && (
+                  <div
+                    className={`rounded-lg border p-3 ${
+                      cancelSummary.level === 'success'
+                        ? 'border-emerald-300 bg-emerald-50'
+                        : 'border-amber-300 bg-amber-50'
+                    }`}
+                  >
+                    <p
+                      className={`text-sm font-semibold ${
+                        cancelSummary.level === 'success' ? 'text-emerald-800' : 'text-amber-800'
+                      }`}
+                    >
+                      Resultado financeiro do cancelamento
+                    </p>
+                    <ul className="mt-2 space-y-1 text-xs text-slate-700">
+                      {cancelSummary.lines.map((line, idx) => (
+                        <li key={`cancel-summary-${idx}`}>- {line}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div className="cancel-section-header">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-800">Cancelamento parcial por item</p>
+                    <p className="text-xs text-slate-500 mt-1">Defina somente o que deve ser estornado ou cancelado nesta venda.</p>
+                  </div>
+                  <div className="cancel-selection-summary">
+                    <span>{partialSelection.items} item(ns)</span>
+                    <span>{partialSelection.units} unidade(s)</span>
+                    <strong>R$ {partialSelection.value.toFixed(2)}</strong>
+                  </div>
+                </div>
+                {!hasPartialSelection && (
+                  <div className="cancel-empty-warning">
+                    Nenhum item selecionado para cancelamento parcial. Ajuste as quantidades abaixo para habilitar a confirmação parcial.
+                  </div>
+                )}
+                <div className="space-y-2 max-h-52 overflow-auto mt-3">
                   {(cancelTarget.items || []).map((item) => {
                     const cancelable = getCancelableQty(item);
                     const name = item.ticket?.name || item.Ticket?.name || 'Ingresso';
                     const selected = Number(partialQuantities[item.id] || 0);
                     return (
-                      <div key={item.id} className="grid grid-cols-[1fr_auto_auto] items-center gap-2 text-sm">
+                      <div key={item.id} className="cancel-item-row">
                         <div className="min-w-0">
                           <p className="font-semibold text-slate-800 truncate">{name}</p>
                           <p className="text-xs text-slate-500">
-                            Vendido: {item.quantity} | Cancelavel: {cancelable}
+                            Vendido: {item.quantity} | Cancelável: {cancelable} | Unitário: R$ {Number(item.price || 0).toFixed(2)}
                           </p>
                         </div>
-                        <input
-                          type="number"
-                          min={0}
-                          max={cancelable}
-                          value={selected}
-                          onChange={(e) =>
-                            setPartialQuantities((current) => ({
-                              ...current,
-                              [item.id]: Math.max(0, Number(e.target.value || 0)),
-                            }))
-                          }
-                          className="w-20 rounded border border-slate-300 px-2 py-1 text-right"
-                        />
-                        <span className="text-xs text-slate-500">un</span>
+                        <div className="cancel-item-input">
+                          <input
+                            type="number"
+                            min={0}
+                            max={cancelable}
+                            value={selected}
+                            onChange={(e) =>
+                              setPartialQuantities((current) => ({
+                                ...current,
+                                [item.id]: Math.max(0, Number(e.target.value || 0)),
+                              }))
+                            }
+                            className="w-20 rounded border border-slate-300 px-2 py-1 text-right"
+                          />
+                          <span className="text-xs text-slate-500">un</span>
+                        </div>
                       </div>
                     );
                   })}
@@ -508,7 +1083,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
                   onChange={(e) => setCancelReason(e.target.value)}
                   rows={3}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500"
-                  placeholder="Ex.: erro de operacao, cliente desistiu..."
+                  placeholder="Ex.: erro de operação, cliente desistiu..."
                 />
               </div>
               <div>
@@ -522,7 +1097,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
                 />
               </div>
             </div>
-            <div className="px-5 py-4 border-t border-slate-200 flex justify-end gap-2">
+            <div className="cancel-modal-footer px-5 py-4 border-t border-slate-200 flex justify-end gap-2">
               <button
                 onClick={fecharCancelamento}
                 disabled={!!cancelingOrderId}
@@ -532,15 +1107,15 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
               </button>
               <button
                 onClick={confirmarCancelamentoParcial}
-                disabled={!!cancelingOrderId}
-                className="px-4 py-2 rounded-lg border border-amber-700 bg-amber-600 text-white hover:bg-amber-700 font-semibold disabled:opacity-60"
+                disabled={!!cancelingOrderId || !hasPartialSelection}
+                className="cancel-action-btn cancel-action-btn-partial px-4 py-2 rounded-lg border border-amber-700 bg-amber-600 text-white hover:bg-amber-700 font-semibold disabled:opacity-60"
               >
                 {cancelingOrderId ? 'Aplicando...' : 'Confirmar parcial'}
               </button>
               <button
                 onClick={confirmarCancelamento}
                 disabled={!!cancelingOrderId}
-                className="px-4 py-2 rounded-lg border border-red-700 bg-red-600 text-white hover:bg-red-700 font-semibold disabled:opacity-60"
+                className="cancel-action-btn cancel-action-btn-total px-4 py-2 rounded-lg border border-red-700 bg-red-600 text-white hover:bg-red-700 font-semibold disabled:opacity-60"
               >
                 {cancelingOrderId ? 'Cancelando...' : 'Confirmar total'}
               </button>

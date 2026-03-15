@@ -303,7 +303,7 @@ export function Ingressos() {
   const validateTicket = (ticket: NewTicket | TicketConfig) => {
     if (!ticket.name.trim()) return 'Nome do ingresso e obrigatorio.';
     if (Number(ticket.price) < 0) return 'Preço não pode ser negativo.';
-    if (!Number.isFinite(Number(ticket.price))) return 'Preco invalido.';
+    if (!Number.isFinite(Number(ticket.price))) return 'Preço inválido.';
     if (Number(ticket.serviceFee) < 0) return 'Taxa de serviço não pode ser negativa.';
     if (!Number.isFinite(Number(ticket.serviceFee))) return 'Taxa de serviço inválida.';
     if (Number(ticket.taxRate) < 0 || Number(ticket.taxRate) > 100) {
@@ -336,16 +336,16 @@ export function Ingressos() {
   const validateBatch = (batch: NewTicketBatch | TicketBatch) => {
     if (!batch.name.trim()) return 'Nome do lote e obrigatorio.';
     if (Number(batch.price) < 0) return 'Preço do lote não pode ser negativo.';
-    if (!Number.isFinite(Number(batch.price))) return 'Preco do lote invalido.';
+    if (!Number.isFinite(Number(batch.price))) return 'Preço do lote inválido.';
     if (!Number.isInteger(Number(batch.priority)) || Number(batch.priority) < 1) {
       return 'Prioridade do lote deve ser inteiro >= 1.';
     }
     if (!batch.startsAt) return 'Inicio do lote e obrigatorio.';
     const startsAt = new Date(batch.startsAt);
-    if (Number.isNaN(startsAt.getTime())) return 'Inicio do lote invalido.';
+    if (Number.isNaN(startsAt.getTime())) return 'Início do lote inválido.';
     if (batch.endsAt) {
       const endsAt = new Date(batch.endsAt);
-      if (Number.isNaN(endsAt.getTime())) return 'Fim do lote invalido.';
+      if (Number.isNaN(endsAt.getTime())) return 'Fim do lote inválido.';
       if (endsAt < startsAt) return 'Fim do lote não pode ser anterior ao início.';
     }
     return null;
@@ -883,7 +883,7 @@ export function Ingressos() {
             />
           </div>
           <div>
-            <label className={label}>Descricao</label>
+            <label className={label}>Descrição</label>
             <input className={input} value={newTicket.description} onChange={(e) => setNewTicket({ ...newTicket, description: e.target.value })} />
           </div>
           <div className="lg:col-span-2">
@@ -979,7 +979,7 @@ export function Ingressos() {
             <input className={input} type="datetime-local" value={newTicket.saleEndAt} onChange={(e) => setNewTicket({ ...newTicket, saleEndAt: e.target.value })} />
           </div>
           <div>
-            <label className={label}>Data sessao</label>
+            <label className={label}>Data sessão</label>
             <input className={input} type="datetime-local" value={newTicket.sessionDate} onChange={(e) => setNewTicket({ ...newTicket, sessionDate: e.target.value })} />
           </div>
         </div>
@@ -1000,7 +1000,7 @@ export function Ingressos() {
             <label className={label}>Pesquisa</label>
             <input
               className={input}
-              placeholder="Nome, codigo, categoria ou descricao"
+              placeholder="Nome, código, categoria ou descrição"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
             />
@@ -1127,7 +1127,7 @@ export function Ingressos() {
                   />
                 </div>
                 <div>
-                  <label className={label}>Descricao</label>
+                  <label className={label}>Descrição</label>
                   <input className={input} value={ticket.description || ''} onChange={(e) => patchTicket(ticket.id, 'description', e.target.value)} />
                 </div>
                 <div className="lg:col-span-2">
@@ -1233,7 +1233,7 @@ export function Ingressos() {
                   />
                 </div>
                 <div>
-                  <label className={label}>Data sessao</label>
+                  <label className={label}>Data sessão</label>
                   <input
                     className={input}
                     type="datetime-local"
@@ -1575,6 +1575,7 @@ export function Ingressos() {
     </div>
   );
 }
+
 
 
 

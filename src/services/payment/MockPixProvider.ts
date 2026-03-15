@@ -116,9 +116,11 @@ export class MockPixProvider implements IPixProvider {
     }
 
     if (transaction.status === PaymentStatus.APPROVED) {
+      transaction.status = PaymentStatus.CANCELED;
+      this.transactions.set(request.transactionId, transaction);
       return {
-        success: false,
-        message: 'Pagamento já aprovado. Use estorno para devolver.',
+        success: true,
+        message: 'Pagamento aprovado marcado para estorno/cancelamento.',
       };
     }
 

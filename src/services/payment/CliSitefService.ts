@@ -491,7 +491,7 @@ export class CliSitefService extends EventEmitter {
 }
 
 // ============================================================================
-// INSTÂNCIA SINGLETON (para uso global)
+// INSTNCIA SINGLETON (para uso global)
 // ============================================================================
 
 import { getCliSitefMockService } from './CliSitefMockService';
@@ -500,6 +500,9 @@ let cliSitefServiceInstance: CliSitefService | null = null;
 
 export function getCliSitefService(): CliSitefService | any {
   const mode = process.env.CLISITEF_MODE || 'real';
+  const allowFallbackToMock = ['1', 'true', 'yes', 'on'].includes(
+    String(process.env.CLISITEF_FALLBACK_TO_MOCK || 'true').trim().toLowerCase()
+  );
 
   // Se modo mock, usar serviço simulado
   if (mode === 'mock') {
@@ -520,7 +523,29 @@ export function getCliSitefService(): CliSitefService | any {
       parametrosAdicionais: process.env.SITEF_PARAMS_ADICIONAIS,
     };
 
-    cliSitefServiceInstance = new CliSitefService(config);
+    try {
+      cliSitefServiceInstance = new CliSitefService(config);
+    } catch (error) {
+      const raw = String((error as Error)?.message || error || '');
+      const isArchMismatch =
+        /intel 386\+/i.test(raw) ||
+        /amd x64/i.test(raw) ||
+        /wrong elf class/i.test(raw) ||
+        /bad cpu type/i.test(raw);
+
+      if (!allowFallbackToMock) {
+        throw error;
+      }
+
+      console.error('[CliSiTef] Falha no modo real. Fallback para MOCK ativado.', error);
+      if (isArchMismatch) {
+        console.warn(
+          '[CliSiTef] Incompatibilidade de arquitetura detectada (DLL 32-bit x processo 64-bit). ' +
+            'Ajuste a DLL/Node para mesma arquitetura para usar TEF real.'
+        );
+      }
+      return getCliSitefMockService();
+    }
   }
 
   return cliSitefServiceInstance;

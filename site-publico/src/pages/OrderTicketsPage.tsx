@@ -6,6 +6,7 @@ import QRCode from 'qrcode';
 import { PublicHeader } from '../components/PublicHeader';
 import { getCurrentPublicTheme, resolvePublicTicketImage } from '../utils/publicTheme';
 import { API_BASE_URL } from '../lib/apiBase';
+import { BRAND_MEMORY_SHORT } from '../lib/brandNarrative';
 
 interface Ticket {
   id: string;
@@ -13,6 +14,10 @@ interface Ticket {
   ticketType: string;
   ticketCategory: string;
   ticketDescription?: string | null;
+  ticketImageUrl?: string | null;
+  ticketImageFit?: 'CONTAIN' | 'COVER' | null;
+  maxUses: number;
+  usedCount: number;
 }
 
 interface Order {
@@ -28,10 +33,14 @@ interface Order {
         name: string;
         category?: string | null;
         description?: string | null;
+        imageUrl?: string | null;
+        imageFit?: 'CONTAIN' | 'COVER' | null;
       };
       TicketInstance: Array<{
         id: string;
         qrCode: string;
+        maxUses?: number;
+        usedCount?: number;
       }>;
     }>;
   };
@@ -45,6 +54,7 @@ export function OrderTicketsPage() {
   const [loading, setLoading] = useState(true);
   const [qrImages, setQrImages] = useState<Record<string, string>>({});
   const [bannerErrors, setBannerErrors] = useState<Record<string, boolean>>({});
+  const [uiNotice, setUiNotice] = useState<string>('');
 
   useEffect(() => {
     if (!isAuthenticated) {
@@ -52,7 +62,14 @@ export function OrderTicketsPage() {
       return;
     }
     loadOrder();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthenticated, id, navigate]);
+
+  useEffect(() => {
+    if (!uiNotice) return;
+    const timer = window.setTimeout(() => setUiNotice(''), 3500);
+    return () => window.clearTimeout(timer);
+  }, [uiNotice]);
 
   const loadOrder = async () => {
     try {
@@ -69,7 +86,10 @@ export function OrderTicketsPage() {
       const orderData = response.data.Order ? response.data : { Order: response.data };
       setOrder(orderData);
 
-      const tickets = (orderData.Order?.OrderItem || []).flatMap((item: any) => item.TicketInstance || []);
+      const tickets = (orderData.Order?.OrderItem || []).flatMap(
+        (item: { TicketInstance?: Array<{ id: string; qrCode: string; maxUses?: number; usedCount?: number }> }) =>
+          item.TicketInstance || []
+      );
       const images: Record<string, string> = {};
 
       for (const ticket of tickets) {
@@ -87,7 +107,7 @@ export function OrderTicketsPage() {
       setQrImages(images);
     } catch (error) {
       console.error('Erro ao carregar pedido:', error);
-      alert('Erro ao carregar ingressos.');
+      setUiNotice('Erro ao carregar ingressos.');
     } finally {
       setLoading(false);
     }
@@ -107,9 +127,9 @@ export function OrderTicketsPage() {
   if (!order) {
     return (
       <div className="public-shell flex min-h-screen items-center justify-center px-4 text-slate-800">
-        <div className="w-full max-w-xl rounded-2xl border border-cyan-300/45 bg-white/90 p-10 text-center shadow-2xl shadow-cyan-200/60">
+        <div className="public-panel w-full max-w-xl rounded-2xl border border-cyan-300/45 bg-white/90 p-10 text-center shadow-2xl shadow-cyan-200/60">
           <h2 className="text-2xl font-black text-cyan-900">Pedido não encontrado</h2>
-          <Link to="/minha-conta" className="mt-5 inline-block rounded-xl bg-cyan-400 px-6 py-3 font-bold text-slate-950 transition hover:bg-cyan-300">
+          <Link to="/minha-conta" className="public-action mt-5 inline-block rounded-xl bg-cyan-400 px-6 py-3 font-bold text-slate-950 transition hover:bg-cyan-300">
             Voltar para minha conta
           </Link>
         </div>
@@ -124,21 +144,33 @@ export function OrderTicketsPage() {
       ticketType: item.Ticket?.name || 'Ingresso',
       ticketCategory: (item.Ticket?.category || 'Sem categoria').trim() || 'Sem categoria',
       ticketDescription: item.Ticket?.description || null,
+      ticketImageUrl: item.Ticket?.imageUrl || null,
+      ticketImageFit: item.Ticket?.imageFit || null,
+      maxUses: Math.max(1, Number(instance.maxUses || 1)),
+      usedCount: Math.max(0, Number(instance.usedCount || 0)),
     }))
   );
+  const totalEntradas = allTickets.reduce((acc, ticket) => acc + ticket.maxUses, 0);
 
   return (
     <div className="public-shell min-h-screen text-slate-800">
+      {uiNotice && (
+        <div className="pointer-events-none fixed inset-0 z-[80] flex items-center justify-center p-4">
+          <div className="pointer-events-auto w-full max-w-md rounded-2xl border border-amber-300/70 bg-amber-50/95 px-4 py-3 text-sm font-semibold text-amber-800 shadow-2xl shadow-amber-900/15">
+            {uiNotice}
+          </div>
+        </div>
+      )}
       <PublicHeader
         title="Meus ingressos"
-        subtitle="Visualize e imprima seus QR Codes"
+        subtitle="Visualize, imprima e guarde seus ingressos com carinho"
         backTo="/minha-conta"
         backLabel="Voltar"
         printHidden
         rightContent={
           <button
             onClick={() => window.print()}
-            className="rounded-xl bg-emerald-400 px-5 py-2.5 text-sm font-black uppercase tracking-wide text-emerald-950 transition hover:bg-emerald-300"
+            className="public-action rounded-xl bg-emerald-400 px-5 py-2.5 text-sm font-black uppercase tracking-wide text-emerald-950 transition hover:bg-emerald-300"
           >
             Imprimir / PDF
           </button>
@@ -146,8 +178,9 @@ export function OrderTicketsPage() {
       />
 
       <div className="container mx-auto px-4 py-8">
-        <div className="mb-6 rounded-2xl border border-cyan-300/45 bg-white/90 p-6 print:hidden">
+        <div className="public-panel mb-6 rounded-2xl border border-cyan-300/45 bg-white/90 p-6 print:hidden">
           <h2 className="text-xl font-black text-cyan-900">Informações do pedido</h2>
+          <p className="mt-2 text-sm leading-relaxed text-slate-700">{BRAND_MEMORY_SHORT}</p>
           <div className="mt-4 grid grid-cols-2 gap-4 text-sm">
             <div>
               <p className="text-cyan-900/60">Pedido</p>
@@ -163,20 +196,28 @@ export function OrderTicketsPage() {
             </div>
             <div>
               <p className="text-cyan-900/60">Total</p>
-              <p className="font-black text-emerald-300">R$ {(order.Order?.total || order.total).toFixed(2)}</p>
+              <p className="font-black text-emerald-700">R$ {(order.Order?.total || order.total).toFixed(2)}</p>
+            </div>
+            <div>
+              <p className="text-cyan-900/60">QR Codes</p>
+              <p className="font-bold text-cyan-900">{allTickets.length}</p>
+            </div>
+            <div>
+              <p className="text-cyan-900/60">Entradas totais</p>
+              <p className="font-bold text-cyan-900">{totalEntradas}</p>
             </div>
           </div>
         </div>
 
         <div className="space-y-4">
           {allTickets.map((ticket, index) => (
-            <article key={ticket.id} className="rounded-2xl border border-cyan-300/40 bg-white/95 p-6 print:break-inside-avoid print:mb-6">
-              {resolvePublicTicketImage(ticket.ticketType, ticket.ticketCategory) && !bannerErrors[ticket.id] ? (
+            <article key={ticket.id} className="public-panel-soft rounded-2xl border border-cyan-300/40 bg-white/95 p-6 print:break-inside-avoid print:mb-6">
+              {resolvePublicTicketImage(ticket.ticketType, ticket.ticketCategory, ticket.ticketImageUrl) && !bannerErrors[ticket.id] ? (
                 <div className="mb-4 overflow-hidden rounded-xl border border-cyan-300/40 bg-cyan-50 p-2">
                   <img
-                    src={resolvePublicTicketImage(ticket.ticketType, ticket.ticketCategory) || ''}
+                    src={resolvePublicTicketImage(ticket.ticketType, ticket.ticketCategory, ticket.ticketImageUrl) || ''}
                     alt={`Imagem ${ticket.ticketType}`}
-                    className="h-28 w-full rounded-lg object-cover"
+                    className={`h-28 w-full rounded-lg ${ticket.ticketImageFit === 'CONTAIN' ? 'object-contain' : 'object-cover'}`}
                     loading="lazy"
                     onError={() => setBannerErrors((prev) => ({ ...prev, [ticket.id]: true }))}
                   />
@@ -213,7 +254,7 @@ export function OrderTicketsPage() {
               </div>
 
               <div className="mt-5 rounded-xl border border-cyan-300/40 bg-cyan-50/80 p-3 text-sm text-cyan-900/75">
-                Válido para uso único. Apresente este QR Code na entrada.
+                Válido para {ticket.maxUses} entrada(s). Restantes: {Math.max(0, ticket.maxUses - ticket.usedCount)}.
               </div>
             </article>
           ))}
@@ -231,5 +272,6 @@ export function OrderTicketsPage() {
     </div>
   );
 }
+
 
 

@@ -13,6 +13,11 @@ interface CreateOrderPayload {
   userId: string;
   paymentMethod: string;
   transactionId?: string;
+  splitPayments?: Array<{
+    paymentMethod: string;
+    amount: number;
+    transactionId?: string;
+  }>;
   token?: string;
 }
 

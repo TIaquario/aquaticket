@@ -11,8 +11,9 @@ export const resolveApiBaseUrl = (): string => {
     return trimTrailingSlash(fromEnv);
   }
 
-  if (typeof window !== 'undefined' && window.location?.hostname) {
-    return `${window.location.protocol}//${window.location.hostname}:3000`;
+  if (typeof window !== 'undefined') {
+    // Default same-origin in browser to work behind reverse-proxy/CDN.
+    return '';
   }
 
   return 'http://localhost:3000';

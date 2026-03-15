@@ -60,3 +60,12 @@ setup-public-apikey.js
 # Uploads
 uploads/
 temp/
+
+# Temporarios e artefatos locais
+.tmp*
+_tmp*/
+reports/
+runtime/*.json
+*.bak-encoding
+*.zip
+*.rar

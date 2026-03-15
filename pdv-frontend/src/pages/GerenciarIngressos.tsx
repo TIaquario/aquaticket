@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+﻿import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 
 interface Ticket {
@@ -51,6 +51,7 @@ export function GerenciarIngressos() {
   useEffect(() => {
     loadTickets();
     loadCategories();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const loadTickets = async () => {
@@ -204,7 +205,7 @@ export function GerenciarIngressos() {
 
     const adjustment = parseInt(inputValue, 10);
     if (Number.isNaN(adjustment)) {
-      alert('Valor invalido');
+      alert('Valor inválido');
       return;
     }
 
@@ -312,7 +313,7 @@ export function GerenciarIngressos() {
                         </span>
                       )}
                     </div>
-                    <p className="mt-1 text-sm text-slate-600">{ticket.description || 'Sem descricao.'}</p>
+                    <p className="mt-1 text-sm text-slate-600">{ticket.description || 'Sem descrição.'}</p>
                   </div>
                   <span
                     className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${
@@ -323,7 +324,7 @@ export function GerenciarIngressos() {
                           : 'bg-rose-100 text-rose-700'
                     }`}
                   >
-                    {ticket.stock > 0 ? `${ticket.stock} disponiveis` : 'Esgotado'}
+                    {ticket.stock > 0 ? `${ticket.stock} disponíveis` : 'Esgotado'}
                   </span>
                 </div>
 
@@ -410,13 +411,13 @@ export function GerenciarIngressos() {
               </div>
 
               <div>
-                <label htmlFor="ticket-description" className={label}>Descricao</label>
+                <label htmlFor="ticket-description" className={label}>Descrição</label>
                 <textarea
                   id="ticket-description"
                   value={formData.description}
                   onChange={(e) => setFormData({ ...formData, description: e.target.value })}
                   className={input}
-                  placeholder="Descricao opcional do ingresso"
+                  placeholder="Descrição opcional do ingresso"
                   rows={3}
                 />
               </div>
@@ -494,3 +495,5 @@ export function GerenciarIngressos() {
     </div>
   );
 }
+
+

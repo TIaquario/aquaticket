@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { usePublicOperationalStatus } from '../hooks/usePublicOperationalStatus';
+import { BRAND_MEMORY_SHORT } from '../lib/brandNarrative';
 
 export function RegisterPage() {
   const navigate = useNavigate();
@@ -24,7 +25,7 @@ export function RegisterPage() {
     setError('');
 
     if (formData.password !== formData.confirmPassword) {
-      setError('As senhas nao conferem.');
+      setError('As senhas não conferem.');
       return;
     }
 
@@ -44,8 +45,8 @@ export function RegisterPage() {
         document: formData.document || undefined,
       });
       navigate('/minha-conta');
-    } catch (err: any) {
-      setError(err.message || 'Erro ao criar conta');
+    } catch (err: unknown) {
+      setError((err as { message?: string })?.message || 'Erro ao criar conta');
     } finally {
       setLoading(false);
     }
@@ -59,10 +60,13 @@ export function RegisterPage() {
             <img src="/branding/logo-aquaticket.png" alt="AquaTicket" className="h-10 w-auto" />
           </Link>
           <h1 className="mt-4 text-3xl font-black text-cyan-900">Criar conta</h1>
-          <p className="mt-2 text-slate-700">Cadastre-se para comprar rapido e acessar seu historico.</p>
+          <p className="mt-2 text-slate-700">Cadastre-se para comprar rápido e guardar com facilidade os ingressos dos seus próximos momentos em família.</p>
+          <p className="mt-3 text-xs font-semibold uppercase tracking-[0.18em] text-cyan-700">
+            {BRAND_MEMORY_SHORT}
+          </p>
         </div>
 
-        <div className="rounded-2xl border border-cyan-300/45 bg-white/90 p-8 shadow-2xl shadow-cyan-200/60">
+        <div className="public-panel rounded-2xl border border-cyan-300/45 bg-white/90 p-8 shadow-2xl shadow-cyan-200/60">
           {!operationalStatus.isOpen && (
             <div className="mb-5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-800">
               <p className="text-xs font-bold uppercase tracking-wide">Venda online pausada</p>
@@ -83,7 +87,7 @@ export function RegisterPage() {
                 type="text"
                 value={formData.name}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                className="w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
+                className="public-input w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
                 placeholder="Nome e sobrenome"
                 required
               />
@@ -95,7 +99,7 @@ export function RegisterPage() {
                 type="email"
                 value={formData.email}
                 onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                className="w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
+                className="public-input w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
                 placeholder="seu@email.com"
                 required
               />
@@ -108,7 +112,7 @@ export function RegisterPage() {
                   type="tel"
                   value={formData.phone}
                   onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                  className="w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
+                  className="public-input w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
                   placeholder="(11) 99999-9999"
                 />
               </div>
@@ -118,7 +122,7 @@ export function RegisterPage() {
                   type="text"
                   value={formData.document}
                   onChange={(e) => setFormData({ ...formData, document: e.target.value })}
-                  className="w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
+                  className="public-input w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
                   placeholder="000.000.000-00"
                   maxLength={14}
                 />
@@ -131,8 +135,8 @@ export function RegisterPage() {
                 type="password"
                 value={formData.password}
                 onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                className="w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
-                placeholder="Minimo de 6 caracteres"
+                className="public-input w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
+                placeholder="Mínimo de 6 caracteres"
                 minLength={6}
                 required
               />
@@ -144,7 +148,7 @@ export function RegisterPage() {
                 type="password"
                 value={formData.confirmPassword}
                 onChange={(e) => setFormData({ ...formData, confirmPassword: e.target.value })}
-                className="w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
+                className="public-input w-full rounded-xl border border-cyan-300/50 bg-white px-4 py-3 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
                 placeholder="Repita a senha"
                 required
               />
@@ -153,14 +157,14 @@ export function RegisterPage() {
             <button
               type="submit"
               disabled={loading}
-              className="mt-2 w-full rounded-xl bg-cyan-400 py-4 text-lg font-black text-slate-950 transition hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-60"
+              className="public-action mt-2 w-full rounded-xl bg-cyan-400 py-4 text-lg font-black text-slate-950 transition hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {loading ? 'Criando conta...' : 'Criar conta gratis'}
             </button>
           </form>
 
           <div className="mt-6 text-center text-sm text-slate-600">
-            Ja tem uma conta?{' '}
+            Já tem uma conta?{' '}
             <Link to="/login" className="font-bold text-cyan-700 hover:text-cyan-900">
               Fazer login
             </Link>
@@ -176,3 +180,4 @@ export function RegisterPage() {
     </div>
   );
 }
+

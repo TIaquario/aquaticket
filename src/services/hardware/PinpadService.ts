@@ -1,6 +1,6 @@
-/**
- * PinpadService - Serviço local para comunicação serial com Gertec PPC930
- * Protocolo ABECS para leitura real de cartão magnético/chip/contactless
+﻿/**
+ * PinpadService - Servico local para comunicacao serial com Gertec PPC930
+ * Protocolo ABECS para leitura real de cartao magnetico/chip/contactless
  */
 
 import { SerialPort } from 'serialport';
@@ -20,12 +20,15 @@ export interface PinpadStatus {
   isConnected: boolean;
   isReading: boolean;
   lastError?: string;
+  mode?: 'real' | 'mock';
+  lastCommand?: string;
 }
 
 export interface PixDisplayResult {
   success: boolean;
   mode: 'QRCODE' | 'COPY_PASTE';
   message: string;
+  commandUsed?: string;
 }
 
 export class PinpadService {
@@ -37,28 +40,42 @@ export class PinpadService {
     resolve: (data: CardData) => void;
     reject: (error: Error) => void;
   } | null = null;
-  
+
   private comPort: string;
   private baudRate: number;
   private responseBuffer = '';
   private operationTimeout: NodeJS.Timeout | null = null;
+  private responseSeq = 0;
+  private lastResponseText = '';
+  private lastResponseAt = 0;
+  private mode: 'real' | 'mock';
+  private lastErrorMessage: string | null = null;
+  private lastCommandSent: string | null = null;
 
   constructor(comPort?: string, baudRate = 115200) {
     this.comPort = comPort || process.env.TEF_COM_PORT || 'COM4';
     this.baudRate = baudRate;
+    this.mode = String(process.env.PINPAD_MODE || 'real').trim().toLowerCase() === 'mock' ? 'mock' : 'real';
   }
 
   /**
-   * Conectar à porta serial
+   * Conectar a porta serial
    */
   async connect(): Promise<void> {
+    if (this.mode === 'mock') {
+      this.isConnected = true;
+      this.lastErrorMessage = null;
+      console.log('[PinpadService] Modo MOCK ativo: conexao simulada');
+      return;
+    }
+
     if (this.isConnected) {
-      console.log(`[PinpadService] Já conectado na porta ${this.comPort}`);
+      console.log(`[PinpadService] Ja conectado na porta ${this.comPort}`);
       return;
     }
 
     return new Promise((resolve, reject) => {
-      console.log(`[PinpadService] 🔌 Conectando ao PinPad na porta ${this.comPort}...`);
+      console.log(`[PinpadService] Conectando ao PinPad na porta ${this.comPort}...`);
 
       this.port = new SerialPort({
         path: this.comPort,
@@ -72,14 +89,16 @@ export class PinpadService {
 
       this.port.on('open', () => {
         this.isConnected = true;
-        console.log(`[PinpadService] ✅ Conectado ao PinPad ${this.comPort} @ ${this.baudRate} baud`);
+        this.lastErrorMessage = null;
+        console.log(`[PinpadService] Conectado ao PinPad ${this.comPort} @ ${this.baudRate} baud`);
         this.setupListeners();
         resolve();
       });
 
       this.port.on('error', (err) => {
-        console.error(`[PinpadService] ❌ Erro na porta serial:`, err.message);
+        console.error('[PinpadService] Erro na porta serial:', err.message);
         this.isConnected = false;
+        this.lastErrorMessage = err.message;
         reject(err);
       });
     });
@@ -93,13 +112,13 @@ export class PinpadService {
 
     this.parser.on('data', (line: string) => {
       const data = line.trim();
-      console.log(`[PinpadService] 📥 <<< ${data}`);
+      console.log(`[PinpadService] <<< ${data}`);
       this.processResponse(data);
     });
 
     if (this.port) {
       this.port.on('close', () => {
-        console.log(`[PinpadService] 🔌 Porta ${this.comPort} desconectada`);
+        console.log(`[PinpadService] Porta ${this.comPort} desconectada`);
         this.isConnected = false;
         this.cleanup();
       });
@@ -110,14 +129,19 @@ export class PinpadService {
    * Desconectar da porta serial
    */
   async disconnect(): Promise<void> {
+    if (this.mode === 'mock') {
+      this.cleanup();
+      return;
+    }
+
     if (!this.port || !this.isConnected) return;
 
     return new Promise((resolve) => {
       this.port!.close((err) => {
         if (err) {
-          console.error(`[PinpadService] Erro ao fechar porta:`, err.message);
+          console.error('[PinpadService] Erro ao fechar porta:', err.message);
         } else {
-          console.log(`[PinpadService] ✅ Desconectado do PinPad`);
+          console.log('[PinpadService] Desconectado do PinPad');
         }
         this.cleanup();
         resolve();
@@ -129,14 +153,20 @@ export class PinpadService {
    * Enviar comando para o PinPad
    */
   private async sendCommand(command: string): Promise<void> {
+    this.lastCommandSent = command;
+
+    if (this.mode === 'mock') {
+      console.log(`[PinpadService] [MOCK] >>> ${command}`);
+      await this.sleep(50);
+      return;
+    }
+
     if (!this.port || !this.isConnected) {
-      throw new Error('PinPad não conectado');
+      throw new Error('PinPad nao conectado');
     }
 
     const commandWithCr = command + '\r\n';
-    console.log(`[PinpadService] 📤 >>> ${command}`);
-
-    // Fire and forget - não aguarda callback
+    console.log(`[PinpadService] >>> ${command}`);
     this.port.write(commandWithCr);
     await this.sleep(100);
   }
@@ -146,81 +176,73 @@ export class PinpadService {
    */
   private processResponse(response: string): void {
     const trimmed = response.trim();
+    this.responseSeq += 1;
+    this.lastResponseText = trimmed;
+    this.lastResponseAt = Date.now();
 
-    // Resposta de comando GCR (Get Card Read)
     if (trimmed.startsWith('GCR') || trimmed.includes('|')) {
       this.parseCardResponse(trimmed);
       return;
     }
 
-    // Resposta ACK (comando aceito)
     if (trimmed === 'ACK') {
-      console.log(`[PinpadService] ✅ Comando aceito pelo PinPad`);
+      console.log('[PinpadService] Comando aceito pelo PinPad');
       return;
     }
 
-    // Resposta NAK (comando rejeitado)
     if (trimmed === 'NAK') {
-      console.error(`[PinpadService] ❌ Comando rejeitado pelo PinPad`);
+      console.error('[PinpadService] Comando rejeitado pelo PinPad');
       this.rejectCurrentOperation(new Error('Comando rejeitado pelo PinPad'));
       return;
     }
 
-    // Timeout ou cancelamento
     if (trimmed.includes('TIMEOUT') || trimmed.includes('CANCEL')) {
-      console.log(`[PinpadService] ⏰ Operação cancelada ou timeout`);
-      this.rejectCurrentOperation(new Error('Operação cancelada pelo usuário ou timeout'));
+      console.log('[PinpadService] Operacao cancelada ou timeout');
+      this.rejectCurrentOperation(new Error('Operacao cancelada pelo usuario ou timeout'));
       return;
     }
 
-    // Erro
     if (trimmed.includes('ERR') || trimmed.includes('ERROR')) {
-      console.error(`[PinpadService] ❌ Erro do PinPad: ${trimmed}`);
+      console.error(`[PinpadService] Erro do PinPad: ${trimmed}`);
       this.rejectCurrentOperation(new Error(`Erro do PinPad: ${trimmed}`));
       return;
     }
   }
 
   /**
-   * Parsear resposta de leitura de cartão
+   * Parsear resposta de leitura de cartao
    */
   private parseCardResponse(response: string): void {
     try {
-      console.log(`[PinpadService] 🔍 Parseando resposta do cartão...`);
-      
-      // Formato esperado: GCR|track1|track2|chipData
-      // Ou variações dependendo do modo de leitura
+      console.log('[PinpadService] Parseando resposta do cartao...');
+
       const parts = response.split('|');
-      
+
       const cardData: CardData = {
         cardType: 'MAGNETIC',
       };
 
-      // Track 1
       if (parts.length > 1 && parts[1] && parts[1].length > 0) {
         cardData.track1 = parts[1];
         cardData.cardType = 'MAGNETIC';
         this.parseTrack1(parts[1], cardData);
       }
 
-      // Track 2
       if (parts.length > 2 && parts[2] && parts[2].length > 0) {
         cardData.track2 = parts[2];
         this.parseTrack2(parts[2], cardData);
       }
 
-      // Chip Data (EMV)
       if (parts.length > 3 && parts[3] && parts[3].length > 0) {
         cardData.chipData = parts[3];
         cardData.cardType = 'CHIP';
       }
 
-      // Verificar se é contactless
       if (response.includes('CONTACTLESS') || response.includes('NFC') || response.includes('CTLS')) {
         cardData.cardType = 'CONTACTLESS';
       }
 
-      console.log(`[PinpadService] ✅ Cartão lido:`, {
+      console.log('[PinpadService] Cartao lido:', {
         type: cardData.cardType,
         pan: cardData.pan,
         holder: cardData.holderName,
@@ -228,7 +250,7 @@ export class PinpadService {
 
       this.resolveCurrentOperation(cardData);
     } catch (error) {
-      console.error(`[PinpadService] ❌ Erro ao parsear cartão:`, error);
+      console.error('[PinpadService] Erro ao parsear cartao:', error);
       this.rejectCurrentOperation(error as Error);
     }
   }
@@ -239,12 +261,12 @@ export class PinpadService {
    */
   private parseTrack1(track1: string, cardData: CardData): void {
     const match = track1.match(/^%?B(\d{13,19})\^([^^]+)\^(\d{4})/);
-    
+
     if (match) {
       const pan = match[1];
       cardData.pan = this.maskPan(pan);
       cardData.holderName = match[2].trim().replace(/\//g, ' ');
-      cardData.expiryDate = match[3]; // YYMM
+      cardData.expiryDate = match[3];
     }
   }
 
@@ -254,17 +276,17 @@ export class PinpadService {
    */
   private parseTrack2(track2: string, cardData: CardData): void {
     const match = track2.match(/^;?(\d{13,19})=(\d{4})/);
-    
+
     if (match) {
       const pan = match[1];
       cardData.pan = this.maskPan(pan);
-      cardData.expiryDate = match[2]; // YYMM
+      cardData.expiryDate = match[2];
     }
   }
 
   /**
    * Mascarar PAN (PCI-DSS compliance)
-   * Mostra apenas primeiros 6 e últimos 4 dígitos
+   * Mostra apenas primeiros 6 e ultimos 4 digitos
    */
   private maskPan(pan: string): string {
     if (pan.length < 13) return pan;
@@ -275,7 +297,7 @@ export class PinpadService {
   }
 
   /**
-   * Iniciar leitura de cartão via comando GCR
+   * Iniciar leitura de cartao via comando GCR
    */
   async iniciarLeituraCartao(
     amount: number,
@@ -283,11 +305,48 @@ export class PinpadService {
     timeout = 60000
   ): Promise<CardData> {
     if (this.isReading) {
-      throw new Error('Já existe uma leitura em andamento');
+      throw new Error('Ja existe uma leitura em andamento');
     }
 
     if (!this.isConnected) {
       await this.connect();
+    }
+
+    if (this.mode === 'mock') {
+      this.isReading = true;
+      this.responseBuffer = '';
+      this.lastErrorMessage = null;
+
+      return new Promise((resolve, reject) => {
+        this.currentOperation = { resolve, reject };
+
+        const delayMsRaw = Number(process.env.PINPAD_MOCK_READ_DELAY_MS || 1400);
+        const delayMs = Number.isFinite(delayMsRaw) && delayMsRaw > 0 ? delayMsRaw : 1400;
+        const boundedDelay = Math.min(delayMs, Math.max(300, timeout - 200));
+
+        const configuredPan = String(process.env.PINPAD_MOCK_PAN || '4111111111111111').replace(/\D/g, '');
+        const pan = configuredPan.length >= 13 ? configuredPan : '4111111111111111';
+        const mockCardTypeEnv = String(process.env.PINPAD_MOCK_CARD_TYPE || '').trim().toUpperCase();
+        const cardType: CardData['cardType'] =
+          mockCardTypeEnv === 'CHIP' || mockCardTypeEnv === 'CONTACTLESS' || mockCardTypeEnv === 'MAGNETIC'
+            ? (mockCardTypeEnv as CardData['cardType'])
+            : 'CHIP';
+
+        this.operationTimeout = setTimeout(() => {
+          if (!this.currentOperation) return;
+          const mockData: CardData = {
+            cardType,
+            pan: this.maskPan(pan),
+            holderName: process.env.PINPAD_MOCK_HOLDER_NAME || 'CLIENTE TESTE',
+            expiryDate: process.env.PINPAD_MOCK_EXPIRY || '3012',
+            track2: `${pan}=3012123456789`,
+          };
+          console.log(
+            `[PinpadService] [MOCK] Cartao simulado lido | tipo=${transactionType} valor=R$ ${amount.toFixed(2)}`
+          );
+          this.resolveCurrentOperation(mockData);
+        }, boundedDelay);
+      });
     }
 
     this.isReading = true;
@@ -296,74 +355,69 @@ export class PinpadService {
     return new Promise(async (resolve, reject) => {
       this.currentOperation = { resolve, reject };
 
-      // Timeout da operação
       this.operationTimeout = setTimeout(() => {
-        console.log(`[PinpadService] ⏰ Timeout atingido (${timeout}ms)`);
-        this.rejectCurrentOperation(new Error('Timeout: Cartão não foi inserido'));
+        console.log(`[PinpadService] Timeout atingido (${timeout}ms)`);
+        this.rejectCurrentOperation(new Error('Timeout: Cartao nao foi inserido'));
       }, timeout);
 
       try {
-        console.log(`[PinpadService] 💳 Iniciando leitura de cartão no PinPad...`);
-        
-        // 1. Limpar display
+        console.log('[PinpadService] Iniciando leitura de cartao no PinPad...');
+
         await this.sendCommand('CLX');
         await this.sleep(200);
 
-        // 2. Exibir valor
         await this.sendCommand(`DSP|R$ ${amount.toFixed(2)}`);
         await this.sleep(200);
 
-        // 3. Exibir tipo de transação
         await this.sendCommand(`DSP|${transactionType}`);
         await this.sleep(200);
 
-        // 4. Exibir instrução
         await this.sendCommand('DSP|INSIRA OU APROXIME');
         await this.sleep(200);
 
-        // 5. Enviar comando GCR (Get Card Read)
-        // Formato: GCR,timeout(seg),valorCentavos,tipoTransacao
         const amountCents = Math.round(amount * 100);
         const typeCode = transactionType === 'CREDITO' ? '01' : '02';
         const timeoutSec = Math.floor(timeout / 1000);
-        
+
         await this.sendCommand(`GCR,${timeoutSec},${amountCents},${typeCode}`);
-        
-        console.log(`[PinpadService] 🔄 Comando GCR enviado. Aguardando cartão...`);
-        console.log(`[PinpadService] ⏱️  Timeout: ${timeoutSec}s | Valor: R$ ${amount} | Tipo: ${transactionType}`);
-        
+
+        console.log('[PinpadService] Comando GCR enviado. Aguardando cartao...');
+        console.log(`[PinpadService] Timeout: ${timeoutSec}s | Valor: R$ ${amount} | Tipo: ${transactionType}`);
       } catch (error) {
-        console.error(`[PinpadService] ❌ Erro ao enviar comandos:`, error);
+        console.error('[PinpadService] Erro ao enviar comandos:', error);
         this.rejectCurrentOperation(error as Error);
       }
     });
   }
 
   /**
-   * Cancelar operação atual
+   * Cancelar operacao atual
    */
   async cancelarOperacao(): Promise<void> {
-    console.log(`[PinpadService] ❌ Cancelando operação...`);
-    
+    console.log('[PinpadService] Cancelando operacao...');
+
     if (!this.isReading) {
-      console.log(`[PinpadService] ⚠️  Nenhuma operação em andamento`);
+      console.log('[PinpadService] Nenhuma operacao em andamento');
+      return;
+    }
+
+    if (this.mode === 'mock') {
+      this.rejectCurrentOperation(new Error('Operacao cancelada pelo operador (mock)'));
       return;
     }
 
     try {
-      // Enviar comando de cancelamento (CAN ou CTRL+C)
       await this.sendCommand('CAN');
       await this.sleep(500);
-      
-      // Limpar display
+
       await this.sendCommand('CLX');
       await this.sendCommand('DSP|OPERACAO CANCELADA');
       await this.sleep(1000);
       await this.sendCommand('CLX');
-      
-      this.rejectCurrentOperation(new Error('Operação cancelada pelo operador'));
+
+      this.rejectCurrentOperation(new Error('Operacao cancelada pelo operador'));
     } catch (error) {
-      console.error(`[PinpadService] ❌ Erro ao cancelar:`, error);
+      console.error('[PinpadService] Erro ao cancelar:', error);
     }
   }
 
@@ -378,7 +432,7 @@ export class PinpadService {
     await this.sendCommand('CLX');
     await this.sleep(200);
     await this.sendCommand(`DSP|${linha1}`);
-    
+
     if (linha2) {
       await this.sleep(200);
       await this.sendCommand(`DSP|${linha2}`);
@@ -399,8 +453,32 @@ export class PinpadService {
       await this.connect();
     }
 
+    if (this.mode === 'mock') {
+      await this.sendCommand('CLX');
+      await this.sendCommand(`DSP|PIX MOCK R$ ${amount.toFixed(2)}`);
+      await this.sendCommand('DSP|QR SIMULADO');
+      return {
+        success: true,
+        mode: 'QRCODE',
+        message: 'Pinpad em modo mock: exibicao de PIX simulada.',
+        commandUsed: 'MOCK_QRCODE',
+      };
+    }
+
     const payload = pixPayload.trim();
-    const qrCommand = (process.env.PINPAD_PIX_QR_COMMAND || 'QRC').trim();
+    const qrCommandsRaw =
+      (process.env.PINPAD_PIX_QR_COMMANDS || '').trim() ||
+      (process.env.PINPAD_PIX_QR_COMMAND || '').trim() ||
+      'QRC|{payload}';
+    const qrCandidates = qrCommandsRaw
+      .split(/[;\n]+/)
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+      .map((entry) => {
+        if (entry.includes('{payload}')) return entry.replace(/\{payload\}/g, payload);
+        if (entry.includes('%PAYLOAD%')) return entry.replace(/%PAYLOAD%/g, payload);
+        return entry.includes('|') ? entry : `${entry}|${payload}`;
+      });
 
     await this.sendCommand('CLX');
     await this.sleep(120);
@@ -409,14 +487,29 @@ export class PinpadService {
     await this.sendCommand(`DSP|R$ ${amount.toFixed(2)}`);
     await this.sleep(120);
 
-    if (qrCommand) {
-      await this.sendCommand(`${qrCommand}|${payload}`);
-      await this.sleep(120);
+    for (const qrCommand of qrCandidates) {
+      const seqBefore = this.responseSeq;
+      await this.sendCommand(qrCommand);
+      await this.sleep(220);
+
+      const hasNewResponse = this.responseSeq > seqBefore;
+      const rejected =
+        hasNewResponse &&
+        (this.lastResponseText === 'NAK' ||
+          this.lastResponseText.includes('ERR') ||
+          this.lastResponseText.includes('ERROR'));
+
+      if (rejected) {
+        console.warn(`[PinpadService] Comando QR rejeitado: ${qrCommand} | resposta: ${this.lastResponseText}`);
+        continue;
+      }
+
       await this.sendCommand('DSP|ESCANEIE NO PINPAD');
       return {
         success: true,
         mode: 'QRCODE',
-        message: `Comando ${qrCommand} enviado para exibicao de QR no pinpad`,
+        message: 'QR enviado para exibicao no pinpad',
+        commandUsed: qrCommand,
       };
     }
 
@@ -450,11 +543,14 @@ export class PinpadService {
     return {
       isConnected: this.isConnected,
       isReading: this.isReading,
+      lastError: this.lastErrorMessage || undefined,
+      mode: this.mode,
+      lastCommand: this.lastCommandSent || undefined,
     };
   }
 
   /**
-   * Resolver operação atual com sucesso
+   * Resolver operacao atual com sucesso
    */
   private resolveCurrentOperation(data: CardData): void {
     if (this.operationTimeout) {
@@ -467,13 +563,16 @@ export class PinpadService {
       this.currentOperation = null;
     }
 
+    this.lastErrorMessage = null;
     this.isReading = false;
   }
 
   /**
-   * Rejeitar operação atual com erro
+   * Rejeitar operacao atual com erro
    */
   private rejectCurrentOperation(error: Error): void {
+    this.lastErrorMessage = error?.message || 'Erro desconhecido';
+
     if (this.operationTimeout) {
       clearTimeout(this.operationTimeout);
       this.operationTimeout = null;
@@ -496,14 +595,14 @@ export class PinpadService {
     this.port = null;
     this.parser = null;
     this.responseBuffer = '';
-    
+
     if (this.operationTimeout) {
       clearTimeout(this.operationTimeout);
       this.operationTimeout = null;
     }
 
     if (this.currentOperation) {
-      this.currentOperation.reject(new Error('Conexão perdida'));
+      this.currentOperation.reject(new Error('Conexao perdida'));
       this.currentOperation = null;
     }
   }
