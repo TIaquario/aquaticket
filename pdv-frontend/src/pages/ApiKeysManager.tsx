@@ -1,5 +1,7 @@
 ﻿import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { API_BASE_URL } from '../lib/apiBase';
+import { CenteredNotice } from '../components/CenteredNotice';
 
 interface ApiKey {
   id: string;
@@ -40,7 +42,7 @@ export function ApiKeysManager() {
   const loadApiKeys = useCallback(async () => {
     try {
       setLoading(true);
-      const response = await fetch('http://localhost:3000/api/keys', {
+      const response = await fetch(`${API_BASE_URL}/api/keys`, {
         headers: { Authorization: `Bearer ${token}` },
       });
 
@@ -69,7 +71,7 @@ export function ApiKeysManager() {
     }
 
     try {
-      const response = await fetch('http://localhost:3000/api/keys', {
+      const response = await fetch(`${API_BASE_URL}/api/keys`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -97,7 +99,7 @@ export function ApiKeysManager() {
     if (!confirm(`Deseja revogar a chave "${name}"?`)) return;
 
     try {
-      const response = await fetch(`http://localhost:3000/api/keys/${id}/revoke`, {
+      const response = await fetch(`${API_BASE_URL}/api/keys/${id}/revoke`, {
         method: 'PATCH',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -115,7 +117,7 @@ export function ApiKeysManager() {
     if (!confirm(`Deseja ativar a chave "${name}"?`)) return;
 
     try {
-      const response = await fetch(`http://localhost:3000/api/keys/${id}/activate`, {
+      const response = await fetch(`${API_BASE_URL}/api/keys/${id}/activate`, {
         method: 'PATCH',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -140,7 +142,7 @@ export function ApiKeysManager() {
     }
 
     try {
-      const response = await fetch(`http://localhost:3000/api/keys/${id}/rate-limit`, {
+      const response = await fetch(`${API_BASE_URL}/api/keys/${id}/rate-limit`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -172,7 +174,7 @@ export function ApiKeysManager() {
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div>
             <h1 className="text-2xl font-bold text-slate-900">API Keys</h1>
-            <p className="text-sm text-slate-600">Gestao de chaves para integracoes externas e e-commerce.</p>
+            <p className="text-sm text-slate-600">Gestão de chaves para integrações externas e e-commerce.</p>
           </div>
           <button
             onClick={() => setShowCreateModal(true)}
@@ -183,17 +185,7 @@ export function ApiKeysManager() {
         </div>
       </header>
 
-      {notice && (
-        <div
-          className={`rounded-lg border px-4 py-3 text-sm font-semibold ${
-            notice.type === 'success'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-              : 'border-rose-200 bg-rose-50 text-rose-800'
-          }`}
-        >
-          {notice.text}
-        </div>
-      )}
+      <CenteredNotice notice={notice} />
 
       <main className="space-y-4">
         {loading ? (
@@ -201,7 +193,7 @@ export function ApiKeysManager() {
         ) : apiKeys.length === 0 ? (
           <div className={`${card} text-center py-10`}>
             <h2 className="text-xl font-bold text-slate-900">Nenhuma API Key cadastrada</h2>
-            <p className="text-sm text-slate-600 mt-1">Crie uma chave para permitir integracoes externas.</p>
+            <p className="text-sm text-slate-600 mt-1">Crie uma chave para permitir integrações externas.</p>
           </div>
         ) : (
           <section className={card}>
@@ -290,7 +282,7 @@ export function ApiKeysManager() {
             <div>
               <h3 className="text-sm font-semibold text-slate-700 mb-1">Endpoint de compra</h3>
               <div className="rounded-lg bg-slate-900 text-slate-100 p-3 text-xs font-mono overflow-x-auto">
-                POST http://localhost:3000/api/public/tickets/purchase
+                POST /api/public/tickets/purchase
               </div>
             </div>
 

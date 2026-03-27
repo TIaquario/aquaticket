@@ -206,16 +206,62 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
       )}
       <PublicHeader
         title="Finalizar compra"
-        subtitle="Confirme seus dados e prepare um passeio para guardar na memória"
+        subtitle="Confirme os detalhes e transforme esta visita em uma lembrança especial"
         backTo="/"
         backLabel="Voltar"
         operationalNotice={operationalStatus}
       />
 
+      <section className="container mx-auto px-4 pt-8">
+        <div className="overflow-hidden rounded-[2.4rem] border border-cyan-300/30 bg-[linear-gradient(135deg,rgba(8,33,59,0.94),rgba(7,18,34,0.94))] text-white shadow-[0_30px_100px_rgba(8,33,59,0.2)]">
+          <div className="grid gap-0 lg:grid-cols-[1.1fr_0.9fr]">
+            <div className="relative p-7 lg:p-10">
+              <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_left,rgba(34,211,238,0.16),transparent_34%),radial-gradient(circle_at_bottom_right,rgba(16,185,129,0.12),transparent_26%)]" />
+              <div className="relative">
+                <p className="inline-flex rounded-full border border-cyan-300/20 bg-white/10 px-4 py-2 text-xs font-semibold uppercase tracking-[0.28em] text-cyan-100">
+                  Checkout oficial
+                </p>
+                <h2 className="mt-5 text-4xl font-black leading-[0.92] text-white lg:text-6xl">
+                  Quase tudo pronto
+                  <span className="block bg-gradient-to-r from-cyan-200 via-sky-100 to-white bg-clip-text text-transparent">
+                    para um dia inesquecível.
+                  </span>
+                </h2>
+                <p className="mt-5 max-w-2xl text-lg leading-relaxed text-slate-200">
+                  Estamos a um passo de confirmar um passeio que pode virar uma das lembranças mais bonitas da infância em família.
+                </p>
+                <p className="mt-4 text-xs font-semibold uppercase tracking-[0.18em] text-cyan-100/90">
+                  {BRAND_MEMORY_CHECKOUT}
+                </p>
+              </div>
+            </div>
+            <div className="border-t border-white/10 p-7 lg:border-l lg:border-t-0 lg:p-10">
+              <div className="rounded-[1.8rem] border border-white/10 bg-white/10 p-5 backdrop-blur-xl">
+                <p className="text-xs font-semibold uppercase tracking-[0.22em] text-cyan-100">Resumo emocional</p>
+                <div className="mt-4 grid gap-3 sm:grid-cols-3 lg:grid-cols-1">
+                  <div className="rounded-2xl border border-white/10 bg-slate-950/25 p-4">
+                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-cyan-100/80">Itens</p>
+                    <p className="mt-2 text-3xl font-black text-white">{cart.length}</p>
+                  </div>
+                  <div className="rounded-2xl border border-white/10 bg-slate-950/25 p-4">
+                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-cyan-100/80">Valor</p>
+                    <p className="mt-2 text-3xl font-black text-white">R$ {total.toFixed(2)}</p>
+                  </div>
+                  <div className="rounded-2xl border border-white/10 bg-slate-950/25 p-4">
+                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-cyan-100/80">Visita</p>
+                    <p className="mt-2 text-xl font-black text-white">{visitDate.split('-').reverse().join('/')}</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <div className="container mx-auto px-4 py-10">
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-3">
           <section className="lg:col-span-2">
-            <div className="public-panel rounded-2xl border border-cyan-300/45 bg-white/90 p-8 shadow-2xl shadow-cyan-200/60">
+            <div className="public-panel rounded-[2rem] border border-cyan-300/45 bg-[linear-gradient(180deg,rgba(255,255,255,0.95),rgba(240,249,255,0.92))] p-8 shadow-[0_26px_80px_rgba(103,232,249,0.14)]">
               <h2 className="text-2xl font-black text-cyan-900">Seus dados</h2>
               <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-700">
                 Estamos a um passo de confirmar uma experiência que pode virar uma das lembranças mais bonitas da infância em família.
@@ -243,7 +289,7 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
 
               <div className="mt-8 border-t border-cyan-300/40 pt-8">
                 <h3 className="text-xl font-black text-cyan-900">Pagamento</h3>
-                <div className="mt-4 rounded-xl border border-cyan-300/50 bg-cyan-100/10 p-4">
+                <div className="mt-4 rounded-[1.6rem] border border-cyan-300/50 bg-white/75 p-4 shadow-sm shadow-cyan-100/40">
                   <div className="grid gap-2 sm:grid-cols-3">
                     <button
                       type="button"
@@ -330,7 +376,7 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
               <button
                 onClick={handleOpenFinalConfirmation}
                 disabled={loading || loadingOperationalStatus || !operationalStatus.isOpen || !hasAnyMethodEnabled}
-                className="public-action mt-6 w-full rounded-xl bg-emerald-400 py-4 text-lg font-black text-emerald-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-60"
+                className="public-action mt-6 w-full rounded-2xl bg-gradient-to-r from-emerald-400 via-cyan-400 to-sky-400 py-4 text-lg font-black text-slate-950 transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {loading
                   ? 'Processando...'
@@ -344,7 +390,7 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
           </section>
 
           <aside className="lg:col-span-1">
-            <div className="public-panel sticky top-28 rounded-2xl border border-cyan-300/45 bg-white/95 p-6 shadow-2xl shadow-cyan-200/60">
+            <div className="public-panel sticky top-28 rounded-[2rem] border border-cyan-300/45 bg-[linear-gradient(180deg,rgba(255,255,255,0.95),rgba(240,249,255,0.92))] p-6 shadow-[0_28px_90px_rgba(103,232,249,0.15)]">
               <h3 className="text-xl font-black text-cyan-900">Resumo do pedido</h3>
               <p className="mt-2 text-sm leading-relaxed text-slate-700">
                 Cada ingresso aqui representa um momento que pode marcar a história da sua família.
@@ -352,7 +398,7 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
 
               <div className="mt-4 space-y-3">
                 {cart.map((item) => (
-                  <div key={item.id} className="rounded-xl border border-cyan-200/45 bg-cyan-50/80 p-3">
+                  <div key={item.id} className="rounded-[1.4rem] border border-cyan-200/45 bg-white/75 p-3 shadow-sm shadow-cyan-100/40">
                     <div className="flex gap-3">
                       {(() => {
                         const imageFitClass = item.imageFit === 'COVER' ? 'object-cover' : 'object-contain';
@@ -398,9 +444,14 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
               </div>
 
               <div className="mt-5 border-t border-cyan-300/40 pt-4">
-                <div className="flex items-center justify-between text-2xl font-black">
-                  <span className="text-cyan-900">Total</span>
-                  <span className="text-emerald-300">R$ {total.toFixed(2)}</span>
+                <div className="rounded-[1.5rem] border border-cyan-300/40 bg-[linear-gradient(135deg,rgba(8,33,59,0.94),rgba(7,18,34,0.94))] px-5 py-4 shadow-[0_18px_50px_rgba(8,33,59,0.2)]">
+                  <div className="flex items-center justify-between text-2xl font-black">
+                    <span className="text-cyan-50">Total</span>
+                    <span className="text-cyan-200">R$ {total.toFixed(2)}</span>
+                  </div>
+                  <p className="mt-2 text-xs font-semibold uppercase tracking-[0.18em] text-cyan-100/75">
+                    Compra protegida e confirmação imediata
+                  </p>
                 </div>
               </div>
 

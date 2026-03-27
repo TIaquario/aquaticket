@@ -2,6 +2,7 @@
 import { useAuth } from '../contexts/AuthContext';
 import { apiUrl } from '../lib/apiBase';
 import '../styles/Relatorios.css';
+import { CenteredNotice } from '../components/CenteredNotice';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 type TipoRelatorio =
@@ -1080,17 +1081,7 @@ export function Relatorios() {
         </p>
       </div>
 
-      {notice && (
-        <div
-          className={`rounded-lg px-4 py-3 text-sm font-medium ${
-            notice.type === 'success'
-              ? 'bg-green-50 text-green-800 border border-green-200'
-              : 'bg-red-50 text-red-800 border border-red-200'
-          }`}
-        >
-          {notice.text}
-        </div>
-      )}
+      <CenteredNotice notice={notice} />
 
       {criticalNotice && (
         <div
@@ -1104,10 +1095,13 @@ export function Relatorios() {
         </div>
       )}
 
-      <section className={card}>
+      <section className={`${card} space-y-4`}>
         <div>
           <h2 className="text-lg font-semibold text-slate-900">Módulos de relatório</h2>
-          <p className="text-sm text-slate-600">Selecione o módulo desejado para gerar e exportar os dados.</p>
+          <p className="text-sm text-slate-600">Escolha o módulo e gere os dados para análise e exportação.</p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
+          Gere o relatório, revise o resultado na tela e exporte em XLSX com os campos que fizerem sentido para a análise.
         </div>
         <div className="flex flex-wrap gap-2">
           {reportTabs.map((tab) => (
@@ -1126,7 +1120,7 @@ export function Relatorios() {
         </div>
       </section>
 
-      <section className={card}>
+      <section className={`${card} space-y-4`}>
         <div>
           <h2 className="text-lg font-semibold text-slate-900">{activeMeta.title}</h2>
           <p className="text-sm text-slate-600">{activeMeta.subtitle}</p>
@@ -1197,11 +1191,11 @@ export function Relatorios() {
                   checked={useFilteredDataForExport}
                   onChange={(e) => setUseFilteredDataForExport(e.target.checked)}
                 />
-                Usar dados filtrados da tela na exportação XLSX
+                Usar os dados filtrados da tela na exportação XLSX
               </label>
               {exportAvailableColumns.length > 0 && (
                 <div className="mt-2">
-                  <p className="text-xs font-semibold text-slate-600 mb-2">Campos que vao aparecer no XLSX</p>
+                  <p className="text-xs font-semibold text-slate-600 mb-2">Campos que vão aparecer no XLSX</p>
                   <div className="flex flex-wrap gap-2">
                     {exportAvailableColumns.map((column) => (
                       <label
@@ -1237,17 +1231,20 @@ export function Relatorios() {
               )}
             </div>
             <div className="flex flex-wrap gap-2">
-            <button onClick={handleExportarXLSX} className="bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 text-sm font-semibold">
-              Exportar XLSX
-            </button>
+              <button onClick={handleExportarXLSX} className="bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 text-sm font-semibold shadow-sm">
+                Exportar XLSX
+              </button>
             </div>
           </div>
         )}
       </section>
 
       {activeTab === 'executivo' && (
-        <section className={card}>
-          <h2 className="text-lg font-semibold text-slate-900">Resumo Executivo</h2>
+        <section className={`${card} space-y-3`}>
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">Resumo executivo</h2>
+            <p className="text-sm text-slate-500">Visão rápida dos principais indicadores gerados a partir do último relatório.</p>
+          </div>
           {executivoResumo ? (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               {executivoResumo.map((cardItem) => (
@@ -1264,8 +1261,11 @@ export function Relatorios() {
       )}
 
       {data && activeTab !== 'executivo' && (
-        <section className={card}>
-          <h2 className="text-lg font-semibold text-slate-900">Resultado</h2>
+        <section className={`${card} space-y-4`}>
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">Resultado do relatório</h2>
+            <p className="text-sm text-slate-500">Pesquise, ordene e refine os registros antes de exportar os dados.</p>
+          </div>
 
           {Array.isArray(data) && (
             <>
@@ -1373,4 +1373,5 @@ export function Relatorios() {
     </div>
   );
 }
+
 

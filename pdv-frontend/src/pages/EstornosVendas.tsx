@@ -6,6 +6,7 @@ import {
   type PaymentMethodCanonical,
 } from '../utils/paymentMethod';
 import { apiUrl } from '../lib/apiBase';
+import { CenteredNotice } from '../components/CenteredNotice';
 
 interface TicketInstance {
   id: string;
@@ -412,6 +413,9 @@ export function EstornosVendas() {
     };
   }, [filteredPaidOrders, filteredCanceledOrders]);
 
+  const paidQueueSummaryLabel = `Elegíveis no momento: ${paidUsageSummary.eligible}`;
+  const paidBlockedSummaryLabel = `Bloqueados por uso: ${paidUsageSummary.blocked}`;
+
   const paidTotalPages = Math.max(1, Math.ceil(filteredPaidOrders.length / paidPageSize));
   const historyTotalPages = Math.max(1, Math.ceil(filteredCancellationHistory.length / historyPageSize));
 
@@ -527,7 +531,7 @@ export function EstornosVendas() {
       a.click();
       a.remove();
       window.URL.revokeObjectURL(url);
-      notify('success', 'XLSX de estornos exportado.');
+          notify('success', 'XLSX de estornos exportado com sucesso.');
     } catch (error) {
       notify('error', (error as Error).message);
     }
@@ -641,11 +645,11 @@ export function EstornosVendas() {
 
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
-      <section className={card}>
+      <section className={`${card} space-y-4`}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold text-slate-900">Estornos e Cancelamentos</h1>
-            <p className="text-sm text-slate-600">Gestão operacional de estorno total e parcial com trilha gerencial.</p>
+            <p className="text-sm text-slate-600">Acompanhe estornos totais e parciais com contexto operacional e trilha gerencial.</p>
           </div>
           <div className="flex flex-wrap items-end gap-2">
             <div>
@@ -712,7 +716,7 @@ export function EstornosVendas() {
                   : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
               }`}
             >
-              {onlyUsedBlocked ? 'Mostrando só bloqueados' : 'Só bloqueados por uso'}
+              {onlyUsedBlocked ? 'Mostrando bloqueados por uso' : 'Filtrar bloqueados por uso'}
             </button>
             <button
               onClick={exportXlsx}
@@ -722,19 +726,12 @@ export function EstornosVendas() {
             </button>
           </div>
         </div>
+        <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
+          A fila mostra vendas elegíveis e bloqueios por uso. O histórico mantém a trilha gerencial dos cancelamentos já realizados.
+        </div>
       </section>
 
-      {notice && (
-        <div
-          className={`rounded-lg border px-4 py-2 text-sm font-semibold ${
-            notice.type === 'success'
-              ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-              : 'border-red-300 bg-red-50 text-red-800'
-          }`}
-        >
-          {notice.text}
-        </div>
-      )}
+      <CenteredNotice notice={notice} />
 
       <section className="grid grid-cols-1 md:grid-cols-5 gap-3">
         <div className="rounded-lg border border-slate-200 bg-white p-3">
@@ -759,9 +756,12 @@ export function EstornosVendas() {
         </div>
       </section>
 
-      <section className={card}>
+      <section className={`${card} space-y-3`}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg font-semibold text-slate-900">Fila de Estorno (Pedidos Pagos)</h2>
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">Fila de estorno</h2>
+            <p className="text-sm text-slate-500 mt-1">Priorize vendas elegíveis e identifique rapidamente os bloqueios por uso.</p>
+          </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <input
               value={paidSearch}
@@ -788,10 +788,10 @@ export function EstornosVendas() {
         </div>
         <div className="mb-3 flex flex-wrap gap-2 text-xs">
           <span className="inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 font-semibold text-emerald-700">
-            Elegíveis agora: {paidUsageSummary.eligible}
+            {paidQueueSummaryLabel}
           </span>
           <span className="inline-flex rounded-full border border-rose-200 bg-rose-50 px-3 py-1 font-semibold text-rose-700">
-            Bloqueados por uso: {paidUsageSummary.blocked}
+            {paidBlockedSummaryLabel}
           </span>
         </div>
         <div className="space-y-3 md:hidden">
@@ -964,9 +964,12 @@ export function EstornosVendas() {
         )}
       </section>
 
-      <section className={card}>
+      <section className={`${card} space-y-3`}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg font-semibold text-slate-900">Histórico de Cancelamentos</h2>
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">Histórico de cancelamentos</h2>
+            <p className="text-sm text-slate-500 mt-1">Consulte motivo, protocolo e valor para auditoria rápida do período.</p>
+          </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <input
               value={historySearch}
@@ -1110,7 +1113,7 @@ export function EstornosVendas() {
           <div className="w-full max-w-3xl rounded-xl border border-slate-200 bg-white shadow-2xl">
             <div className="border-b border-slate-200 px-5 py-4">
               <h3 className="text-lg font-bold text-slate-900">Estorno do pedido #{selected.id.slice(0, 8)}</h3>
-              <p className="text-sm text-slate-600 mt-1">Escolha parcial por itens ou total da venda.</p>
+              <p className="text-sm text-slate-600 mt-1">Escolha estorno parcial por item ou estorno total da venda.</p>
             </div>
             <div className="px-5 py-4 space-y-4">
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -1200,4 +1203,5 @@ export function EstornosVendas() {
     </div>
   );
 }
+
 

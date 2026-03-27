@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { API_BASE_URL } from '../lib/apiBase';
 
 interface QueueMetrics {
   name: string;
@@ -48,7 +49,7 @@ export function QueuesMonitor() {
 
   const loadQueuesHealth = async () => {
     try {
-      const response = await fetch('http://localhost:3000/queues/health', {
+      const response = await fetch(`${API_BASE_URL}/queues/health`, {
         headers: { Authorization: `Bearer ${token}` },
       });
 
@@ -62,7 +63,7 @@ export function QueuesMonitor() {
 
   const loadRedisInfo = async () => {
     try {
-      const response = await fetch('http://localhost:3000/queues/redis/info', {
+      const response = await fetch(`${API_BASE_URL}/queues/redis/info`, {
         headers: { Authorization: `Bearer ${token}` },
       });
 
@@ -76,7 +77,7 @@ export function QueuesMonitor() {
 
   const loadFailedJobs = async (queueName: string) => {
     try {
-      const response = await fetch(`http://localhost:3000/queues/${queueName}/failed?limit=20`, {
+      const response = await fetch(`${API_BASE_URL}/queues/${queueName}/failed?limit=20`, {
         headers: { Authorization: `Bearer ${token}` },
       });
 
@@ -96,7 +97,7 @@ export function QueuesMonitor() {
     if (!confirm('Deseja reprocessar este job?')) return;
 
     try {
-      const response = await fetch(`http://localhost:3000/queues/${queueName}/retry/${jobId}`, {
+      const response = await fetch(`${API_BASE_URL}/queues/${queueName}/retry/${jobId}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -116,7 +117,7 @@ export function QueuesMonitor() {
     if (!confirm(`Deseja limpar todos os jobs falhados da fila "${queueName}"?`)) return;
 
     try {
-      const response = await fetch(`http://localhost:3000/queues/${queueName}/failed`, {
+      const response = await fetch(`${API_BASE_URL}/queues/${queueName}/failed`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -136,7 +137,7 @@ export function QueuesMonitor() {
     if (!confirm(`Deseja pausar a fila "${queueName}"?`)) return;
 
     try {
-      const response = await fetch(`http://localhost:3000/queues/${queueName}/pause`, {
+      const response = await fetch(`${API_BASE_URL}/queues/${queueName}/pause`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -154,7 +155,7 @@ export function QueuesMonitor() {
     if (!confirm(`Deseja retomar a fila "${queueName}"?`)) return;
 
     try {
-      const response = await fetch(`http://localhost:3000/queues/${queueName}/resume`, {
+      const response = await fetch(`${API_BASE_URL}/queues/${queueName}/resume`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });

@@ -1,5 +1,6 @@
 ﻿import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { API_BASE_URL } from '../lib/apiBase';
 
 type Role = 'ADMIN' | 'CASHIER' | 'GATE';
 
@@ -103,7 +104,7 @@ export function Users() {
     setLoading(true);
     setGlobalError('');
     try {
-      const response = await fetch('http://localhost:3000/users', {
+      const response = await fetch(`${API_BASE_URL}/users`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!response.ok) {
@@ -172,7 +173,7 @@ export function Users() {
     setPermissionsError('');
     setPermissionsLoading(true);
     try {
-      const response = await fetch(`http://localhost:3000/users/${target.id}/access`, {
+      const response = await fetch(`${API_BASE_URL}/users/${target.id}/access`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (response.status === 404) {
@@ -212,7 +213,7 @@ export function Users() {
     if (!token) return;
     setCreateError('');
     try {
-      const response = await fetch('http://localhost:3000/users', {
+      const response = await fetch(`${API_BASE_URL}/users`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -237,7 +238,7 @@ export function Users() {
     if (!token || !editingUser) return;
     setEditError('');
     try {
-      const response = await fetch(`http://localhost:3000/users/${editingUser.id}/profile`, {
+      const response = await fetch(`${API_BASE_URL}/users/${editingUser.id}/profile`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -261,7 +262,7 @@ export function Users() {
     if (!token || !passwordUser) return;
     setPasswordError('');
     try {
-      const response = await fetch(`http://localhost:3000/users/${passwordUser.id}/reset-password`, {
+      const response = await fetch(`${API_BASE_URL}/users/${passwordUser.id}/reset-password`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -286,7 +287,7 @@ export function Users() {
     setPermissionsError('');
     setPermissionsLoading(true);
     try {
-      const response = await fetch(`http://localhost:3000/users/${permissionUser.id}/access`, {
+      const response = await fetch(`${API_BASE_URL}/users/${permissionUser.id}/access`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -317,7 +318,7 @@ export function Users() {
       return;
     }
     try {
-      const response = await fetch(`http://localhost:3000/users/${target.id}/status`, {
+      const response = await fetch(`${API_BASE_URL}/users/${target.id}/status`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',

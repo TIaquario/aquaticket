@@ -1,6 +1,16 @@
 ﻿import fs from 'fs/promises';
 import path from 'path';
 
+function sanitizeThemeAssetRef(value: unknown, fallback = ''): string {
+  const normalized = String(value || fallback || '').trim();
+  if (!normalized) return '';
+  if (/^data:/i.test(normalized)) {
+    return normalized.slice(0, 2000000);
+  }
+  return normalized.slice(0, 2048);
+}
+
+
 export interface PublicSiteThemeSettings {
   brandName: string;
   heroBadgeLabel: string;
@@ -157,6 +167,27 @@ export interface PublicSiteThemeSettings {
     refundText: string;
     usageTitle: string;
     usageText: string;
+  };
+  buyerScreen: {
+    logoUrl: string;
+    logoHeight: number;
+    waitingEyebrow: string;
+    waitingTitle: string;
+    waitingHighlight: string;
+    waitingBadge: string;
+    waitingHeadline: string;
+    waitingDescription: string;
+    waitingSideEyebrow: string;
+    waitingSideTitle: string;
+    waitingSideHighlight: string;
+    waitingSideDescription: string;
+    mediaItems: Array<{
+      type: 'video' | 'image';
+      url: string;
+      posterUrl: string;
+      title: string;
+      caption: string;
+    }>;
   };
 }
 
@@ -426,6 +457,52 @@ const DEFAULT_THEME: PublicSiteThemeSettings = {
     usageTitle: 'Regras de uso do ingresso',
     usageText:
       'O ingresso e pessoal e pode exigir comprovacao para meia entrada ou gratuidade. Chegue com antecedencia para melhor fluxo de acesso.',
+  },
+  buyerScreen: {
+    logoUrl: '',
+    logoHeight: 44,
+    waitingEyebrow: 'Tela do comprador',
+    waitingTitle: 'Aguardando',
+    waitingHighlight: 'novo pedido.',
+    waitingBadge: 'Uma lembrança especial, começando aqui!',
+    waitingHeadline: 'Cada passeio em família vira uma lembrança inesquecível.',
+    waitingDescription:
+      'Quando o caixa enviar a venda, esta tela mostrará a confirmação do próximo momento especial da sua família.',
+    waitingSideEyebrow: 'Esperando a próxima história',
+    waitingSideTitle: 'Um convite',
+    waitingSideHighlight: 'para sonhar.',
+    waitingSideDescription:
+      'Enquanto a próxima venda não chega, a tela do comprador já prepara o clima do passeio com imagens e vídeos que despertam expectativa, encanto e memória afetiva.',
+    mediaItems: [
+      {
+        type: 'video',
+        url: '/customer-screen/hero-1.mp4',
+        posterUrl: '/customer-screen/promo-meia-geral.png',
+        title: 'Um mundo azul esperando pela próxima família.',
+        caption: 'Imagens em movimento para transformar a espera em expectativa.',
+      },
+      {
+        type: 'video',
+        url: '/customer-screen/hero-2.mp4',
+        posterUrl: '/customer-screen/promo-meia-professores.png',
+        title: 'A próxima lembrança começa antes mesmo da compra.',
+        caption: 'Luz, profundidade e atmosfera para encantar ainda na tela de espera.',
+      },
+      {
+        type: 'image',
+        url: '/customer-screen/promo-meia-geral.png',
+        posterUrl: '',
+        title: 'Cada detalhe prepara um momento especial.',
+        caption: 'A espera também pode emocionar e valorizar a experiência.',
+      },
+      {
+        type: 'image',
+        url: '/customer-screen/promo-meia-professores.png',
+        posterUrl: '',
+        title: 'Um convite visual para viver algo memorável.',
+        caption: 'Uma apresentação forte, limpa e pronta para surpreender.',
+      },
+    ],
   },
 };
 
@@ -1001,7 +1078,56 @@ export class PublicSiteThemeService {
         ...workingBase.policies,
         ...(source.policies || {}),
       },
+      buyerScreen: {
+        logoUrl: sanitizeThemeAssetRef(source.buyerScreen?.logoUrl, workingBase.buyerScreen.logoUrl),
+        logoHeight: Math.max(20, Math.min(96, Number(source.buyerScreen?.logoHeight ?? workingBase.buyerScreen.logoHeight ?? 44) || 44)),
+        waitingEyebrow: String(source.buyerScreen?.waitingEyebrow || workingBase.buyerScreen.waitingEyebrow || '')
+          .trim()
+          .slice(0, 80),
+        waitingTitle: String(source.buyerScreen?.waitingTitle || workingBase.buyerScreen.waitingTitle || '')
+          .trim()
+          .slice(0, 80),
+        waitingHighlight: String(source.buyerScreen?.waitingHighlight || workingBase.buyerScreen.waitingHighlight || '')
+          .trim()
+          .slice(0, 120),
+        waitingBadge: String(source.buyerScreen?.waitingBadge || workingBase.buyerScreen.waitingBadge || '')
+          .trim()
+          .slice(0, 180),
+        waitingHeadline: String(source.buyerScreen?.waitingHeadline || workingBase.buyerScreen.waitingHeadline || '')
+          .trim()
+          .slice(0, 220),
+        waitingDescription: String(source.buyerScreen?.waitingDescription || workingBase.buyerScreen.waitingDescription || '')
+          .trim()
+          .slice(0, 400),
+        waitingSideEyebrow: String(source.buyerScreen?.waitingSideEyebrow || workingBase.buyerScreen.waitingSideEyebrow || '')
+          .trim()
+          .slice(0, 120),
+        waitingSideTitle: String(source.buyerScreen?.waitingSideTitle || workingBase.buyerScreen.waitingSideTitle || '')
+          .trim()
+          .slice(0, 120),
+        waitingSideHighlight: String(source.buyerScreen?.waitingSideHighlight || workingBase.buyerScreen.waitingSideHighlight || '')
+          .trim()
+          .slice(0, 180),
+        waitingSideDescription: String(source.buyerScreen?.waitingSideDescription || workingBase.buyerScreen.waitingSideDescription || '')
+          .trim()
+          .slice(0, 500),
+        mediaItems:
+          Array.isArray(source.buyerScreen?.mediaItems) && source.buyerScreen.mediaItems.length > 0
+            ? source.buyerScreen.mediaItems
+                .map((item) => ({
+                  type: (String(item?.type || '').trim().toLowerCase() === 'image' ? 'image' : 'video') as 'image' | 'video',
+                  url: sanitizeThemeAssetRef(item?.url),
+                  posterUrl: sanitizeThemeAssetRef(item?.posterUrl),
+                  title: String(item?.title || '').trim().slice(0, 140),
+                  caption: String(item?.caption || '').trim().slice(0, 220),
+                }))
+                .filter((item) => item.url)
+                .slice(0, 8)
+            : workingBase.buyerScreen.mediaItems,
+      },
     };
   }
 }
+
+
 

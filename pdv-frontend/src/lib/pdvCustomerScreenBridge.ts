@@ -31,6 +31,15 @@ export type PdvCustomerSuccessSnapshot = {
   entriesCount: number;
   itemName: string;
   itemImageUrl?: string | null;
+  items: Array<{
+    name: string;
+    quantity: number;
+    ticketsPerUnit: number;
+    entriesTotal: number;
+    unitPrice: number;
+    subtotal: number;
+    imageUrl?: string | null;
+  }>;
 };
 
 export type PdvCustomerBridgePayload =

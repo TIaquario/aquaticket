@@ -1,7 +1,7 @@
 ﻿import { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { apiUrl } from '../lib/apiBase';
+import { API_BASE_URL, apiUrl } from '../lib/apiBase';
 
 type AuditStatus = 'SUCCESS' | 'FAILURE';
 
@@ -177,7 +177,7 @@ export function AuditoriaSistema() {
       if (filters.endDate.trim()) qs.set('endDate', `${filters.endDate.trim()}T23:59:59.999Z`);
       qs.set('limit', String(filters.limit));
 
-      const response = await fetch(`http://localhost:3000/system/audit/logs?${qs.toString()}`, {
+      const response = await fetch(`${API_BASE_URL}/system/audit/logs?${qs.toString()}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = await response.json();
@@ -201,7 +201,7 @@ export function AuditoriaSistema() {
       if (filters.endDate.trim()) qs.set('endDate', `${filters.endDate.trim()}T23:59:59.999Z`);
       qs.set('limit', String(filters.limit));
 
-      const response = await fetch(`http://localhost:3000/pdv/auditoria/resumo?${qs.toString()}`, {
+      const response = await fetch(`${API_BASE_URL}/pdv/auditoria/resumo?${qs.toString()}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
 
@@ -212,7 +212,7 @@ export function AuditoriaSistema() {
         if (filters.endDate.trim()) fallbackQs.set('endDate', `${filters.endDate.trim()}T23:59:59.999Z`);
         fallbackQs.set('limit', String(Math.max(200, filters.limit)));
 
-        const fallbackResponse = await fetch(`http://localhost:3000/system/audit/logs?${fallbackQs.toString()}`, {
+        const fallbackResponse = await fetch(`${API_BASE_URL}/system/audit/logs?${fallbackQs.toString()}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         const fallbackData = await fallbackResponse.json();

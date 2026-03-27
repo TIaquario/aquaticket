@@ -12,7 +12,7 @@ import UltimasVendas from './components/UltimasVendas';
 import { PaymentPixModal } from './components/PaymentPixModal';
 import { PaymentTefModal } from './components/PaymentTefModal';
 import { hasPdvPermission, pdvPermissionDeniedMessage } from './security/pdvPermissions';
-import { apiUrl } from './lib/apiBase';
+import { API_BASE_URL, apiUrl } from './lib/apiBase';
 import { promptPassword } from './utils/passwordPrompt';
 import {
   createPdvCustomerBridgeChannel,
@@ -102,6 +102,7 @@ function App() {
   const [pdvTefReceiptCompact, setPdvTefReceiptCompact] = useState<boolean>(true);
   const [showBuyerConfirmModal, setShowBuyerConfirmModal] = useState(false);
   const [pendingBuyerConfirmation, setPendingBuyerConfirmation] = useState<PdvCustomerConfirmationSnapshot | null>(null);
+  const [pendingCustomerSuccessSnapshot, setPendingCustomerSuccessSnapshot] = useState<PdvCustomerSuccessSnapshot | null>(null);
   const [customerScreenOnline, setCustomerScreenOnline] = useState(false);
   const [autoCustomerScreenMode, setAutoCustomerScreenMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -140,9 +141,11 @@ function App() {
   const paymentFinalizeInFlightRef = useRef(false);
   const handledPaymentTransactionsRef = useRef<Set<string>>(new Set());
   const customerSuccessClearTimerRef = useRef<number | null>(null);
+  const pendingCustomerSuccessSnapshotRef = useRef<PdvCustomerSuccessSnapshot | null>(null);
   const pendingPaymentPartsRef = useRef<PaymentPart[]>([]);
   const completedPaymentPartsRef = useRef<PaymentPart[]>([]);
   const activePaymentPartRef = useRef<PaymentPart | null>(null);
+  const printFlowPerfRef = useRef<Record<string, number>>({});
   const pdvAlertStorageKey = useMemo(() => {
     const today = new Date().toISOString().slice(0, 10);
     return `pdv_critical_alerted_${today}`;
@@ -153,9 +156,31 @@ function App() {
 
   useEffect(() => {
     if (printData && printModalRef.current) {
+      if (printFlowPerfRef.current.orderSuccessAt) {
+        const elapsed = Math.round(performance.now() - printFlowPerfRef.current.orderSuccessAt);
+        console.log(`[PDV][PrintPerf] printData pronto em ${elapsed}ms`);
+      }
       printModalRef.current.handlePrint();
     }
   }, [printData]);
+
+  useEffect(() => {
+    pendingCustomerSuccessSnapshotRef.current = pendingCustomerSuccessSnapshot;
+  }, [pendingCustomerSuccessSnapshot]);
+
+  const markPrintPerf = useCallback((label: string) => {
+    if (typeof performance === 'undefined') return;
+    const now = performance.now();
+    printFlowPerfRef.current[label] = now;
+    if (label === 'orderSuccessAt') {
+      console.log('[PDV][PrintPerf] venda aprovada, iniciando fluxo de impressao');
+      return;
+    }
+    const base = printFlowPerfRef.current.orderSuccessAt;
+    if (base) {
+      console.log(`[PDV][PrintPerf] ${label}: ${Math.round(now - base)}ms`);
+    }
+  }, []);
 
   const receiptTypography = useMemo(() => {
     if (pdvReceiptFontSize === 'NORMAL') {
@@ -253,7 +278,7 @@ function App() {
           if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
         }, 700);
       }
-    }, 180);
+    }, 60);
   }, [receiptTypography]);
 
   const printReceiptCopies = useCallback((
@@ -337,7 +362,7 @@ function App() {
         );
 
     for (let i = 0; i < totalCopies; i++) {
-      const delay = i * 900;
+      const delay = i * 450;
       window.setTimeout(() => {
         const copyLabel = labels[i];
         printReceiptText(title, textToPrint, copyLabel);
@@ -398,7 +423,7 @@ function App() {
 
       try {
         if (method === 'PIX') {
-          const response = await fetch(`http://localhost:3000/payment/pix/receipt/${params.orderId}`, {
+          const response = await fetch(`${API_BASE_URL}/payment/pix/receipt/${params.orderId}`, {
             headers: {
               Authorization: `Bearer ${token}`,
             },
@@ -410,7 +435,7 @@ function App() {
         }
 
         if ((method === 'CREDITO' || method === 'DEBITO') && params.transactionId) {
-          const response = await fetch('http://localhost:3000/payment/tef/reprint', {
+          const response = await fetch(`${API_BASE_URL}/payment/tef/reprint`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -498,7 +523,7 @@ function App() {
     const loadPdvPaymentSettings = async () => {
       if (!token) return;
       try {
-        const response = await fetch('http://localhost:3000/api/settings/operational', {
+        const response = await fetch(`${API_BASE_URL}/api/settings/operational`, {
           headers: {
             Authorization: `Bearer ${token}`,
           },
@@ -565,6 +590,7 @@ function App() {
     receiptType: 'ELECTRONIC' | 'CASH';
     electronicMethods?: string[] | null;
   }) => {
+    markPrintPerf('applyFinalPrintFlow');
     const receipt = params.receiptText?.trim() || '';
     const hasTickets = Array.isArray(params.tickets) && params.tickets.length > 0;
     const printableTickets = hasTickets ? duplicateTicketsForCopies(params.tickets, pdvTicketCopies) : [];
@@ -598,6 +624,7 @@ function App() {
 
     if (pdvPrintMode === 'TICKETS_ONLY') {
       if (hasTickets) {
+        markPrintPerf('setPrintData_tickets_only');
         setPrintData({ tickets: printableTickets, orderId: params.orderId });
       }
       return;
@@ -607,6 +634,7 @@ function App() {
       if (receipt) {
         setPendingReceiptPrint({ title: params.receiptTitle, text: receipt, receiptType: params.receiptType, copies: normalizedReceiptCopies });
       }
+      markPrintPerf('setPrintData_both');
       setPrintData({ tickets: printableTickets, orderId: params.orderId });
       return;
     }
@@ -617,7 +645,7 @@ function App() {
         allowSingleElectronicCopy: pdvAllowSingleElectronicCopy,
       });
     }
-  }, [pdvPrintMode, pdvReceiptCopies, pdvPixReceiptCopies, pdvTefReceiptCopies, pdvAllowSingleElectronicCopy, pdvTicketCopies, printReceiptCopies, duplicateTicketsForCopies]);
+  }, [pdvPrintMode, pdvReceiptCopies, pdvPixReceiptCopies, pdvTefReceiptCopies, pdvAllowSingleElectronicCopy, pdvTicketCopies, printReceiptCopies, duplicateTicketsForCopies, markPrintPerf]);
 
   useEffect(() => {
     const current = normalizePdvPaymentMethod(paymentMethod);
@@ -633,7 +661,7 @@ function App() {
     const checkVendasStatus = async () => {
       try {
         if (!isCashier) {
-          const response = await fetch('http://localhost:3000/dashboard/metrics', {
+          const response = await fetch(`${API_BASE_URL}/dashboard/metrics`, {
             headers: {
               Authorization: `Bearer ${token}`,
             },
@@ -649,11 +677,11 @@ function App() {
             setVendasPausadas(false);
           }
         } else {
-          // Caixa nÃƒÂ£o consulta endpoint administrativo para evitar 403/404 no console
+          // Caixa não consulta endpoint administrativo para evitar 403/404 no console
           setVendasPausadas(false);
         }
 
-        const caixaResponse = await fetch('http://localhost:3000/caixa/status', {
+        const caixaResponse = await fetch(`${API_BASE_URL}/caixa/status`, {
           headers: {
             Authorization: `Bearer ${token}`,
           },
@@ -672,11 +700,11 @@ function App() {
         }
 
         setCaixaAberto(false);
-        triggerCriticalNotice('caixa_status_error', 'NÃƒÂ£o foi possÃƒÂ­vel validar status do caixa.');
+        triggerCriticalNotice('caixa_status_error', 'Não foi possível validar status do caixa.');
       } catch (error) {
         console.error('Erro ao verificar status de vendas:', error);
         setCaixaAberto(false);
-        triggerCriticalNotice('backend_unreachable', 'PDV sem conexÃƒÂ£o com o servidor. Revise rede e API.');
+        triggerCriticalNotice('backend_unreachable', 'PDV sem conexão com o servidor. Revise rede e API.');
       }
     };
 
@@ -866,11 +894,11 @@ function App() {
   const requestAdminConfirmation = useCallback(async (): Promise<boolean> => {
     const adminPassword = (await promptPassword('Senha admin para confirmar no caixa')) || '';
     if (!adminPassword.trim()) {
-      alert('Confirmacao abortada: senha admin obrigatoria.');
+      alert('Confirma??o abortada: senha admin obrigat?ria.');
       return false;
     }
     if (!token) {
-      alert('Sessao invalida. Faca login novamente.');
+      alert('Sess?o inv?lida. Fa?a login novamente.');
       return false;
     }
     try {
@@ -884,7 +912,7 @@ function App() {
       });
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
-        alert(body.error || 'Senha admin invalida.');
+        alert(body.error || 'Senha admin inválida.');
         return false;
       }
       return true;
@@ -1022,7 +1050,7 @@ function App() {
   const addByTicketCode = useCallback(() => {
     const parsed = parseTicketCodeInput(ticketCodeInput);
     if (!parsed) {
-      setTicketCodeFeedback('Formato invÃƒÂ¡lido. Use CODIGO ou CODIGO*QTD (ex: 8163*3).');
+      setTicketCodeFeedback('Formato inválido. Use CODIGO ou CODIGO*QTD (ex: 8163*3).');
       playFeedbackTone('error');
       return false;
     }
@@ -1030,7 +1058,7 @@ function App() {
     const { code, quantity } = parsed;
     const found = ticketByCode.get(code);
     if (!found) {
-      setTicketCodeFeedback(`CÃƒÂ³digo "${code}" nÃƒÂ£o encontrado.`);
+      setTicketCodeFeedback(`Código "${code}" não encontrado.`);
       playFeedbackTone('error');
       return false;
     }
@@ -1134,48 +1162,73 @@ function App() {
 
       createOrderMutation.mutate(payload, {
         onSuccess: async (data) => {
+          markPrintPerf('orderSuccessAt');
           const cashParts = approvedParts.filter((part) => part.paymentMethod === 'DINHEIRO');
           const fallbackReceipt = approvedParts
             .map((part, index) => `${index + 1}. ${paymentMethodLabel(part.paymentMethod)} R$ ${part.amount.toFixed(2)}${part.transactionId ? ` (TX: ${part.transactionId})` : ''}`)
             .join('\n');
-          const receiptChunks = await Promise.all(
-            electronicParts.map(async (part, index) => {
-              const partFallback =
+          const immediateElectronicReceipt = appendPaymentBreakdownToReceipt(
+            electronicParts
+              .map((part, index) =>
                 (part.receipt && String(part.receipt).trim()) ||
-                `COMPROVANTE ${index + 1}\n${paymentMethodLabel(part.paymentMethod)}\nVALOR: R$ ${Number(part.amount || 0).toFixed(2)}\nTX: ${String(part.transactionId || 'N/A')}`;
-              const partReceipt = await loadPaymentReceipt({
-                orderId: data.orderId,
-                transactionId: part.transactionId,
-                method: part.paymentMethod,
-                fallbackText: partFallback,
-              });
-              return String(partReceipt || '').trim();
-            })
+                `COMPROVANTE ${index + 1}\n${paymentMethodLabel(part.paymentMethod)}\nVALOR: R$ ${Number(part.amount || 0).toFixed(2)}\nTX: ${String(part.transactionId || 'N/A')}`
+              )
+              .filter(Boolean)
+              .join('\n\n================================\n\n') || fallbackReceipt,
+            {
+              total,
+              mainMethod: mainPayment,
+              splitParts: approvedParts,
+            }
           );
-          const mergedElectronicReceipt = receiptChunks.filter(Boolean).join('\n\n================================\n\n');
-          const preferredReceiptText =
-            mergedElectronicReceipt ||
-            electronicParts.find((part) => part.receipt)?.receipt ||
-            buildCashReceiptText(data.orderId, total);
-          const receipt = preferredReceiptText || (await loadPaymentReceipt({
-            orderId: data.orderId,
-            transactionId: mainTransaction,
-            method: mainPayment,
-            fallbackText: buildCashReceiptText(data.orderId, total),
-          }));
-          const receiptWithBreakdown = appendPaymentBreakdownToReceipt(receipt || fallbackReceipt, {
-            total,
-            mainMethod: mainPayment,
-            splitParts: approvedParts,
-          });
           applyFinalPrintFlow({
             orderId: data.orderId,
             tickets: data.tickets,
             receiptTitle: 'Comprovante Pagamento',
-            receiptText: receiptWithBreakdown,
+            receiptText: immediateElectronicReceipt,
             receiptType: 'ELECTRONIC',
             electronicMethods: electronicParts.map((part) => part.paymentMethod),
           });
+          void (async () => {
+            const receiptChunks = await Promise.all(
+              electronicParts.map(async (part, index) => {
+                const partFallback =
+                  (part.receipt && String(part.receipt).trim()) ||
+                  `COMPROVANTE ${index + 1}\n${paymentMethodLabel(part.paymentMethod)}\nVALOR: R$ ${Number(part.amount || 0).toFixed(2)}\nTX: ${String(part.transactionId || 'N/A')}`;
+                const partReceipt = await loadPaymentReceipt({
+                  orderId: data.orderId,
+                  transactionId: part.transactionId,
+                  method: part.paymentMethod,
+                  fallbackText: partFallback,
+                });
+                return String(partReceipt || '').trim();
+              })
+            );
+            const mergedElectronicReceipt = receiptChunks.filter(Boolean).join('\n\n================================\n\n');
+            const preferredReceiptText =
+              mergedElectronicReceipt ||
+              electronicParts.find((part) => part.receipt)?.receipt ||
+              buildCashReceiptText(data.orderId, total);
+            const receipt = preferredReceiptText || (await loadPaymentReceipt({
+              orderId: data.orderId,
+              transactionId: mainTransaction,
+              method: mainPayment,
+              fallbackText: buildCashReceiptText(data.orderId, total),
+            }));
+            const receiptWithBreakdown = appendPaymentBreakdownToReceipt(receipt || fallbackReceipt, {
+              total,
+              mainMethod: mainPayment,
+              splitParts: approvedParts,
+            });
+            markPrintPerf('receiptReady');
+            setPendingReceiptPrint((current) => {
+              if (!current) return current;
+              return {
+                ...current,
+                text: receiptWithBreakdown,
+              };
+            });
+          })();
           if (cashParts.length > 0 && pdvPrintMode !== 'TICKETS_ONLY') {
             const cashTotal = Number(
               cashParts.reduce((acc, part) => acc + Number(part.amount || 0), 0).toFixed(2)
@@ -1198,15 +1251,23 @@ function App() {
               }, 1400);
             }
           }
-          publishCustomerSuccess({
+          setPendingCustomerSuccessSnapshot({
             orderId: data.orderId,
             total,
             paymentMethodLabel: buyerConfirmPaymentLabel,
             entriesCount: cart.reduce((acc, item) => acc + (item.quantity * Number(item.ticketsPerUnit || 1)), 0),
             itemName: cart.length > 1 ? `${cart[0]?.name || 'Ingresso confirmado'} +${cart.length - 1} tipo(s)` : (cart[0]?.name || 'Ingresso confirmado'),
             itemImageUrl: cart[0]?.imageUrl || null,
+            items: cart.map((item) => ({
+              name: item.name,
+              quantity: item.quantity,
+              ticketsPerUnit: Number(item.ticketsPerUnit || 1),
+              entriesTotal: item.quantity * Number(item.ticketsPerUnit || 1),
+              unitPrice: Number(item.price || 0),
+              subtotal: item.quantity * Number(item.price || 0),
+              imageUrl: item.imageUrl || null,
+            })),
           });
-          scheduleCustomerSuccessReset();
           setSplitPaymentEnabled(false);
           setSplitPrimaryAmount('');
           setSplitPrimaryMethod('DINHEIRO');
@@ -1226,7 +1287,7 @@ function App() {
         },
         onError: (error: unknown) => {
           const err = error as OrderMutationError;
-          console.error('Falha ao criar venda apos pagamentos:', error);
+          console.error('Falha ao criar venda ap?s pagamentos:', error);
           setShowPaymentModal(false);
           setPaymentModalAmount(0);
           setActivePaymentPart(null);
@@ -1238,7 +1299,7 @@ function App() {
             triggerCriticalNotice('caixa_fechado', 'Caixa fechado detectado no PDV.');
             alert('Caixa fechado. Abra o caixa em "Fechar Caixa" antes de realizar vendas.');
           } else {
-            triggerCriticalNotice('finalizacao_falhou', 'Falha critica ao finalizar venda apos pagamentos.');
+            triggerCriticalNotice('finalizacao_falhou', 'Falha cr?tica ao finalizar venda ap?s pagamentos.');
             alert(`Erro ao finalizar venda:\n${err.response?.data?.error || err.message || 'Erro inesperado'}`);
           }
           paymentFinalizeInFlightRef.current = false;
@@ -1293,7 +1354,7 @@ function App() {
       return;
     }
     if (!enabledPdvMethods.includes(normalizePdvPaymentMethod(paymentMethod))) {
-      alert('Forma de pagamento desabilitada para o PDV. Ajuste em Configuracoes > Pagamentos.');
+      alert('Forma de pagamento desabilitada para o PDV. Ajuste em Configura??es > Pagamentos.');
       checkoutInFlightRef.current = false;
       return;
     }
@@ -1337,13 +1398,13 @@ function App() {
         return;
       }
       if (splitPrimaryMethod === 'DINHEIRO' && splitSecondaryMethod === 'DINHEIRO') {
-        alert('No pagamento dividido, use ao menos uma forma eletronica (PIX/CREDITO/DEBITO).');
+        alert('No pagamento dividido, use ao menos uma forma eletr?nica (PIX/CR?DITO/D?BITO).');
         checkoutInFlightRef.current = false;
         return;
       }
       const firstAmount = Number(splitPrimaryAmount);
       if (!Number.isFinite(firstAmount) || firstAmount <= 0) {
-        alert('Informe um valor valido para a primeira parte.');
+        alert('Informe um valor válido para a primeira parte.');
         checkoutInFlightRef.current = false;
         return;
       }
@@ -1378,7 +1439,8 @@ function App() {
 
       createOrderMutation.mutate(payload, {
         onSuccess: async (data) => {
-          console.log('Venda criada (DINHEIRO), acionando impressao:', data);
+          markPrintPerf('orderSuccessAt');
+          console.log('Venda criada (DINHEIRO), acionando impress?o:', data);
           const fallback = buildCashReceiptText(data.orderId, total);
           const receipt = await loadPaymentReceipt({
             orderId: data.orderId,
@@ -1393,15 +1455,23 @@ function App() {
             receiptType: 'CASH',
             electronicMethods: [],
           });
-          publishCustomerSuccess({
+          setPendingCustomerSuccessSnapshot({
             orderId: data.orderId,
             total,
             paymentMethodLabel: buyerConfirmPaymentLabel,
             entriesCount: cart.reduce((acc, item) => acc + (item.quantity * Number(item.ticketsPerUnit || 1)), 0),
             itemName: cart.length > 1 ? `${cart[0]?.name || 'Ingresso confirmado'} +${cart.length - 1} tipo(s)` : (cart[0]?.name || 'Ingresso confirmado'),
             itemImageUrl: cart[0]?.imageUrl || null,
+            items: cart.map((item) => ({
+              name: item.name,
+              quantity: item.quantity,
+              ticketsPerUnit: Number(item.ticketsPerUnit || 1),
+              entriesTotal: item.quantity * Number(item.ticketsPerUnit || 1),
+              unitPrice: Number(item.price || 0),
+              subtotal: item.quantity * Number(item.price || 0),
+              imageUrl: item.imageUrl || null,
+            })),
           });
-          scheduleCustomerSuccessReset();
           setSplitPaymentEnabled(false);
           setSplitPrimaryAmount('');
           setSplitPrimaryMethod('DINHEIRO');
@@ -1415,8 +1485,8 @@ function App() {
           console.error('Falha ao criar venda:', error);
           playFeedbackTone('error');
           if (err.response?.status === 403) {
-            triggerCriticalNotice('vendas_pausadas', 'Vendas pausadas no servidor. Operacao bloqueada para o caixa.');
-            alert('VENDAS PAUSADAS\n\nAs vendas estao temporariamente pausadas. Contate o gerente ou acesse o Dashboard para retomar as vendas.');
+            triggerCriticalNotice('vendas_pausadas', 'Vendas pausadas no servidor. Operação bloqueada para o caixa.');
+            alert('VENDAS PAUSADAS\n\nAs vendas estão temporariamente pausadas. Contate o gerente ou acesse o Dashboard para retomar as vendas.');
           } else if (err.response?.status === 409 && `${err.response?.data?.error || ''}`.toLowerCase().includes('caixa')) {
             triggerCriticalNotice('caixa_fechado', 'Caixa fechado detectado no PDV.');
             alert('Caixa fechado. Abra o caixa em "Fechar Caixa" antes de realizar vendas.');
@@ -1437,7 +1507,7 @@ function App() {
     setPartialApprovedParts([]);
     setLockedRemainingMethod(null);
     continuePaymentSequence();
-  }, [showPaymentModal, cart.length, createOrderMutation.isPending, user, hasEnabledPdvPaymentMethod, caixaAberto, enabledPdvMethods, paymentMethod, splitPaymentEnabled, splitPrimaryMethod, splitSecondaryMethod, splitPrimaryAmount, total, triggerCriticalNotice, createOrderMutation, token, buildCashReceiptText, loadPaymentReceipt, applyFinalPrintFlow, clearCurrentSale, playFeedbackTone, continuePaymentSequence, finalizeOrderWithPayments, lockedRemainingMethod, publishCustomerSuccess, scheduleCustomerSuccessReset, buyerConfirmPaymentLabel, cart]);
+  }, [showPaymentModal, cart.length, createOrderMutation.isPending, user, hasEnabledPdvPaymentMethod, caixaAberto, enabledPdvMethods, paymentMethod, splitPaymentEnabled, splitPrimaryMethod, splitSecondaryMethod, splitPrimaryAmount, total, triggerCriticalNotice, createOrderMutation, token, buildCashReceiptText, loadPaymentReceipt, applyFinalPrintFlow, clearCurrentSale, playFeedbackTone, continuePaymentSequence, finalizeOrderWithPayments, lockedRemainingMethod, publishCustomerSuccess, scheduleCustomerSuccessReset, buyerConfirmPaymentLabel, cart, markPrintPerf]);
 
   const handleCheckout = useCallback(() => {
     if (
@@ -1481,11 +1551,11 @@ function App() {
       if (envelope.payload.type === 'CUSTOMER_CONFIRM_RESPONSE') {
         if (!pendingBuyerConfirmation || envelope.payload.sessionId !== pendingBuyerConfirmation.sessionId) return;
         setPendingBuyerConfirmation(null);
-        publishBridgeEvent({ type: 'CLEAR_CONFIRMATION' });
         if (envelope.payload.action === 'confirm') {
           executeCheckoutFlow();
         } else {
-          alert('Confirmacao cancelada pelo comprador.');
+          publishBridgeEvent({ type: 'CLEAR_CONFIRMATION' });
+          alert('Confirma??o cancelada pelo comprador.');
         }
       }
     };
@@ -1636,7 +1706,7 @@ function App() {
       );
       alert(
         `Pagamento parcial confirmado (R$ ${approvedTotal.toFixed(2)}).\n` +
-          `Nao cancele a venda. Ajuste a forma de pagamento do restante e conclua a cobranca.`
+          `N?o cancele a venda. Ajuste a forma de pagamento do restante e conclua a cobran?a.`
       );
     } else {
       completedPaymentPartsRef.current = [];
@@ -1654,7 +1724,7 @@ function App() {
         completedPaymentPartsRef.current.reduce((acc, part) => acc + Number(part.amount || 0), 0).toFixed(2)
       );
       alert(
-        `Nao e permitido cancelar: ja existe pagamento aprovado de R$ ${approvedTotal.toFixed(2)}.\n` +
+        `Não é permitido cancelar: já existe pagamento aprovado de R$ ${approvedTotal.toFixed(2)}.\n` +
           'Finalize a venda cobrando o valor restante.'
       );
       return;
@@ -1791,7 +1861,7 @@ function App() {
     <div className="min-h-screen bg-slate-50 p-3 md:p-4 space-y-3">
       {sessionExpired && (
         <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-800">
-          SessÃƒÂ£o expirada. FaÃƒÂ§a login novamente.
+          Sessão expirada. Faça login novamente.
         </div>
       )}
       {criticalNotice && (
@@ -1802,19 +1872,19 @@ function App() {
               : 'border-red-300 bg-red-50 text-red-800'
           }`}
         >
-          {`Alerta critico PDV: ${criticalNotice}`}
+          {`Alerta crítico PDV: ${criticalNotice}`}
         </div>
       )}
 
       <section className="max-w-7xl mx-auto">
         <div className="mb-1">
           <h1 className="text-base font-bold tracking-wide text-slate-800">PDV Bilheteria</h1>
-          {!effectiveCompactMode && <p className="text-[11px] text-slate-500">Operacao rapida de caixa</p>}
+          {!effectiveCompactMode && <p className="text-[11px] text-slate-500">Operação rápida de caixa</p>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {[
-            { id: 'venda', label: 'Operacao de Venda' },
-            { id: 'catalogo', label: 'Catalogo' },
+            { id: 'venda', label: 'Operação de Venda' },
+            { id: 'catalogo', label: 'Catálogo' },
             { id: 'operacao', label: 'Monitor Operacional' },
           ]
             .filter((view) => !(isCashier && view.id === 'operacao'))
@@ -1836,7 +1906,7 @@ function App() {
               onClick={() => setShowUltimasVendas(true)}
               className="ml-auto px-3 py-1.5 rounded-lg text-xs font-semibold border bg-slate-800 text-white border-slate-800 hover:bg-slate-700"
             >
-              Ultimas Vendas
+              Últimas Vendas
             </button>
           )}
           {!isCashier && (
@@ -1867,7 +1937,7 @@ function App() {
         <div className="max-w-7xl mx-auto grid grid-cols-1 xl:grid-cols-3 gap-3">
           <div className={`${card} !p-3 xl:col-span-2`}>
             <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-base font-semibold text-slate-900">Venda rÃƒÂ¡pida por cÃƒÂ³digo</h2>
+              <h2 className="text-base font-semibold text-slate-900">Venda rápida por código</h2>
             </div>
             <div className="mb-3 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
               <div className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_auto]">
@@ -1896,7 +1966,7 @@ function App() {
                     }
                     if (!finalizeDisabled) handleCheckout();
                   }}
-                  placeholder="Digite o cÃƒÂ³digo do ingresso e pressione Enter"
+                  placeholder="Digite o código do ingresso e pressione Enter"
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500"
                 />
                 <button
@@ -1904,11 +1974,11 @@ function App() {
                   onClick={addByTicketCode}
                   className="rounded-lg border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100"
                 >
-                  Adicionar por cÃƒÂ³digo
+                  Adicionar por código
                 </button>
               </div>
               <p className="mt-1.5 text-xs text-slate-600">
-                Enter com cÃƒÂ³digo: adiciona ingresso. Enter com campo vazio: finaliza venda.
+                Enter com código: adiciona ingresso. Enter com campo vazio: finaliza venda.
               </p>
               {ticketCodeFeedback && (
                 <p className="mt-1 text-xs font-semibold text-slate-800">{ticketCodeFeedback}</p>
@@ -1919,7 +1989,7 @@ function App() {
               <div className="rounded-xl border border-slate-200 bg-white p-2.5">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Selecionado</p>
                 {!selectedTicket ? (
-                  <p className="mt-2 text-sm text-slate-500">Digite o cÃƒÂ³digo para selecionar.</p>
+                  <p className="mt-2 text-sm text-slate-500">Digite o código para selecionar.</p>
                 ) : (
                   <div className="mt-1.5 flex items-start gap-2">
                     <div className="h-14 w-20 overflow-hidden rounded border border-slate-200 bg-slate-50">
@@ -2159,7 +2229,7 @@ function App() {
                         Restante na forma 2 ({paymentMethodLabel(splitSecondaryMethod)}): <strong>R$ {Number.isFinite(splitSecondaryAmount) ? splitSecondaryAmount.toFixed(2) : '0.00'}</strong>
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        Exemplos: PIX + CARTAO, CREDITO + DEBITO, ou dois CARTOES.
+                        Exemplos: PIX + CARTÃO, CRÉDITO + DÉBITO, ou dois CARTÕES.
                       </p>
                     </div>
                   )}
@@ -2169,7 +2239,7 @@ function App() {
               {partialApprovedParts.length > 0 && (
                 <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
                   <p className="font-bold">Pagamento parcial aprovado</p>
-                  <p>Ja recebido: R$ {partialApprovedAmount.toFixed(2)}</p>
+                  <p>J? recebido: R$ {partialApprovedAmount.toFixed(2)}</p>
                   <p>Restante para concluir: R$ {Math.max(partialRemainingAmount, 0).toFixed(2)}</p>
                   <div className="mt-2">
                     <label className="mb-1 block text-[11px] font-semibold text-amber-900">Forma para cobrar o restante</label>
@@ -2192,7 +2262,7 @@ function App() {
                     disabled={partialRemainingAmount <= 0 || finalizeDisabled}
                     className="mt-2 w-full rounded-lg border border-amber-500 bg-amber-500 px-3 py-2 text-sm font-bold text-white transition hover:bg-amber-600 disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    Retomar cobranca restante
+                    Retomar cobrança restante
                   </button>
                 </div>
               )}
@@ -2219,7 +2289,7 @@ function App() {
                 {customerScreenOnline ? 'Reabrir tela do comprador' : 'Abrir tela do comprador'}
               </button>
               <label className="mt-2 flex cursor-pointer items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-                <span className="text-xs font-semibold text-slate-700">Modo 2 telas automÃƒÂ¡tico</span>
+                <span className="text-xs font-semibold text-slate-700">Modo 2 telas automático</span>
                 <input
                   type="checkbox"
                   checked={autoCustomerScreenMode}
@@ -2245,7 +2315,7 @@ function App() {
               </button>
               {vendasPausadas && (
                 <p className="text-red-600 text-sm mt-2 text-center font-semibold">
-                  As vendas estao pausadas. Acesse o Dashboard para retomar.
+                  As vendas est?o pausadas. Acesse o Dashboard para retomar.
                 </p>
               )}
               {createOrderMutation.isError && !vendasPausadas && (
@@ -2263,7 +2333,7 @@ function App() {
       <main className="max-w-7xl mx-auto">
         <section className={card}>
           <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-lg font-semibold text-slate-900">Catalogo de ingressos</h2>
+            <h2 className="text-lg font-semibold text-slate-900">Catálogo de ingressos</h2>
             <div className="flex items-center gap-2">
               <select
                 className="border border-slate-300 rounded-lg px-2 py-1 text-xs font-semibold text-slate-700 bg-white"
@@ -2272,7 +2342,7 @@ function App() {
               >
                 {ticketCategories.map((category) => (
                   <option key={category} value={category}>
-                    {category === 'TODAS' ? 'Todas categorias' : category}
+                    {category === 'TODAS' ? 'Todas as categorias' : category}
                   </option>
                 ))}
               </select>
@@ -2288,7 +2358,7 @@ function App() {
 
           <div className="mb-4 grid grid-cols-2 gap-2 md:grid-cols-3">
             <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-              <p className="text-[11px] uppercase tracking-wide text-slate-500">Itens visiveis</p>
+              <p className="text-[11px] uppercase tracking-wide text-slate-500">Itens visíveis</p>
               <p className="text-base font-bold text-slate-900">{filteredTickets?.length || 0}</p>
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
@@ -2345,7 +2415,7 @@ function App() {
                     </div>
                     {ticket.code && (
                       <span className="text-xs bg-indigo-100 text-indigo-800 px-2 py-1 rounded self-start font-semibold">
-                        Codigo: {ticket.code}
+                        Código: {ticket.code}
                       </span>
                     )}
                     <span className="text-xs bg-slate-100 text-slate-700 px-2 py-1 rounded self-start font-semibold">
@@ -2364,14 +2434,14 @@ function App() {
                   </button>
                   {reachedMax && (
                     <span className="pointer-events-none absolute -top-8 left-0 z-10 whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-[11px] font-semibold text-white opacity-0 transition-opacity group-hover:opacity-100">
-                      Limite maximo por pedido: {maxPerOrder}
+                      Limite máximo por pedido: {maxPerOrder}
                     </span>
                   )}
                 </div>
               );
             })}
             {!isLoadingTickets && !ticketsError && filteredTickets?.length === 0 && (
-              <p className="col-span-2 text-center text-slate-500">Nenhum ingresso disponivel para a categoria selecionada.</p>
+              <p className="col-span-2 text-center text-slate-500">Nenhum ingresso disponível para a categoria selecionada.</p>
             )}
           </div>
         </section>
@@ -2396,21 +2466,21 @@ function App() {
               </p>
             </div>
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-              <p className="text-xs uppercase tracking-wide text-slate-500">SessÃƒÂ£o</p>
+              <p className="text-xs uppercase tracking-wide text-slate-500">Sessão</p>
               <p className={`font-bold ${sessionExpired ? 'text-rose-700' : 'text-blue-700'}`}>
-                {sessionExpired ? 'Expirada' : 'Valida'}
+                {sessionExpired ? 'Expirada' : 'Válida'}
               </p>
             </div>
           </div>
           <div className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">
             <p className="font-semibold">Atalhos operacionais</p>
-            <p className="mt-1">F1 a F4 adicionam ingressos do catalogo.</p>
+            <p className="mt-1">F1 a F4 adicionam ingressos do catálogo.</p>
             <p>F8 finaliza a venda quando o caixa estiver aberto.</p>
           </div>
         </section>
 
         <aside className={`${card} space-y-3`}>
-          <h2 className="text-lg font-semibold text-slate-900">Acoes Rapidas</h2>
+          <h2 className="text-lg font-semibold text-slate-900">Ações Rápidas</h2>
           <button
             onClick={() => setActiveView('venda')}
             className="w-full px-4 py-2 rounded-lg border border-blue-300 bg-blue-50 text-blue-800 font-semibold hover:bg-blue-100"
@@ -2427,10 +2497,10 @@ function App() {
             onClick={() => setShowUltimasVendas(true)}
             className="w-full px-4 py-2 rounded-lg border border-slate-300 bg-slate-50 text-slate-800 font-semibold hover:bg-slate-100"
           >
-            Ver ultimas vendas
+            Ver últimas vendas
           </button>
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
-            <p className="text-slate-600">Ingressos ativos no catalogo</p>
+            <p className="text-slate-600">Ingressos ativos no catálogo</p>
             <p className="font-bold text-slate-900">{availableTickets?.length || 0}</p>
           </div>
         </aside>
@@ -2445,6 +2515,12 @@ function App() {
           separateJobs={pdvTicketSeparateJobs}
           onAfterPrint={() => {
             setPrintData(null);
+            if (pendingCustomerSuccessSnapshot) {
+              markPrintPerf('customerSuccessPublished');
+              publishCustomerSuccess(pendingCustomerSuccessSnapshot);
+              scheduleCustomerSuccessReset();
+              setPendingCustomerSuccessSnapshot(null);
+            }
             if (pendingReceiptPrint?.text) {
               const copies = Math.max(1, Number(pendingReceiptPrint.copies || 1));
               printReceiptCopies(pendingReceiptPrint.title, pendingReceiptPrint.text, pendingReceiptPrint.copies, {
@@ -2627,6 +2703,7 @@ function App() {
 }
 
 export default App;
+
 
 
 

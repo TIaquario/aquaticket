@@ -1,6 +1,8 @@
 ﻿import { useEffect, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { getPaymentMethodLabel } from '../../utils/paymentMethod';
+import { API_BASE_URL } from '../../lib/apiBase';
+import { CenteredNotice } from '../../components/CenteredNotice';
 
 interface PinpadStatus {
   isConnected: boolean;
@@ -127,7 +129,7 @@ export function Pagamentos() {
     limit: '300',
   });
 
-  const api = 'http://localhost:3000';
+  const api = API_BASE_URL;
   const getErrorMessage = (error: unknown) =>
     error instanceof Error ? error.message : 'Erro inesperado';
 
@@ -498,17 +500,7 @@ export function Pagamentos() {
         </p>
       </div>
 
-      {notice && (
-        <div
-          className={`rounded-lg px-4 py-3 text-sm font-medium ${
-            notice.type === 'success'
-              ? 'bg-green-50 text-green-800 border border-green-200'
-              : 'bg-red-50 text-red-800 border border-red-200'
-          }`}
-        >
-          {notice.text}
-        </div>
-      )}
+      <CenteredNotice notice={notice} />
 
       <section className={card}>
         <div className="overflow-x-auto pb-1">
@@ -1145,6 +1137,7 @@ PICOTE AQUI`}
     </div>
   );
 }
+
 
 
 

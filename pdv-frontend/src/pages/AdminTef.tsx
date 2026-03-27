@@ -1,6 +1,8 @@
 ﻿import { useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { getBrandPrintProfile } from '../constants/brandPrint';
+import { API_BASE_URL } from '../lib/apiBase';
+import { CenteredNotice } from '../components/CenteredNotice';
 
 interface PendingTransaction {
   transactionId: string;
@@ -45,7 +47,7 @@ export function AdminTef() {
 
     try {
       setLoading(true);
-      const response = await fetch('http://localhost:3000/payment/tef/close-batch', {
+      const response = await fetch(`${API_BASE_URL}/payment/tef/close-batch`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -71,7 +73,7 @@ export function AdminTef() {
   const handleQueryPending = async () => {
     try {
       setLoading(true);
-      const response = await fetch('http://localhost:3000/payment/tef/pending', {
+      const response = await fetch(`${API_BASE_URL}/payment/tef/pending`, {
         headers: {
           Authorization: `Bearer ${token}`,
         },
@@ -110,7 +112,7 @@ export function AdminTef() {
 
     try {
       setLoading(true);
-      const response = await fetch('http://localhost:3000/payment/tef/admin-cancel', {
+      const response = await fetch(`${API_BASE_URL}/payment/tef/admin-cancel`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -142,7 +144,7 @@ export function AdminTef() {
   const handleReprint = async (transactionId: string) => {
     try {
       setLoading(true);
-      const response = await fetch('http://localhost:3000/payment/tef/reprint', {
+      const response = await fetch(`${API_BASE_URL}/payment/tef/reprint`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -260,17 +262,7 @@ export function AdminTef() {
       </header>
 
       <main className="max-w-6xl mx-auto space-y-4">
-        {message && (
-          <div
-            className={`rounded-lg border px-4 py-3 text-sm font-semibold ${
-              messageType === 'success'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                : 'border-rose-200 bg-rose-50 text-rose-800'
-            }`}
-          >
-            {message}
-          </div>
-        )}
+        <CenteredNotice notice={message ? { type: messageType === 'success' ? 'success' : 'error', text: message } : null} />
 
         <section className={card}>
           <h2 className="text-lg font-semibold text-slate-900 mb-3">Operações administrativas</h2>
@@ -399,3 +391,4 @@ export function AdminTef() {
     </div>
   );
 }
+

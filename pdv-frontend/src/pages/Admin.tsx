@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { useAuth } from '../contexts/AuthContext';
 import { QueuesMonitor } from '../components/QueuesMonitor';
-import { apiUrl } from '../lib/apiBase';
+import { API_BASE_URL, apiUrl } from '../lib/apiBase';
 
 interface DashboardMetrics {
   visitantesAtuais: number;
@@ -252,16 +252,16 @@ export function Admin() {
       const range = getRangeByWindow(operatorWindow);
 
       const [metricsRes, fiscalRes, operatorRes, operatorPrevRes, comboRes] = await Promise.all([
-        fetch('http://localhost:3000/dashboard/metrics', {
+        fetch(`${API_BASE_URL}/dashboard/metrics`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
-        fetch('http://localhost:3000/fiscal/status', {
+        fetch(`${API_BASE_URL}/fiscal/status`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
-        fetch(`http://localhost:3000/relatorios/vendas-operador?startDate=${range.currentStart}&endDate=${range.currentEnd}`, {
+        fetch(`${API_BASE_URL}/relatorios/vendas-operador?startDate=${range.currentStart}&endDate=${range.currentEnd}`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
-        fetch(`http://localhost:3000/relatorios/vendas-operador?startDate=${range.previousStart}&endDate=${range.previousEnd}`, {
+        fetch(`${API_BASE_URL}/relatorios/vendas-operador?startDate=${range.previousStart}&endDate=${range.previousEnd}`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
         fetch(apiUrl(`/dashboard/combos-metrics?period=${comboWindow}`), {
@@ -368,7 +368,7 @@ export function Admin() {
     if (!metrics || !token) return;
     setIsToggling(true);
     try {
-      const response = await fetch('http://localhost:3000/dashboard/toggle-vendas', {
+      const response = await fetch(`${API_BASE_URL}/dashboard/toggle-vendas`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -392,7 +392,7 @@ export function Admin() {
       return;
     }
     try {
-      const response = await fetch('http://localhost:3000/dashboard/capacidade', {
+      const response = await fetch(`${API_BASE_URL}/dashboard/capacidade`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -610,7 +610,7 @@ export function Admin() {
     };
 
     try {
-      const response = await fetch('http://localhost:3000/relatorios/catalogo/xlsx-custom', {
+      const response = await fetch(`${API_BASE_URL}/relatorios/catalogo/xlsx-custom`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -670,7 +670,7 @@ export function Admin() {
     };
 
     try {
-      const response = await fetch('http://localhost:3000/relatorios/catalogo/xlsx-custom', {
+      const response = await fetch(`${API_BASE_URL}/relatorios/catalogo/xlsx-custom`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -867,7 +867,7 @@ export function Admin() {
                   Ver falhas de cancelamento
                 </Link>
                 <Link to="/auditoria/sistema?action=PDV_PAYMENT_CANCEL&status=FAILURE" className="rounded bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700">
-                  Falhas de cancelamento pagamento
+                  Falhas de cancelamento de pagamento
                 </Link>
               </div>
             </div>
@@ -1306,6 +1306,7 @@ export function Admin() {
     </div>
   );
 }
+
 
 
 

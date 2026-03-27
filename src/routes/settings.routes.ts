@@ -187,6 +187,16 @@ export async function settingsRoutes(server: FastifyInstance) {
     }
   });
 
+  server.get('/api/settings/public-site-theme/public', async (_request, reply) => {
+    try {
+      const theme = await PublicSiteThemeService.getTheme();
+      return reply.send(theme);
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({ error: 'Erro ao buscar tema público para a tela do comprador' });
+    }
+  });
+
   server.post('/api/settings/public-site-theme', {
     preHandler: [authenticateToken, requireAdmin],
     bodyLimit: 40 * 1024 * 1024,

@@ -35,11 +35,18 @@ export const PrintableTicket = ({ ticket, orderId, onReady, template = 'premium'
   });
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      onReady?.();
-    }, 160);
+    let frameA = 0;
+    let frameB = 0;
+    frameA = requestAnimationFrame(() => {
+      frameB = requestAnimationFrame(() => {
+        onReady?.();
+      });
+    });
 
-    return () => clearTimeout(timer);
+    return () => {
+      cancelAnimationFrame(frameA);
+      cancelAnimationFrame(frameB);
+    };
   }, [onReady]);
 
   return (

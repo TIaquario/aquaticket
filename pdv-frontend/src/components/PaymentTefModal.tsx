@@ -2,6 +2,7 @@
 import { useAuth } from '../contexts/AuthContext';
 import { hasPdvPermission, pdvPermissionDeniedMessage, requiresManagerPassword } from '../security/pdvPermissions';
 import { promptPassword } from '../utils/passwordPrompt';
+import { API_BASE_URL } from '../lib/apiBase';
 import '../styles/PaymentModal.css';
 
 interface PaymentTefModalProps {
@@ -30,7 +31,7 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
   const { token, user } = useAuth();
   const [transactionId, setTransactionId] = useState('');
   const [status, setStatus] = useState<StatusResponse['status']>('PROCESSING');
-  const [message, setMessage] = useState('Iniciando transação TEF...');
+  const [message, setMessage] = useState('Iniciando a transação TEF...');
   const [authorizationCode, setAuthorizationCode] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<string>('');
   const [executado, setExecutado] = useState(false);
@@ -62,7 +63,7 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
 
   const checkStatus = async (txId: string) => {
     try {
-      const response = await fetch(`http://localhost:3000/payment/status/${txId}`, {
+      const response = await fetch(`${API_BASE_URL}/payment/status/${txId}`, {
         headers: {
           Authorization: `Bearer ${token}`,
         },
@@ -90,7 +91,7 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
       setStatus('PROCESSING');
       setMessage(`Processando TEF ${methodLabel}. Confira instruções no PinPad.`);
 
-      const response = await fetch('http://localhost:3000/payment/initiate', {
+      const response = await fetch(`${API_BASE_URL}/payment/initiate`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -181,7 +182,7 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
           }
         }
 
-        const response = await fetch('http://localhost:3000/payment/cancel', {
+        const response = await fetch(`${API_BASE_URL}/payment/cancel`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -244,7 +245,7 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
                 <span className="value">R$ {amount.toFixed(2)}</span>
               </div>
               <div className="info-row">
-                <span className="label">Método:</span>
+                  <span className="label">Pagamento:</span>
                 <span className="value">{methodLabel}</span>
               </div>
               <div className="info-row">
@@ -275,9 +276,9 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
             <div className="instructions">
               <h4>Instruções</h4>
               <ul>
-                <li>Siga as instruções no display do PinPad</li>
+                <li>Siga as instruções exibidas no PinPad.</li>
                 <li>Insira ou aproxime o cartão quando solicitado</li>
-                <li>Digite a senha no PinPad</li>
+                <li>Digite a senha diretamente no PinPad.</li>
               </ul>
             </div>
           </div>

@@ -852,15 +852,16 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
       <div className="flex flex-col">
       {isHomeSectionEnabled('premium_highlights') && (
       <section className="container mx-auto px-4 pt-6" style={getHomeSectionStyle('premium_highlights')}>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {premiumHighlights.map((item) => (
             <article
               key={item.label}
-              className="rounded-2xl border border-cyan-300/35 bg-white/90 px-4 py-4 shadow-lg shadow-cyan-100/60"
+              className="relative overflow-hidden rounded-[1.8rem] border border-cyan-300/35 bg-[linear-gradient(180deg,_rgba(255,255,255,0.94),_rgba(236,254,255,0.88))] px-5 py-5 shadow-[0_20px_60px_rgba(103,232,249,0.18)]"
             >
+              <div className="pointer-events-none absolute right-0 top-0 h-24 w-24 rounded-full bg-cyan-300/20 blur-2xl" />
               <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-cyan-700">{item.label}</p>
-              <p className="mt-2 text-2xl font-black leading-none text-cyan-900">{item.value}</p>
-              <p className="mt-1 text-xs text-slate-600">{item.detail}</p>
+              <p className="mt-3 text-3xl font-black leading-none text-cyan-950">{item.value}</p>
+              <p className="mt-2 text-sm leading-relaxed text-slate-600">{item.detail}</p>
             </article>
           ))}
         </div>
@@ -869,16 +870,16 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
 
       {isHomeSectionEnabled('purchase_journey') && (
       <section className="container mx-auto px-4 pt-8" style={getHomeSectionStyle('purchase_journey')}>
-        <div className="overflow-hidden rounded-3xl border border-cyan-300/35 bg-white/90 p-5 shadow-2xl shadow-cyan-200/40 sm:p-6">
+        <div className="overflow-hidden rounded-[2.2rem] border border-cyan-300/35 bg-[linear-gradient(135deg,_rgba(255,255,255,0.95),_rgba(240,249,255,0.92)_42%,_rgba(236,254,255,0.88))] p-5 shadow-[0_26px_80px_rgba(103,232,249,0.14)] sm:p-6">
           <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
             <div>
               <p className="text-xs font-bold uppercase tracking-[0.14em] text-cyan-700">Compra guiada premium</p>
-              <h3 className="mt-1 text-2xl font-black tracking-tight text-cyan-900">Sua visita em 3 passos</h3>
+              <h3 className="mt-1 text-2xl font-black tracking-tight text-cyan-950">Seu passeio começa aqui, mas a lembrança vai muito além.</h3>
             </div>
             <button
               type="button"
               onClick={() => ticketSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-              className="rounded-xl bg-cyan-500 px-4 py-2 text-sm font-black text-slate-950 transition hover:bg-cyan-400"
+              className="rounded-2xl bg-gradient-to-r from-cyan-500 to-emerald-400 px-5 py-3 text-sm font-black text-slate-950 transition hover:brightness-105"
             >
               Começar agora
             </button>
@@ -887,13 +888,14 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
             {purchaseJourney.map((item) => (
               <article
                 key={item.step}
-                className="rounded-2xl border border-cyan-200/65 bg-cyan-50/70 p-4"
+                className="relative overflow-hidden rounded-[1.8rem] border border-cyan-200/65 bg-white/75 p-5 shadow-lg shadow-cyan-100/40"
               >
-                <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-cyan-500 text-xs font-black text-slate-950">
+                <div className="pointer-events-none absolute -right-6 top-3 h-16 w-16 rounded-full bg-cyan-300/20 blur-2xl" />
+                <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-cyan-400 text-sm font-black text-slate-950">
                   {item.step}
                 </span>
-                <h4 className="mt-3 text-base font-black text-cyan-900">{item.title}</h4>
-                <p className="mt-1 text-sm text-slate-700">{item.description}</p>
+                <h4 className="mt-4 text-lg font-black text-cyan-950">{item.title}</h4>
+                <p className="mt-2 text-sm leading-relaxed text-slate-700">{item.description}</p>
               </article>
             ))}
           </div>
@@ -972,16 +974,16 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
       {isHomeSectionEnabled('feature_cards') && featureCards.length > 0 && (
         <section className="public-feature-section public-lazy-section container mx-auto px-4 pt-8" style={getHomeSectionStyle('feature_cards')}>
           <div className="mb-4 flex items-end justify-between">
-            <h3 className="text-2xl font-black tracking-tight text-cyan-900">Conheça o Aquário</h3>
+            <h3 className="text-2xl font-black tracking-tight text-cyan-900">Conheça o mundo que espera sua família</h3>
             <span className="text-xs font-bold uppercase tracking-[0.14em] text-cyan-700">Experiências em destaque</span>
           </div>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             {featureCards.map((card, index) => (
               <article
                 key={`${card.title}-${index}`}
-                className="group overflow-hidden rounded-2xl border border-cyan-300/45 bg-white/90 shadow-xl shadow-cyan-200/50 transition hover:-translate-y-1 hover:shadow-2xl"
+                className="group overflow-hidden rounded-[1.8rem] border border-cyan-300/45 bg-[linear-gradient(180deg,_rgba(255,255,255,0.95),_rgba(240,249,255,0.9))] shadow-[0_24px_80px_rgba(103,232,249,0.14)] transition hover:-translate-y-1 hover:shadow-[0_30px_90px_rgba(34,211,238,0.2)]"
               >
-                <div className="h-44 overflow-hidden bg-[#1f1a73]">
+                <div className="relative h-48 overflow-hidden bg-[#1f1a73]">
                   {card.imageUrl ? (
                     <img
                       src={card.imageUrl}
@@ -992,10 +994,13 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
                       fetchPriority="low"
                     />
                   ) : null}
+                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/80 to-transparent p-4">
+                    <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-cyan-100/85">Experiência oficial</p>
+                  </div>
                 </div>
-                <div className="space-y-2 p-4">
-                  <h4 className="text-lg font-black text-cyan-900">{card.title || `Destaque ${index + 1}`}</h4>
-                  <p className="text-sm text-slate-700">{card.description || 'Descubra mais no roteiro da visita.'}</p>
+                <div className="space-y-2 p-5">
+                  <h4 className="text-xl font-black text-cyan-900">{card.title || `Destaque ${index + 1}`}</h4>
+                  <p className="text-sm leading-relaxed text-slate-700">{card.description || 'Descubra mais no roteiro da visita.'}</p>
                 </div>
               </article>
             ))}
@@ -1138,7 +1143,7 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
       {isHomeSectionEnabled('tickets_grid') && (
       <main ref={ticketSectionRef} className="public-ticket-section container mx-auto px-4 py-8 pb-24 sm:py-12 sm:pb-28 lg:pb-12" style={getHomeSectionStyle('tickets_grid')}>
         {showPurchaseProgress && (
-        <section className="public-reveal mb-6 rounded-2xl border border-cyan-300/45 bg-white/90 p-4 shadow-lg shadow-cyan-200/40">
+        <section className="public-reveal mb-6 overflow-hidden rounded-[2rem] border border-cyan-300/45 bg-[linear-gradient(135deg,_rgba(255,255,255,0.95),_rgba(240,249,255,0.92)_42%,_rgba(236,254,255,0.88))] p-5 shadow-[0_24px_70px_rgba(103,232,249,0.12)]">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-base font-black text-cyan-900">Progresso da compra</h3>
             <span className="rounded-full border border-cyan-300/55 bg-cyan-50 px-3 py-1 text-xs font-bold uppercase tracking-[0.1em] text-cyan-800">
@@ -1168,9 +1173,12 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-3 lg:items-start">
           <section className="relative z-20 lg:col-span-2">
             <div className="relative z-30 mb-6 flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-2xl font-black tracking-tight text-slate-800">Escolha seus ingressos</h2>
+              <div>
+                <p className="text-xs font-bold uppercase tracking-[0.18em] text-cyan-700">Curadoria oficial</p>
+                <h2 className="text-2xl font-black tracking-tight text-slate-800 sm:text-3xl">Escolha a experiência que sua família vai lembrar por muitos anos.</h2>
+              </div>
               <div className="flex w-full flex-wrap items-center gap-3 lg:w-auto">
-                <div className="w-full rounded-xl border border-cyan-300/50 bg-white/95 px-4 py-3 text-sm text-cyan-900 shadow-lg sm:min-w-[300px] lg:w-auto">
+                <div className="w-full rounded-[1.4rem] border border-cyan-300/50 bg-white/95 px-4 py-3 text-sm text-cyan-900 shadow-[0_20px_60px_rgba(103,232,249,0.12)] sm:min-w-[300px] lg:w-auto">
                   <div className="flex min-w-0 items-center justify-between gap-2">
                     <label className="whitespace-nowrap text-xs font-semibold uppercase tracking-wide text-cyan-800">Data da visita</label>
                     <button
@@ -1196,7 +1204,7 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
                 <select
                   value={selectedCategory}
                   onChange={(e) => setSelectedCategory(e.target.value)}
-                  className="w-full rounded-xl border border-cyan-300/50 bg-white/90 px-3 py-2 text-sm font-semibold text-cyan-900 shadow-lg outline-none ring-cyan-300 transition focus:ring sm:w-auto"
+                  className="w-full rounded-[1.2rem] border border-cyan-300/50 bg-white/90 px-4 py-3 text-sm font-semibold text-cyan-900 shadow-[0_20px_60px_rgba(103,232,249,0.1)] outline-none ring-cyan-300 transition focus:ring sm:w-auto"
                 >
                   {categories.map((category) => (
                     <option key={category} value={category}>
@@ -1227,7 +1235,7 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
                 {filteredTickets.map((ticket) => (
                   <article
                     key={ticket.id}
-                    className="ticket-card group rounded-2xl border border-cyan-300/40 bg-white/90 p-4 shadow-xl shadow-cyan-200/50 transition hover:-translate-y-0.5 hover:border-cyan-200/45"
+                    className="ticket-card group overflow-hidden rounded-[2rem] border border-cyan-300/40 bg-[linear-gradient(180deg,_rgba(255,255,255,0.95),_rgba(240,249,255,0.88))] p-4 shadow-[0_24px_90px_rgba(103,232,249,0.15)] transition hover:-translate-y-1 hover:border-cyan-200/45 hover:shadow-[0_30px_100px_rgba(34,211,238,0.18)]"
                   >
                     {(() => {
                       const imageFitClass = ticket.imageFit === 'COVER' ? 'object-cover' : 'object-contain';
@@ -1237,12 +1245,12 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
                       <button
                         type="button"
                         onClick={() => openTicketModal(ticket)}
-                        className="relative mb-4 block w-full overflow-hidden rounded-xl border border-cyan-300/45 bg-[#211d74] text-left"
+                        className="relative mb-4 block w-full overflow-hidden rounded-[1.5rem] border border-cyan-300/45 bg-[#211d74] text-left"
                       >
                         <img
                           src={resolvePublicTicketImage(ticket.name, ticket.category, ticket.imageUrl) || ''}
                           alt={`Imagem promocional ${ticket.name}`}
-                          className={`h-44 w-full ${imageFitClass} object-center p-1 transition duration-500 group-hover:scale-105`}
+                          className={`h-48 w-full ${imageFitClass} object-center p-1 transition duration-700 group-hover:scale-105`}
                           loading="lazy"
                           decoding="async"
                           fetchPriority="low"
@@ -1255,6 +1263,9 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
                         />
                         <div className="absolute bottom-2 right-2 rounded-lg bg-cyan-950/75 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-cyan-50">
                           Oferta especial
+                        </div>
+                        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/75 to-transparent p-4">
+                          <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-cyan-100/85">Bilheteria oficial</p>
                         </div>
                       </button>
                     )}
@@ -1274,7 +1285,7 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
                             </span>
                           )}
                         </div>
-                        {ticket.description && <p className="mt-3 line-clamp-2 text-sm text-slate-700">{ticket.description}</p>}
+                        {ticket.description && <p className="mt-3 line-clamp-2 text-sm leading-relaxed text-slate-700">{ticket.description}</p>}
                         <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
                           <span className="text-emerald-700 font-semibold">Disponivel online</span>
                           {ticket.stock <= 30 && (
@@ -1292,17 +1303,20 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
 
                       <div className="w-full text-left sm:ml-2 sm:w-auto sm:text-right">
                         <div className="text-2xl font-black text-cyan-700 sm:text-3xl">R$ {ticket.price.toFixed(2)}</div>
+                        <p className="mt-1 text-xs font-semibold uppercase tracking-[0.14em] text-cyan-800/65">
+                          Passeio oficial
+                        </p>
                         <div className="mt-3 flex flex-col gap-2">
                           <button
                             onClick={() => openTicketModal(ticket)}
-                            className="w-full rounded-xl border border-cyan-300/70 bg-white px-4 py-2 text-xs font-black uppercase tracking-wide text-cyan-900 transition hover:bg-cyan-50 sm:w-auto"
+                            className="w-full rounded-2xl border border-cyan-300/70 bg-white px-4 py-2.5 text-xs font-black uppercase tracking-wide text-cyan-900 transition hover:bg-cyan-50 sm:w-auto"
                           >
                             Ver detalhes
                           </button>
                           <button
                             onClick={() => handleAddToCart(ticket)}
                             disabled={loadingOperationalStatus || !operationalStatus.isOpen}
-                            className="public-action w-full rounded-xl bg-cyan-400 px-4 py-2 font-bold text-slate-950 transition hover:bg-cyan-300 disabled:cursor-not-allowed disabled:bg-slate-300 sm:w-auto"
+                            className="public-action w-full rounded-2xl bg-gradient-to-r from-cyan-400 to-emerald-300 px-4 py-3 font-bold text-slate-950 transition hover:brightness-105 disabled:cursor-not-allowed disabled:bg-slate-300 sm:w-auto"
                           >
                             {operationalStatus.isOpen ? '+ Adicionar' : 'Indisponivel'}
                           </button>
@@ -1316,18 +1330,22 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
           </section>
 
           <aside ref={cartAsideRef} className="lg:col-span-1">
-            <div ref={cartPanelRef} className="public-cart-panel rounded-2xl border border-cyan-300/45 bg-white/95 p-6 shadow-2xl shadow-cyan-200/60 backdrop-blur-sm">
-              <h3 className="mb-4 text-xl font-black text-cyan-900">Seu carrinho</h3>
+            <div ref={cartPanelRef} className="public-cart-panel overflow-hidden rounded-[2rem] border border-cyan-300/45 bg-[linear-gradient(180deg,_rgba(255,255,255,0.96),_rgba(240,249,255,0.92))] p-6 shadow-[0_28px_90px_rgba(103,232,249,0.16)] backdrop-blur-sm">
+              <p className="text-xs font-bold uppercase tracking-[0.18em] text-cyan-700">Resumo da jornada</p>
+              <h3 className="mb-4 text-2xl font-black text-cyan-900">Seu carrinho</h3>
+              <p className="mb-4 text-sm leading-relaxed text-slate-700">
+                Cada item aqui é um passo a mais para um dia especial em família.
+              </p>
 
               {cart.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-cyan-200/35 py-8 text-center text-cyan-900/60">
+                <div className="rounded-[1.5rem] border border-dashed border-cyan-200/35 bg-white/65 py-10 text-center text-cyan-900/60">
                   Carrinho vazio
                 </div>
               ) : (
                 <>
                   <div className="mb-6 max-h-96 space-y-3 overflow-y-auto pr-1">
                     {cart.map((item) => (
-                      <div key={item.id} className="rounded-xl border border-cyan-200/45 bg-cyan-50/80 p-3">
+                      <div key={item.id} className="rounded-[1.4rem] border border-cyan-200/45 bg-white/75 p-4 shadow-sm shadow-cyan-100/40">
                         <div className="flex items-start justify-between">
                           <div className="flex-1">
                             <div className="font-bold text-cyan-900">{item.name}</div>
@@ -1356,16 +1374,21 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
                   </div>
 
                   <div className="mb-4 border-t border-cyan-300/45 pt-4">
-                    <div className="flex items-center justify-between text-2xl font-black">
-                      <span className="text-cyan-900">Total:</span>
-                      <span className="text-cyan-700">R$ {total.toFixed(2)}</span>
+                    <div className="rounded-[1.5rem] border border-cyan-300/40 bg-[linear-gradient(135deg,_rgba(8,33,59,0.94),_rgba(7,18,34,0.94))] px-5 py-4 shadow-[0_18px_50px_rgba(8,33,59,0.2)]">
+                      <div className="flex items-center justify-between text-2xl font-black">
+                        <span className="text-cyan-50">Total</span>
+                        <span className="text-cyan-200">R$ {total.toFixed(2)}</span>
+                      </div>
+                      <p className="mt-2 text-xs font-semibold uppercase tracking-[0.18em] text-cyan-100/75">
+                        Compra oficial com confirmação imediata
+                      </p>
                     </div>
                   </div>
 
                   <button
                     onClick={handleCheckout}
                     disabled={loadingOperationalStatus || !operationalStatus.isOpen}
-                    className="w-full rounded-xl bg-emerald-400 py-4 text-lg font-black text-emerald-950 transition hover:bg-emerald-300"
+                    className="w-full rounded-2xl bg-gradient-to-r from-emerald-400 via-cyan-400 to-sky-400 py-4 text-lg font-black text-slate-950 transition hover:brightness-105"
                   >
                     {checkoutCtaLabel}
                   </button>

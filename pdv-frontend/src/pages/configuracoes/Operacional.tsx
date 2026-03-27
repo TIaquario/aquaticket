@@ -1,5 +1,7 @@
 ﻿import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
+import { API_BASE_URL } from '../../lib/apiBase';
+import { CenteredNotice } from '../../components/CenteredNotice';
 
 interface OperationalSettings {
   openingTime: string;
@@ -76,7 +78,7 @@ export function Operacional() {
   const [newBlockedDatePdv, setNewBlockedDatePdv] = useState('');
   const [newBlockedDateSite, setNewBlockedDateSite] = useState('');
 
-  const api = 'http://localhost:3000';
+  const api = API_BASE_URL;
   const authHeaders = useMemo<Record<string, string> | null>(
     () => (token ? { Authorization: `Bearer ${token}` } : null),
     [token]
@@ -225,17 +227,7 @@ export function Operacional() {
         </p>
       </div>
 
-      {notice && (
-        <div
-          className={`rounded-lg px-4 py-3 text-sm font-medium ${
-            notice.type === 'success'
-              ? 'bg-green-50 text-green-800 border border-green-200'
-              : 'bg-red-50 text-red-800 border border-red-200'
-          }`}
-        >
-          {notice.text}
-        </div>
-      )}
+      <CenteredNotice notice={notice} />
 
       <section className={card}>
         <div className="overflow-x-auto pb-1">
@@ -454,4 +446,5 @@ export function Operacional() {
     </div>
   );
 }
+
 

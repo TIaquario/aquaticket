@@ -2,6 +2,7 @@
 import { useAuth } from '../contexts/AuthContext';
 import { PrintModal } from '../components/PrintModal';
 import type { PrintModalRef } from '../components/PrintModal';
+import { API_BASE_URL } from '../lib/apiBase';
 
 interface Ticket {
   id: string;
@@ -54,7 +55,7 @@ export function Cortesia() {
   useEffect(() => {
     if (!token) return;
 
-    fetch('http://localhost:3000/ticket-categories', {
+    fetch(`${API_BASE_URL}/ticket-categories`, {
       headers: { Authorization: `Bearer ${token}` },
     })
       .then((res) => res.json())
@@ -78,7 +79,7 @@ export function Cortesia() {
     setResult(null);
 
     try {
-      const response = await fetch('http://localhost:3000/cortesia', {
+      const response = await fetch(`${API_BASE_URL}/cortesia`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

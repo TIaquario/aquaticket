@@ -1,5 +1,7 @@
 ﻿import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
+import { API_BASE_URL } from '../../lib/apiBase';
+import { CenteredNotice } from '../../components/CenteredNotice';
 
 interface TicketConfig {
   id: string;
@@ -224,7 +226,7 @@ export function Ingressos() {
   const [channelFilter, setChannelFilter] = useState<'ALL' | 'PDV' | 'SITE' | 'BOTH' | 'NONE'>('ALL');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
 
-  const api = 'http://localhost:3000';
+  const api = API_BASE_URL;
   const authHeaders = useMemo<Record<string, string> | null>(
     () => (token ? { Authorization: `Bearer ${token}` } : null),
     [token]
@@ -815,17 +817,7 @@ export function Ingressos() {
         </p>
       </div>
 
-      {notice && (
-        <div
-          className={`rounded-lg px-4 py-3 text-sm font-medium ${
-            notice.type === 'success'
-              ? 'bg-green-50 text-green-800 border border-green-200'
-              : 'bg-red-50 text-red-800 border border-red-200'
-          }`}
-        >
-          {notice.text}
-        </div>
-      )}
+      <CenteredNotice notice={notice} />
 
       <section className={card}>
         <div className="overflow-x-auto pb-1">
@@ -925,7 +917,7 @@ export function Ingressos() {
             </select>
           </div>
           <div>
-            <label className={label}>Preco (R$)*</label>
+            <label className={label}>Preço (R$)*</label>
             <input className={input} type="number" min={0} step="0.01" value={newTicket.price} onChange={(e) => setNewTicket({ ...newTicket, price: Number(e.target.value) })} />
           </div>
           <div>
@@ -1169,7 +1161,7 @@ export function Ingressos() {
                   </select>
                 </div>
                 <div>
-                  <label className={label}>Preco (R$)</label>
+                  <label className={label}>Preço (R$)</label>
                   <input className={input} type="number" min={0} step="0.01" value={ticket.price} onChange={(e) => patchTicket(ticket.id, 'price', Number(e.target.value))} />
                 </div>
                 <div>
@@ -1292,7 +1284,7 @@ export function Ingressos() {
                     </select>
                   </div>
                   <div>
-                    <label className={label}>Preco</label>
+                    <label className={label}>Preço</label>
                     <input
                       className={input}
                       type="number"
@@ -1383,7 +1375,7 @@ export function Ingressos() {
                         </select>
                       </div>
                       <div>
-                        <label className={label}>Preco</label>
+                        <label className={label}>Preço</label>
                         <input
                           className={input}
                           type="number"
@@ -1575,6 +1567,7 @@ export function Ingressos() {
     </div>
   );
 }
+
 
 
 

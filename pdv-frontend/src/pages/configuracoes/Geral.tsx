@@ -2,13 +2,14 @@
 import { useAuth } from '../../contexts/AuthContext';
 import { API_BASE_URL } from '../../lib/apiBase';
 import { saveBrandProfileFromCompany } from '../../constants/brandPrint';
+import { CenteredNotice } from '../../components/CenteredNotice';
 
 type TaxRegime = 'SIMPLES_NACIONAL' | 'LUCRO_PRESUMIDO' | 'LUCRO_REAL' | 'MEI';
 type FiscalEnv = 'PRODUCAO' | 'HOMOLOGACAO';
 
 type Notice = { type: 'success' | 'error'; text: string } | null;
 type GeralTab = 'empresa' | 'fiscal' | 'site';
-type SiteSubTab = 'tema' | 'layout' | 'midia' | 'conteudo' | 'marketing' | 'avancado';
+type SiteSubTab = 'tema' | 'layout' | 'midia' | 'comprador' | 'conteudo' | 'marketing' | 'avancado';
 
 interface CompanySettings {
   tradeName: string;
@@ -208,6 +209,27 @@ interface PublicSiteTheme {
     refundText: string;
     usageTitle: string;
     usageText: string;
+  };
+  buyerScreen: {
+    logoUrl: string;
+    logoHeight: number;
+    waitingEyebrow: string;
+    waitingTitle: string;
+    waitingHighlight: string;
+    waitingBadge: string;
+    waitingHeadline: string;
+    waitingDescription: string;
+    waitingSideEyebrow: string;
+    waitingSideTitle: string;
+    waitingSideHighlight: string;
+    waitingSideDescription: string;
+    mediaItems: Array<{
+      type: 'video' | 'image';
+      url: string;
+      posterUrl: string;
+      title: string;
+      caption: string;
+    }>;
   };
 }
 
@@ -520,6 +542,52 @@ const emptyPublicSiteTheme: PublicSiteTheme = {
     usageTitle: 'Regras de uso do ingresso',
     usageText:
       'O ingresso e pessoal e pode exigir comprovacao para meia entrada ou gratuidade. Chegue com antecedencia para melhor fluxo de acesso.',
+  },
+  buyerScreen: {
+    logoUrl: '',
+    logoHeight: 44,
+    waitingEyebrow: 'Tela do comprador',
+    waitingTitle: 'Aguardando',
+    waitingHighlight: 'novo pedido.',
+    waitingBadge: 'Uma lembrança especial, começando aqui!',
+    waitingHeadline: 'Cada passeio em família vira uma lembrança inesquecível.',
+    waitingDescription:
+      'Quando o caixa enviar a venda, esta tela mostrará a confirmação do próximo momento especial da sua família.',
+    waitingSideEyebrow: 'Esperando a próxima história',
+    waitingSideTitle: 'Um convite',
+    waitingSideHighlight: 'para sonhar.',
+    waitingSideDescription:
+      'Enquanto a próxima venda não chega, a tela do comprador já prepara o clima do passeio com imagens e vídeos que despertam expectativa, encanto e memória afetiva.',
+    mediaItems: [
+      {
+        type: 'video',
+        url: '/customer-screen/hero-1.mp4',
+        posterUrl: '/customer-screen/promo-meia-geral.png',
+        title: 'Um mundo azul esperando pela próxima família.',
+        caption: 'Imagens em movimento para transformar a espera em expectativa.',
+      },
+      {
+        type: 'video',
+        url: '/customer-screen/hero-2.mp4',
+        posterUrl: '/customer-screen/promo-meia-professores.png',
+        title: 'A próxima lembrança começa antes mesmo da compra.',
+        caption: 'Luz, profundidade e atmosfera para encantar ainda na tela de espera.',
+      },
+      {
+        type: 'image',
+        url: '/customer-screen/promo-meia-geral.png',
+        posterUrl: '',
+        title: 'Cada detalhe prepara um momento especial.',
+        caption: 'A espera também pode emocionar e valorizar a experiência.',
+      },
+      {
+        type: 'image',
+        url: '/customer-screen/promo-meia-professores.png',
+        posterUrl: '',
+        title: 'Um convite visual para viver algo memorável.',
+        caption: 'Uma apresentação forte, limpa e pronta para surpreender.',
+      },
+    ],
   },
 };
 
@@ -1207,6 +1275,7 @@ export function Geral() {
     { id: 'tema', label: 'Visual' },
     { id: 'layout', label: 'Estrutura' },
     { id: 'midia', label: 'Mídia' },
+    { id: 'comprador', label: 'Tela do comprador' },
     { id: 'conteudo', label: 'Textos' },
     { id: 'marketing', label: 'Conversão' },
     { id: 'avancado', label: 'Técnico' },
@@ -1226,6 +1295,11 @@ export function Geral() {
       title: 'Arquivos visuais',
       description: 'Hero, banners promocionais e imagens de apoio. Vídeo fica no Hero; banners usam somente imagem.',
       tone: 'border-fuchsia-200 bg-fuchsia-50 text-fuchsia-950',
+    },
+    comprador: {
+      title: 'Tela do comprador',
+      description: 'Mensagens da segunda tela, vitrine de espera com imagens ou vídeos e experiência visual de confirmação no PDV.',
+      tone: 'border-teal-200 bg-teal-50 text-teal-950',
     },
     conteudo: {
       title: 'Textos e mensagens',
@@ -1330,7 +1404,7 @@ export function Geral() {
 
   const undoHeroExperiencePreset = () => {
     if (!heroPresetUndoRef.current) {
-      notify('error', 'Nao ha alteracao de preset para desfazer.');
+      notify('error', 'Não há alteração de preset para desfazer.');
       return;
     }
     setPublicSiteTheme(heroPresetUndoRef.current);
@@ -1626,7 +1700,7 @@ export function Geral() {
   const uploadThemeVideoFile = (file: File, onProgress?: (percent: number) => void): Promise<string> => {
     return new Promise((resolve, reject) => {
       if (!authHeaders?.Authorization) {
-        reject(new Error('Sessao expirada. Faca login novamente.'));
+        reject(new Error('Sessão expirada. Faça login novamente.'));
         return;
       }
 
@@ -1783,6 +1857,107 @@ export function Geral() {
     }
   };
 
+  const handleBuyerScreenMediaUpload = async (index: number, file: File | null) => {
+    if (!file) return;
+    const fieldKey = `buyer-media:${index}`;
+    setUploadingField(fieldKey);
+    setUploadProgressByField((prev) => ({ ...prev, [fieldKey]: 0 }));
+    try {
+      let value = '';
+      if (isLikelyVideoFile(file)) {
+        value = await uploadThemeVideoFile(file, (percent) => {
+          setUploadProgressByField((prev) => ({ ...prev, [fieldKey]: percent }));
+        });
+      } else {
+        value = await compressImageToDataUrl(file);
+      }
+
+      setPublicSiteTheme((prev) => {
+        const next = [...prev.buyerScreen.mediaItems];
+        next[index] = {
+          ...next[index],
+          type: isLikelyVideoFile(file) ? 'video' : 'image',
+          url: value,
+        };
+        return {
+          ...prev,
+          buyerScreen: {
+            ...prev.buyerScreen,
+            mediaItems: next,
+          },
+        };
+      });
+      notify('success', 'Mídia da tela do comprador carregada. Agora clique em salvar tema do site.');
+    } catch (error: unknown) {
+      notify('error', `Falha no upload da mídia da tela do comprador: ${getErrorMessage(error)}`);
+    } finally {
+      setUploadProgressByField((prev) => {
+        const next = { ...prev };
+        delete next[fieldKey];
+        return next;
+      });
+      setUploadingField(null);
+    }
+  };
+
+  const handleBuyerScreenPosterUpload = async (index: number, file: File | null) => {
+    if (!file) return;
+    const fieldKey = `buyer-poster:${index}`;
+    setUploadingField(fieldKey);
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      setPublicSiteTheme((prev) => {
+        const next = [...prev.buyerScreen.mediaItems];
+        next[index] = {
+          ...next[index],
+          posterUrl: dataUrl,
+        };
+        return {
+          ...prev,
+          buyerScreen: {
+            ...prev.buyerScreen,
+            mediaItems: next,
+          },
+        };
+      });
+      notify('success', 'Poster da tela do comprador carregado. Agora clique em salvar tema do site.');
+    } catch (error: unknown) {
+      notify('error', `Falha no upload do poster: ${getErrorMessage(error)}`);
+    } finally {
+      setUploadingField(null);
+    }
+  };
+
+  const handleBuyerScreenLogoUpload = async (file: File | null) => {
+    if (!file) return;
+    setUploadingField('buyer-logo');
+    try {
+      const mime = String(file.type || '').toLowerCase();
+      const fileName = String(file.name || '').toLowerCase();
+      const isSvg = mime === 'image/svg+xml' || fileName.endsWith('.svg');
+      const isImage = mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(fileName);
+
+      if (!isImage) {
+        throw new Error('Selecione uma imagem válida para a logo da tela do comprador.');
+      }
+
+      const dataUrl = isSvg ? await readFileAsDataUrl(file) : await compressImageToDataUrl(file);
+
+      setPublicSiteTheme((prev) => ({
+        ...prev,
+        buyerScreen: {
+          ...prev.buyerScreen,
+          logoUrl: dataUrl,
+        },
+      }));
+      notify('success', 'Logo da tela do comprador carregada. Agora clique em salvar tema do site.');
+    } catch (error: unknown) {
+      notify('error', `Falha no upload da logo da tela do comprador: ${getErrorMessage(error)}`);
+    } finally {
+      setUploadingField(null);
+    }
+  };
+
   const restorePremiumContentDefaults = () => {
     setPublicSiteTheme((prev) => ({
       ...prev,
@@ -1866,6 +2041,23 @@ export function Geral() {
               ...prev.googleAds,
               ...(data.googleAds || {}),
               enabled: Boolean(data.googleAds?.enabled ?? prev.googleAds.enabled),
+            },
+            buyerScreen: {
+              ...prev.buyerScreen,
+              ...(data.buyerScreen || {}),
+              mediaItems:
+                Array.isArray(data.buyerScreen?.mediaItems) && data.buyerScreen.mediaItems.length > 0
+                  ? data.buyerScreen.mediaItems
+                      .map((item: any) => ({
+                        type: item?.type === 'image' ? 'image' : 'video',
+                        url: String(item?.url || '').trim(),
+                        posterUrl: String(item?.posterUrl || '').trim(),
+                        title: String(item?.title || '').trim(),
+                        caption: String(item?.caption || '').trim(),
+                      }))
+                      .filter((item: any) => item.url)
+                      .slice(0, 8)
+                  : prev.buyerScreen.mediaItems,
             },
             homeSections: normalizeHomeSections(
               Array.isArray(data.homeSections) && data.homeSections.length > 0 ? data.homeSections : prev.homeSections
@@ -2090,17 +2282,7 @@ export function Geral() {
         </div>
       </div>
 
-      {notice && (
-        <div
-          className={`rounded-lg px-4 py-3 text-sm font-medium ${
-            notice.type === 'success'
-              ? 'bg-green-50 text-green-800 border border-green-200'
-              : 'bg-red-50 text-red-800 border border-red-200'
-          }`}
-        >
-          {notice.text}
-        </div>
-      )}
+      <CenteredNotice notice={notice} />
 
       <section className={card}>
         <div className="overflow-x-auto pb-1">
@@ -3642,6 +3824,343 @@ export function Geral() {
           </div>
           )}
 
+          {activeSiteSubTab === 'comprador' && (
+          <div className="space-y-4">
+            <section className="rounded-2xl border border-teal-200 bg-white p-4 shadow-sm">
+              <div className="mb-4">
+                <h3 className="text-base font-semibold text-teal-950">Logo da tela do comprador</h3>
+                <p className="text-sm text-slate-600">
+                  Essa logo aparece na tela de espera do comprador. Recomendado: arquivo branco, transparente e horizontal.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div className="md:col-span-2">
+                  <TicketImageField
+                    title="Logo da tela do comprador"
+                    value={publicSiteTheme.buyerScreen.logoUrl}
+                    uploading={uploadingField === 'buyer-logo'}
+                    accept="image/*"
+                    previewMode="contain"
+                    previewFrameClassName="bg-[radial-gradient(circle_at_top,#1e3a5f_0%,#0f172a_58%,#020617_100%)]"
+                    previewImageClassName="p-2"
+                    onChange={(value) =>
+                      setPublicSiteTheme((prev) => ({
+                        ...prev,
+                        buyerScreen: {
+                          ...prev.buyerScreen,
+                          logoUrl: value,
+                        },
+                      }))
+                    }
+                    onUpload={(file) => handleBuyerScreenLogoUpload(file)}
+                    onRemove={() =>
+                      setPublicSiteTheme((prev) => ({
+                        ...prev,
+                        buyerScreen: {
+                          ...prev.buyerScreen,
+                          logoUrl: '',
+                        },
+                      }))
+                    }
+                    removeLabel="Remover logo"
+                  />
+                </div>
+                <div>
+                  <label className={label}>Tamanho da logo</label>
+                  <input
+                    type="range"
+                    min={20}
+                    max={96}
+                    step={2}
+                    value={publicSiteTheme.buyerScreen.logoHeight || 44}
+                    onChange={(e) =>
+                      setPublicSiteTheme((prev) => ({
+                        ...prev,
+                        buyerScreen: {
+                          ...prev.buyerScreen,
+                          logoHeight: Number(e.target.value) || 44,
+                        },
+                      }))
+                    }
+                    className="w-full accent-cyan-600"
+                  />
+                  <p className="mt-1 text-xs text-slate-500">
+                    Altura atual: {publicSiteTheme.buyerScreen.logoHeight || 44}px
+                  </p>
+                </div>
+              </div>
+            </section>
+
+            <section className="rounded-2xl border border-teal-200 bg-teal-50 p-4 shadow-sm">
+              <div className="mb-4">
+                <h3 className="text-base font-semibold text-teal-950">Mensagens da tela do comprador</h3>
+                <p className="text-sm text-slate-600">
+                  Ajuste os textos da tela de espera da segunda tela do PDV. Essa configuração controla a experiência enquanto o comprador aguarda o próximo pedido.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div>
+                  <label className={label}>Eyebrow principal</label>
+                  <input
+                    className={input}
+                    value={publicSiteTheme.buyerScreen.waitingEyebrow}
+                    onChange={(e) => setPublicSiteTheme((prev) => ({ ...prev, buyerScreen: { ...prev.buyerScreen, waitingEyebrow: e.target.value } }))}
+                  />
+                </div>
+                <div>
+                  <label className={label}>Badge emocional</label>
+                  <input
+                    className={input}
+                    value={publicSiteTheme.buyerScreen.waitingBadge}
+                    onChange={(e) => setPublicSiteTheme((prev) => ({ ...prev, buyerScreen: { ...prev.buyerScreen, waitingBadge: e.target.value } }))}
+                  />
+                </div>
+                <div>
+                  <label className={label}>Título principal</label>
+                  <input
+                    className={input}
+                    value={publicSiteTheme.buyerScreen.waitingTitle}
+                    onChange={(e) => setPublicSiteTheme((prev) => ({ ...prev, buyerScreen: { ...prev.buyerScreen, waitingTitle: e.target.value } }))}
+                  />
+                </div>
+                <div>
+                  <label className={label}>Destaque do título</label>
+                  <input
+                    className={input}
+                    value={publicSiteTheme.buyerScreen.waitingHighlight}
+                    onChange={(e) => setPublicSiteTheme((prev) => ({ ...prev, buyerScreen: { ...prev.buyerScreen, waitingHighlight: e.target.value } }))}
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className={label}>Frase principal</label>
+                  <input
+                    className={input}
+                    value={publicSiteTheme.buyerScreen.waitingHeadline}
+                    onChange={(e) => setPublicSiteTheme((prev) => ({ ...prev, buyerScreen: { ...prev.buyerScreen, waitingHeadline: e.target.value } }))}
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className={label}>Descrição da espera</label>
+                  <textarea
+                    className={input}
+                    rows={3}
+                    value={publicSiteTheme.buyerScreen.waitingDescription}
+                    onChange={(e) => setPublicSiteTheme((prev) => ({ ...prev, buyerScreen: { ...prev.buyerScreen, waitingDescription: e.target.value } }))}
+                  />
+                </div>
+                <div>
+                  <label className={label}>Eyebrow lateral</label>
+                  <input
+                    className={input}
+                    value={publicSiteTheme.buyerScreen.waitingSideEyebrow}
+                    onChange={(e) => setPublicSiteTheme((prev) => ({ ...prev, buyerScreen: { ...prev.buyerScreen, waitingSideEyebrow: e.target.value } }))}
+                  />
+                </div>
+                <div>
+                  <label className={label}>Título lateral</label>
+                  <input
+                    className={input}
+                    value={publicSiteTheme.buyerScreen.waitingSideTitle}
+                    onChange={(e) => setPublicSiteTheme((prev) => ({ ...prev, buyerScreen: { ...prev.buyerScreen, waitingSideTitle: e.target.value } }))}
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className={label}>Destaque lateral</label>
+                  <input
+                    className={input}
+                    value={publicSiteTheme.buyerScreen.waitingSideHighlight}
+                    onChange={(e) => setPublicSiteTheme((prev) => ({ ...prev, buyerScreen: { ...prev.buyerScreen, waitingSideHighlight: e.target.value } }))}
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className={label}>Descrição lateral</label>
+                  <textarea
+                    className={input}
+                    rows={3}
+                    value={publicSiteTheme.buyerScreen.waitingSideDescription}
+                    onChange={(e) => setPublicSiteTheme((prev) => ({ ...prev, buyerScreen: { ...prev.buyerScreen, waitingSideDescription: e.target.value } }))}
+                  />
+                </div>
+              </div>
+            </section>
+
+            <section className="rounded-2xl border border-teal-200 bg-white p-4 shadow-sm">
+              <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-semibold text-teal-950">Mídias da tela de espera</h3>
+                  <p className="text-sm text-slate-600">
+                    Cadastre vídeos ou imagens chamativas para a rotação automática. Use URLs como <code>/customer-screen/hero-1.mp4</code> ou arquivos públicos do sistema.
+                  </p>
+                </div>
+                <div className="rounded-full border border-teal-200 bg-teal-50 px-3 py-1 text-xs font-semibold text-teal-800">
+                  Até 8 mídias
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                {publicSiteTheme.buyerScreen.mediaItems.map((item, index) => (
+                  <div key={`buyer-screen-media-${index}`} className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                    <div className="mb-3 flex items-center justify-between gap-3">
+                      <div className="text-sm font-semibold text-slate-900">Mídia {index + 1}</div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPublicSiteTheme((prev) => ({
+                            ...prev,
+                            buyerScreen: {
+                              ...prev.buyerScreen,
+                              mediaItems: prev.buyerScreen.mediaItems.filter((_, mediaIndex) => mediaIndex !== index),
+                            },
+                          }))
+                        }
+                        className="rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                      >
+                        Remover
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      <div>
+                        <label className={label}>Tipo</label>
+                        <select
+                          className={input}
+                          value={item.type}
+                          onChange={(e) =>
+                            setPublicSiteTheme((prev) => {
+                              const next = [...prev.buyerScreen.mediaItems];
+                              next[index] = { ...next[index], type: e.target.value === 'image' ? 'image' : 'video' };
+                              return { ...prev, buyerScreen: { ...prev.buyerScreen, mediaItems: next } };
+                            })
+                          }
+                        >
+                          <option value="video">Vídeo</option>
+                          <option value="image">Imagem</option>
+                        </select>
+                      </div>
+                      <div className="md:col-span-2">
+                        <TicketImageField
+                          title="Arquivo da mídia"
+                          value={item.url}
+                          uploading={uploadingField === `buyer-media:${index}`}
+                          progress={uploadProgressByField[`buyer-media:${index}`]}
+                          accept="image/*,video/*"
+                          allowVideoUpload
+                          onRemove={() =>
+                            setPublicSiteTheme((prev) => {
+                              const next = [...prev.buyerScreen.mediaItems];
+                              next[index] = { ...next[index], url: '' };
+                              return { ...prev, buyerScreen: { ...prev.buyerScreen, mediaItems: next } };
+                            })
+                          }
+                          removeLabel="Remover mídia"
+                          onChange={(value) =>
+                            setPublicSiteTheme((prev) => {
+                              const next = [...prev.buyerScreen.mediaItems];
+                              next[index] = { ...next[index], url: value };
+                              return { ...prev, buyerScreen: { ...prev.buyerScreen, mediaItems: next } };
+                            })
+                          }
+                          onUpload={(file) => handleBuyerScreenMediaUpload(index, file)}
+                        />
+                      </div>
+                      {item.type === 'video' && (
+                      <div className="md:col-span-2">
+                        <TicketImageField
+                          title="Poster do vídeo"
+                          value={item.posterUrl}
+                          uploading={uploadingField === `buyer-poster:${index}`}
+                          accept="image/*"
+                          onRemove={() =>
+                            setPublicSiteTheme((prev) => {
+                              const next = [...prev.buyerScreen.mediaItems];
+                              next[index] = { ...next[index], posterUrl: '' };
+                              return { ...prev, buyerScreen: { ...prev.buyerScreen, mediaItems: next } };
+                            })
+                          }
+                          removeLabel="Remover poster"
+                          onChange={(value) =>
+                            setPublicSiteTheme((prev) => {
+                              const next = [...prev.buyerScreen.mediaItems];
+                              next[index] = { ...next[index], posterUrl: value };
+                              return { ...prev, buyerScreen: { ...prev.buyerScreen, mediaItems: next } };
+                            })
+                          }
+                          onUpload={(file) => handleBuyerScreenPosterUpload(index, file)}
+                        />
+                      </div>
+                      )}
+                      <div>
+                        <label className={label}>Título da mídia</label>
+                        <input
+                          className={input}
+                          value={item.title}
+                          onChange={(e) =>
+                            setPublicSiteTheme((prev) => {
+                              const next = [...prev.buyerScreen.mediaItems];
+                              next[index] = { ...next[index], title: e.target.value };
+                              return { ...prev, buyerScreen: { ...prev.buyerScreen, mediaItems: next } };
+                            })
+                          }
+                        />
+                      </div>
+                      <div className="md:col-span-2">
+                        <label className={label}>Legenda</label>
+                        <input
+                          className={input}
+                          value={item.caption}
+                          onChange={(e) =>
+                            setPublicSiteTheme((prev) => {
+                              const next = [...prev.buyerScreen.mediaItems];
+                              next[index] = { ...next[index], caption: e.target.value };
+                              return { ...prev, buyerScreen: { ...prev.buyerScreen, mediaItems: next } };
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-4 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPublicSiteTheme((prev) => ({
+                      ...prev,
+                      buyerScreen: {
+                        ...prev.buyerScreen,
+                        mediaItems: [
+                          ...prev.buyerScreen.mediaItems,
+                          { type: 'image' as const, url: '', posterUrl: '', title: '', caption: '' },
+                        ].slice(0, 8),
+                      },
+                    }))
+                  }
+                  disabled={publicSiteTheme.buyerScreen.mediaItems.length >= 8}
+                  className="rounded-md border border-teal-300 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Adicionar mídia
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPublicSiteTheme((prev) => ({
+                      ...prev,
+                      buyerScreen: {
+                        ...prev.buyerScreen,
+                        mediaItems: emptyPublicSiteTheme.buyerScreen.mediaItems.map((item) => ({ ...item })),
+                      },
+                    }))
+                  }
+                  className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Restaurar mídias padrão
+                </button>
+              </div>
+            </section>
+          </div>
+          )}
+
           {activeSiteSubTab === 'conteudo' && (
           <div className="space-y-4">
             <div className="rounded-lg border border-cyan-200 bg-cyan-50 p-4">
@@ -4355,6 +4874,11 @@ function TicketImageField({
   progress,
   accept,
   allowVideoUpload,
+  previewMode,
+  previewFrameClassName,
+  previewImageClassName,
+  onRemove,
+  removeLabel,
   onChange,
   onUpload,
 }: {
@@ -4364,6 +4888,11 @@ function TicketImageField({
   progress?: number;
   accept?: string;
   allowVideoUpload?: boolean;
+  previewMode?: 'cover' | 'contain';
+  previewFrameClassName?: string;
+  previewImageClassName?: string;
+  onRemove?: () => void;
+  removeLabel?: string;
   onChange: (value: string) => void;
   onUpload: (file: File | null) => void;
 }) {
@@ -4373,10 +4902,24 @@ function TicketImageField({
     allowVideoUpload &&
     (String(value || '').trim().toLowerCase().startsWith('data:video/') ||
       /\.(mp4|webm|ogg|mov)(\?|#|$)/i.test(value || ''));
+  const mediaFitClass = previewMode === 'contain' ? 'object-contain' : 'object-cover';
+  const frameClassName = previewFrameClassName || 'bg-white';
+  const imageExtraClassName = previewImageClassName || '';
 
   return (
     <div>
-      <label className={labelClass}>{title}</label>
+      <div className="mb-1 flex items-center justify-between gap-3">
+        <label className={`${labelClass} mb-0`}>{title}</label>
+        {onRemove ? (
+          <button
+            type="button"
+            onClick={onRemove}
+            className="rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+          >
+            {removeLabel || 'Remover'}
+          </button>
+        ) : null}
+      </div>
       <input className={inputClass} value={value} onChange={(e) => onChange(e.target.value)} />
       {allowVideoUpload ? (
         <p className="mt-1 text-xs text-gray-500">
@@ -4384,7 +4927,15 @@ function TicketImageField({
         </p>
       ) : null}
       <div className="mt-2 flex flex-wrap items-center gap-3">
-        <input type="file" accept={accept || 'image/*'} className="text-xs text-gray-600" onChange={(e) => onUpload(e.target.files?.[0] || null)} />
+        <label className="inline-flex cursor-pointer items-center rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+          Selecionar arquivo
+          <input
+            type="file"
+            accept={accept || 'image/*'}
+            className="hidden"
+            onChange={(e) => onUpload(e.target.files?.[0] || null)}
+          />
+        </label>
         {uploading && (
           <span className="text-xs text-cyan-700 font-semibold">
             {typeof progress === 'number' ? `Enviando... ${progress}%` : 'Processando...'}
@@ -4398,13 +4949,18 @@ function TicketImageField({
       ) : null}
       {value &&
         (isVideo ? (
-          <video src={value} className="mt-2 h-16 w-28 rounded border border-gray-200 object-cover" muted playsInline />
+          <div className={`mt-2 flex h-20 w-32 items-center justify-center overflow-hidden rounded border border-gray-200 ${frameClassName}`}>
+            <video src={value} className={`h-full w-full ${mediaFitClass}`} muted playsInline />
+          </div>
         ) : (
-          <img src={value} alt={title} className="mt-2 h-16 w-28 rounded border border-gray-200 object-cover" />
+          <div className={`mt-2 flex h-20 w-32 items-center justify-center overflow-hidden rounded border border-gray-200 ${frameClassName}`}>
+            <img src={value} alt={title} className={`h-full w-full ${mediaFitClass} ${imageExtraClassName}`.trim()} />
+          </div>
         ))}
     </div>
   );
 }
+
 
 
 

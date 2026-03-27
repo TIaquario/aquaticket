@@ -1,9 +1,10 @@
-import { useState, useEffect, useRef } from 'react';
+﻿import { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { PrintModal } from './PrintModal';
 import type { PrintModalRef } from './PrintModal';
 import { hasPdvPermission, pdvPermissionDeniedMessage } from '../security/pdvPermissions';
 import { printPixReceipt, type PixReceiptPayload } from '../utils/pixReceiptPrint';
+import { API_BASE_URL } from '../lib/apiBase';
 import '../styles/UltimasVendas.css';
 
 interface TicketInstance {
@@ -138,7 +139,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
   const carregarPedidos = async () => {
     try {
       setLoading(true);
-      const response = await fetch('http://localhost:3000/orders/recent?limit=20&all=true', {
+      const response = await fetch(`${API_BASE_URL}/orders/recent?limit=20&all=true`, {
         headers: {
           'Authorization': `Bearer ${token}`,
         },
@@ -164,7 +165,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       const protocolEntries = await Promise.all(
         ordersWithCancellation.map(async (order) => {
           try {
-            const receiptResp = await fetch(`http://localhost:3000/orders/${order.id}/cancel-receipt`, {
+            const receiptResp = await fetch(`${API_BASE_URL}/orders/${order.id}/cancel-receipt`, {
               headers: {
                 Authorization: `Bearer ${token}`,
               },
@@ -205,7 +206,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       setReimprimindo(orderId);
 
       // Buscar dados do pedido
-      const response = await fetch(`http://localhost:3000/orders/${orderId}/reprint`, {
+      const response = await fetch(`${API_BASE_URL}/orders/${orderId}/reprint`, {
         headers: {
           'Authorization': `Bearer ${token}`,
         },
@@ -228,7 +229,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       console.log('TicketInstances do primeiro item:', mappedOrder.items[0]?.TicketInstance || mappedOrder.items[0]?.ticketInstances);
 
       // Registrar reimpressão
-      await fetch(`http://localhost:3000/orders/${orderId}/reprint`, {
+      await fetch(`${API_BASE_URL}/orders/${orderId}/reprint`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -251,7 +252,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
         });
       });
 
-      console.log('Tickets preparados para impress�o:', tickets);
+      console.log('Tickets preparados para impressão:', tickets);
       
       if (tickets.length === 0) {
         alert('Nenhum ingresso encontrado para reimprimir');
@@ -259,18 +260,18 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       }
       
       if (tickets.some((t) => !t.qrToken)) {
-        alert('Erro: alguns ingressos n�o t�m QR Code v�lido');
-        console.error('Tickets inv�lidos:', tickets);
+        alert('Erro: alguns ingressos não têm QR Code válido');
+        console.error('Tickets inválidos:', tickets);
         return;
       }
 
-      console.log('Dados para impress�o:', { orderId, tickets });
+      console.log('Dados para impressão:', { orderId, tickets });
       
-      // Configurar dados para impress�o
+      // Configurar dados para impressão
       setTicketsToPrint(tickets);
       setOrderIdToPrint(orderId);
       
-      // Disparar impress�o
+      // Disparar impressão
       setTimeout(() => {
         printModalRef.current?.handlePrint();
       }, 100);
@@ -288,7 +289,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       return;
     }
     try {
-      const response = await fetch(`http://localhost:3000/payment/pix/receipt/${orderId}`, {
+      const response = await fetch(`${API_BASE_URL}/payment/pix/receipt/${orderId}`, {
         headers: {
           Authorization: `Bearer ${token}`,
         },
@@ -300,7 +301,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
         return;
       }
       if (!data?.orderId) {
-        alert('Comprovante PIX n�o encontrado.');
+        alert('Comprovante PIX não encontrado.');
         return;
       }
       printPixReceipt(data);
@@ -413,13 +414,13 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       );
 
       if (!tefTxIds.length) {
-        alert('N�o h� transa��o TEF associada a este pedido.');
+        alert('Não há transação TEF associada a este pedido.');
         return;
       }
 
       const receipts: string[] = [];
       for (const txId of tefTxIds) {
-        const response = await fetch('http://localhost:3000/payment/tef/reprint', {
+        const response = await fetch(`${API_BASE_URL}/payment/tef/reprint`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -448,7 +449,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       return;
     }
     try {
-      const response = await fetch(`http://localhost:3000/orders/${orderId}/cancel-receipt`, {
+      const response = await fetch(`${API_BASE_URL}/orders/${orderId}/cancel-receipt`, {
         headers: {
           Authorization: `Bearer ${token}`,
         },
@@ -537,9 +538,9 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       setCancelFlow({
         financial: 'running',
         order: 'idle',
-        message: 'Etapa 1/2: cancelando financeiro (PIX/Cart�o)...',
+        message: 'Etapa 1/2: cancelando financeiro (PIX/Cartão)...',
       });
-      const response = await fetch(`http://localhost:3000/orders/${cancelTarget.id}/cancel`, {
+      const response = await fetch(`${API_BASE_URL}/orders/${cancelTarget.id}/cancel`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -559,9 +560,9 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
           setCancelFlow({
             financial: 'error',
             order: 'idle',
-            message: 'Senha gerencial inv�lida. Cancelamento bloqueado.',
+            message: 'Senha gerencial inválida. Cancelamento bloqueado.',
           });
-        } else if (lower.includes('financeir') || lower.includes('transa��o') || lower.includes('transacao')) {
+        } else if (lower.includes('financeir') || lower.includes('transação') || lower.includes('transacao')) {
           setCancelFlow({
             financial: 'error',
             order: 'idle',
@@ -647,7 +648,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
 
     try {
       setCancelingOrderId(cancelTarget.id);
-      const response = await fetch(`http://localhost:3000/orders/${cancelTarget.id}/cancel-items`, {
+      const response = await fetch(`${API_BASE_URL}/orders/${cancelTarget.id}/cancel-items`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -762,23 +763,42 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
     : { items: 0, units: 0, value: 0 };
 
   const hasPartialSelection = partialSelection.units > 0;
+  const paidCount = orders.filter((order) => order.status === 'PAID').length;
+  const canceledCount = orders.filter((order) => order.status === 'CANCELED').length;
 
   return (
     <div className="ultimas-vendas-overlay">
       <div className="ultimas-vendas-modal">
         <div className="modal-header">
-          <h2>Últimas Vendas</h2>
+          <div className="modal-header-copy">
+            <h2>Últimas Vendas</h2>
+            <p>Reimpressão, comprovantes e cancelamentos da operação recente.</p>
+          </div>
           <button className="close-btn" onClick={onClose}>
-            X
+            ×
           </button>
         </div>
 
         <div className="modal-content">
           {!loading && orders.length > 0 && (
-            <div className="mb-4 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+            <div className="ultimas-vendas-summary mb-4 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold">{orders.length} vendas recentes carregadas</span>
-                <span className="text-slate-500">Use esta tela para reimpressão, comprovantes e cancelamentos.</span>
+                <span className="text-slate-500">Priorize reimpressões e confira comprovantes antes de cancelar uma venda.</span>
+              </div>
+              <div className="ultimas-vendas-summary-grid">
+                <div className="ultimas-vendas-summary-card">
+                  <span className="ultimas-vendas-summary-label">Pagas</span>
+                  <strong>{paidCount}</strong>
+                </div>
+                <div className="ultimas-vendas-summary-card">
+                  <span className="ultimas-vendas-summary-label">Canceladas</span>
+                  <strong>{canceledCount}</strong>
+                </div>
+                <div className="ultimas-vendas-summary-card ultimas-vendas-summary-card-wide">
+                  <span className="ultimas-vendas-summary-label">Foco do operador</span>
+                  <strong>Ingressos, comprovantes e cancelamentos</strong>
+                </div>
               </div>
             </div>
           )}
@@ -805,6 +825,12 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
                       )}
                     </div>
                     <span className="order-date">{formatDate(order.createdAt)}</span>
+                  </div>
+
+                  <div className="order-context-strip">
+                    <span>Itens: {(order.items || []).reduce((acc, item) => acc + Number(item.quantity || 0), 0)}</span>
+                    <span>Pagamento: {isSplitPayment(order) ? 'Dividido' : getPaymentSummary(order)[0]?.label || '-'}</span>
+                    {order.user?.name && <span>Operador: {order.user.name}</span>}
                   </div>
 
                   <div className="order-items">
@@ -1126,3 +1152,4 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
     </div>
   );
 }
+

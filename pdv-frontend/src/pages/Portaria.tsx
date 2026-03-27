@@ -582,9 +582,14 @@ export function Portaria() {
 
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
-      <header className={card}>
-        <h1 className="text-2xl font-bold text-slate-900">Portaria</h1>
-        <p className="text-sm text-slate-600">Validação de ingressos em tempo real com leitura de QR Code.</p>
+      <header className={`${card} space-y-3`}>
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">Portaria</h1>
+          <p className="text-sm text-slate-600">Validação de ingressos em tempo real com leitura de QR Code.</p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
+          Use esta tela para validar a entrada, acompanhar o último check-in e monitorar a saúde do terminal.
+        </div>
       </header>
 
       {criticalNotice && (
@@ -598,8 +603,8 @@ export function Portaria() {
       )}
 
       <main className="max-w-6xl mx-auto space-y-4">
-        <section className={card}>
-          <p className="mb-3 text-sm text-slate-600">
+        <section className={`${card} space-y-3`}>
+          <p className="text-sm text-slate-600">
             Use <strong>Operação</strong> para leitura contínua, <strong>Último Check-in</strong> para conferência imediata e <strong>Monitoramento</strong> para saúde do terminal.
           </p>
           <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
@@ -635,8 +640,11 @@ export function Portaria() {
               </div>
             </section>
 
-            <section className={card}>
-              <h3 className="text-sm font-semibold text-slate-900 mb-3">Resultado da leitura</h3>
+            <section className={`${card} space-y-3`}>
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">Resultado da leitura</h3>
+                <p className="text-sm text-slate-500 mt-1">Acompanhe o ritmo da operação, os erros de leitura e o último retorno recebido.</p>
+              </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
                   <p className="text-xs uppercase text-emerald-700 font-semibold">Visitantes validados (sessão)</p>
@@ -672,9 +680,12 @@ export function Portaria() {
               </div>
             </section>
 
-            <section className={card}>
+            <section className={`${card} space-y-3`}>
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                <label className="block text-sm font-semibold text-slate-700">Leitor QR</label>
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700">Leitor QR</label>
+                  <p className="text-sm text-slate-500 mt-1">Use câmera, foto ou leitor com foco automático no campo.</p>
+                </div>
                 <div className="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
                   {!cameraOpen ? (
                     <button
@@ -753,7 +764,7 @@ export function Portaria() {
               </div>
               <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600">
                 <p>O campo mantém foco automático para leitura contínua.</p>
-                <p className="mt-1">Status de áudio e sincronização em tempo real ativo.</p>
+                <p className="mt-1">Áudio e sincronização em tempo real ajudam a perceber leituras e falhas rapidamente.</p>
                 {isProcessing && <p className="mt-2 text-amber-700 font-semibold">Processando leitura...</p>}
               </div>
             </section>
@@ -761,7 +772,11 @@ export function Portaria() {
         )}
 
         {activeTab === 'checkin' && (
-          <section className={`${card} border-emerald-200 bg-emerald-50`}>
+          <section className={`${card} border-emerald-200 bg-emerald-50 space-y-4`}>
+            <div>
+              <h2 className="text-lg font-semibold text-slate-900">Último check-in validado</h2>
+              <p className="text-sm text-slate-600 mt-1">Veja o tipo de ingresso, usos restantes e o horário da última entrada liberada.</p>
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
               <div>
                 <p className="text-slate-500">Tipo de ingresso</p>
@@ -791,8 +806,11 @@ export function Portaria() {
         )}
 
         {activeTab === 'monitoramento' && (
-          <section className={card}>
-            <h2 className="text-lg font-semibold text-slate-900">Saúde da Operação</h2>
+          <section className={`${card} space-y-4`}>
+            <div>
+              <h2 className="text-lg font-semibold text-slate-900">Saúde da operação</h2>
+              <p className="text-sm text-slate-600 mt-1">Monitore sessão, comunicação da catraca e estabilidade do terminal em tempo real.</p>
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-sm">
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
                 <p className="text-slate-500">Sessão</p>
@@ -831,7 +849,10 @@ export function Portaria() {
               </div>
             )}
             <div className="mt-3 rounded-lg border border-slate-200 bg-white p-3">
-              <h3 className="text-sm font-semibold text-slate-800 mb-2">Comunicação da catraca (tempo real)</h3>
+              <div className="mb-2">
+                <h3 className="text-sm font-semibold text-slate-800">Comunicação da catraca (tempo real)</h3>
+                <p className="text-sm text-slate-500 mt-1">Consulte o retorno bruto do monitor para auditoria rápida de leitura e conectividade.</p>
+              </div>
               {catracaEvents.length === 0 ? (
                 <p className="text-sm text-slate-500">Sem eventos recebidos pelo monitor.</p>
               ) : (

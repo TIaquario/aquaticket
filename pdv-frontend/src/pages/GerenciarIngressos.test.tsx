@@ -133,6 +133,6 @@ describe('<GerenciarIngressos />', () => {
         expect.objectContaining({ method: 'DELETE' })
       );
     });
-    expect(window.alert).toHaveBeenCalledWith('Ingresso excluido com sucesso!');
+    expect(window.alert).toHaveBeenCalledWith('Ingresso excluído com sucesso!');
   });
 });

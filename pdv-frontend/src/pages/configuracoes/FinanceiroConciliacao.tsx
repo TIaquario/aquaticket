@@ -2,7 +2,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { API_BASE_URL } from '../../lib/apiBase';
+import { API_BASE_URL } from '../../lib/apiBase';
+import { CenteredNotice } from '../../components/CenteredNotice';
 
 interface SettlementBatch {
   batchId: string;
@@ -2326,19 +2327,9 @@ export function FinanceiroConciliacao() {
         </p>
       </div>
 
-      {notice && (
-        <div
-          className={`rounded-lg px-4 py-3 text-sm font-medium ${
-            notice.type === 'success'
-              ? 'bg-green-50 text-green-800 border border-green-200'
-              : 'bg-red-50 text-red-800 border border-red-200'
-          }`}
-        >
-          {notice.text}
-        </div>
-      )}
+      <CenteredNotice notice={notice} />
 
-      <section className={card}>
+      <section className={`${card} space-y-4`}>
         <div className="overflow-x-auto pb-1">
           <div className="flex w-max min-w-full gap-2">
           {views.map((view) => (
@@ -2355,6 +2346,9 @@ export function FinanceiroConciliacao() {
             </button>
           ))}
           </div>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
+          Acompanhe caixa, contas, conciliação e resultado em um único painel com visão operacional e executiva.
         </div>
 
         {activeView === 'visao' && (
@@ -4491,9 +4485,12 @@ export function FinanceiroConciliacao() {
       )}
 
       {activeView === 'conciliacao' && (
-      <section className={card}>
+      <section className={`${card} space-y-4`}>
         <div className="flex items-center justify-between gap-3 flex-wrap">
-          <h2 className="text-lg font-semibold text-gray-800">Filtros de Conciliação</h2>
+          <div>
+            <h2 className="text-lg font-semibold text-gray-800">Filtros de conciliação</h2>
+            <p className="text-sm text-gray-500 mt-1">Defina o recorte para consultar divergências, pendências e lotes conciliados.</p>
+          </div>
           <div className="flex gap-2">
             <button
               onClick={fetchSettlement}
@@ -4570,11 +4567,13 @@ export function FinanceiroConciliacao() {
       )}
 
       {activeView === 'conciliacao' && (
-      <section className={card}>
-        <h2 className="text-lg font-semibold text-gray-800">Busca e páginação</h2>
-        <p className="mb-3 text-sm text-gray-500">
-          Refine a auditoria por identificadores da transação e controle o volume exibido por página.
-        </p>
+      <section className={`${card} space-y-3`}>
+        <div>
+          <h2 className="text-lg font-semibold text-gray-800">Busca e paginação</h2>
+          <p className="text-sm text-gray-500 mt-1">
+            Refine a auditoria por identificadores da transação e controle o volume exibido por página.
+          </p>
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <div>
             <label className={label}>Buscar por Order ID</label>
@@ -4652,11 +4651,14 @@ export function FinanceiroConciliacao() {
 
       {data && activeView === 'conciliacao' && (
         <>
-          <section className={card}>
-            <h2 className="text-lg font-semibold text-gray-800">Resumo</h2>
+          <section className={`${card} space-y-3`}>
+            <div>
+              <h2 className="text-lg font-semibold text-gray-800">Resumo da conciliação</h2>
+              <p className="text-sm text-gray-500">Veja rapidamente volume, valor bruto, divergências e pendências do recorte atual.</p>
+            </div>
             <div className="grid grid-cols-2 md:grid-cols-6 gap-3 text-sm">
               <div className="rounded-lg border border-gray-200 p-3 bg-gray-50">
-                <p className="text-gray-500">Transacoes</p>
+                <p className="text-gray-500">Transações</p>
                 <p className="font-bold text-gray-800">{data.totals.count}</p>
               </div>
               <div className="rounded-lg border border-gray-200 p-3 bg-gray-50">
@@ -4682,8 +4684,11 @@ export function FinanceiroConciliacao() {
             </div>
           </section>
 
-          <section className={card}>
-            <h2 className="text-lg font-semibold text-gray-800">Consolidado por lote</h2>
+          <section className={`${card} space-y-3`}>
+            <div>
+              <h2 className="text-lg font-semibold text-gray-800">Consolidado por lote</h2>
+              <p className="text-sm text-gray-500">Compare quantidade, valor bruto e divergências por lote processado.</p>
+            </div>
             <div className="space-y-3 md:hidden">
               {data.byBatch.map((batch) => (
                 <div key={`${batch.batchId}-mobile`} className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
@@ -4752,8 +4757,11 @@ export function FinanceiroConciliacao() {
             </div>
           </section>
 
-          <section className={card}>
-            <h2 className="text-lg font-semibold text-gray-800">Transações ({filteredRows.length})</h2>
+          <section className={`${card} space-y-3`}>
+            <div>
+              <h2 className="text-lg font-semibold text-gray-800">Transações ({filteredRows.length})</h2>
+              <p className="text-sm text-gray-500">Audite linha a linha e avance pelas páginas sem perder o contexto do recorte.</p>
+            </div>
             <div className="flex items-center justify-between text-sm">
               <p className="text-gray-600">
                 Página {currentPage} de {totalPages} · exibindo {pagedRows.length} registro(s)
@@ -4875,6 +4883,7 @@ export function FinanceiroConciliacao() {
     </div>
   );
 }
+
 
 
 

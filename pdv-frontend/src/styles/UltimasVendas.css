@@ -59,6 +59,18 @@
   margin: 0;
 }
 
+.modal-header-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.modal-header-copy p {
+  margin: 0;
+  color: #64748b;
+  font-size: 0.92rem;
+}
+
 .close-btn {
   background: none;
   border: none;
@@ -116,6 +128,41 @@
   gap: 15px;
 }
 
+.ultimas-vendas-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ultimas-vendas-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ultimas-vendas-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid #dbe4f0;
+  background: #fff;
+}
+
+.ultimas-vendas-summary-card strong {
+  color: #0f172a;
+  font-size: 1rem;
+}
+
+.ultimas-vendas-summary-label {
+  color: #64748b;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
 .order-card {
   background: #f9fafb;
   border: 1px solid #e5e7eb;
@@ -151,6 +198,16 @@
 .order-date {
   font-size: 0.875rem;
   color: #6b7280;
+}
+
+.order-context-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  color: #475569;
+  font-size: 0.8rem;
+  font-weight: 600;
 }
 
 .status-badge {
@@ -564,6 +621,10 @@
   .modal-content {
     padding-left: 16px;
     padding-right: 16px;
+  }
+
+  .ultimas-vendas-summary-grid {
+    grid-template-columns: 1fr;
   }
 
   .order-header,

@@ -1,5 +1,6 @@
 ﻿import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { API_BASE_URL } from '../lib/apiBase';
 
 type Health = 'HEALTHY' | 'WARNING' | 'CRITICAL' | 'UNKNOWN';
 type ModuleView = 'executivo' | 'infra' | 'operacao' | 'financeiro';
@@ -58,7 +59,7 @@ export function GestaoModulos() {
     setLoading(true);
     setError('');
     try {
-      const res = await fetch('http://localhost:3000/system/modules/overview', {
+      const res = await fetch(`${API_BASE_URL}/system/modules/overview`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.status === 404) {

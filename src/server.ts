@@ -918,6 +918,33 @@ server.register(fastifyStatic, {
   prefix: '/reports/files/',
 });
 
+// Arquivos de vídeo enviados pelo painel para hero e tela do comprador
+server.get('/videos/:file', async (request, reply) => {
+  const fileName = path.basename(String((request.params as { file?: string })?.file || '').trim());
+  if (!fileName) {
+    return reply.status(404).send({ error: 'Arquivo não encontrado' });
+  }
+
+  const videoPath = path.join(process.cwd(), 'site-publico', 'public', 'videos', fileName);
+  if (!fs.existsSync(videoPath)) {
+    return reply.status(404).send({ error: 'Arquivo não encontrado' });
+  }
+
+  const ext = path.extname(fileName).toLowerCase();
+  const contentType =
+    ext === '.webm'
+      ? 'video/webm'
+      : ext === '.ogg'
+        ? 'video/ogg'
+        : ext === '.mov'
+          ? 'video/quicktime'
+          : 'video/mp4';
+
+  reply.header('Cache-Control', 'public, max-age=31536000, immutable');
+  reply.type(contentType);
+  return reply.send(fs.createReadStream(videoPath));
+});
+
 // Registrar rotas públicas da API
 // Rotas públicas (site e e-commerce)
 server.register(publicRoutes);
@@ -1423,7 +1450,7 @@ server.post('/admin/verify-password', { preHandler: [authenticateToken, requireC
   try {
     const admin = await AuthService.verifyActiveAdminPassword(password);
     if (!admin) {
-      return reply.status(401).send({ error: 'Senha admin invalida.' });
+      return reply.status(422).send({ error: 'Senha admin invalida.' });
     }
     return reply.status(200).send({
       valid: true,
@@ -1431,7 +1458,7 @@ server.post('/admin/verify-password', { preHandler: [authenticateToken, requireC
       adminName: admin.name,
     });
   } catch {
-    return reply.status(401).send({ error: 'Senha admin invalida.' });
+    return reply.status(422).send({ error: 'Senha admin invalida.' });
   }
 });
 
@@ -2960,7 +2987,7 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
     if (requireManagerPassword) {
       admin = await AuthService.verifyActiveAdminPassword(adminPassword!);
       if (!admin) {
-        return reply.status(403).send({ error: 'Senha gerencial invalida' });
+        return reply.status(422).send({ error: 'Senha gerencial invalida' });
       }
     }
 
@@ -3834,7 +3861,7 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
     if (requireManagerPassword) {
       admin = await AuthService.verifyActiveAdminPassword(adminPassword);
       if (!admin) {
-        return reply.status(403).send({ error: 'Senha gerencial invalida' });
+        return reply.status(422).send({ error: 'Senha gerencial invalida' });
       }
     }
 
@@ -9463,7 +9490,7 @@ server.post('/payment/cancel', { preHandler: [authenticateToken, requireCashier]
     if (effectivePermissions.requirements.managerPasswordForCancelPayment) {
       admin = await AuthService.verifyActiveAdminPassword(body.adminPassword!);
       if (!admin) {
-        return reply.status(403).send({ error: 'Senha gerencial invalida' });
+        return reply.status(422).send({ error: 'Senha gerencial invalida' });
       }
     }
 
@@ -9568,7 +9595,7 @@ server.post('/payment/tef/admin-cancel', { preHandler: [authenticateToken, requi
     }
     const admin = await AuthService.verifyActiveAdminPassword(password);
     if (!admin) {
-      return reply.status(403).send({ error: 'Senha gerencial invalida' });
+      return reply.status(422).send({ error: 'Senha gerencial invalida' });
     }
 
     const response = await paymentService.administrativeCancel(

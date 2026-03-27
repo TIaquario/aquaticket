@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+﻿import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { hasPdvPermission, pdvPermissionDeniedMessage } from '../security/pdvPermissions';
 import { getBrandPrintProfile } from '../constants/brandPrint';
+import { API_BASE_URL } from '../lib/apiBase';
 import '../styles/FechamentoCaixaPrint.css';
+import { CenteredNotice } from '../components/CenteredNotice';
 
 type MovimentacaoTipo = 'SUPRIMENTO' | 'SANGRIA' | 'AJUSTE_POSITIVO' | 'AJUSTE_NEGATIVO';
 
@@ -93,6 +95,7 @@ export default function FechamentoCaixa() {
   const [sessionExpired, setSessionExpired] = useState(false);
   const [observacoes, setObservacoes] = useState('');
   const [suprimentoAbertura, setSuprimentoAbertura] = useState('');
+  const [climaAbertura, setClimaAbertura] = useState<'SOL' | 'CHUVA'>('SOL');
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [showSuccess, setShowSuccess] = useState(false);
   const [showCloseConfirmModal, setShowCloseConfirmModal] = useState(false);
@@ -141,7 +144,7 @@ export default function FechamentoCaixa() {
 
   const loadResumo = async () => {
     if (!authHeaders) return;
-    const response = await fetch('http://localhost:3000/caixa/resumo', {
+    const response = await fetch(`${API_BASE_URL}/caixa/resumo`, {
       headers: authHeaders,
     });
 
@@ -167,7 +170,7 @@ export default function FechamentoCaixa() {
 
   const loadStatus = async (): Promise<boolean> => {
     if (!authHeaders) return false;
-    const response = await fetch('http://localhost:3000/caixa/status', {
+    const response = await fetch(`${API_BASE_URL}/caixa/status`, {
       headers: authHeaders,
     });
 
@@ -187,7 +190,7 @@ export default function FechamentoCaixa() {
 
   const loadMovimentacoes = async () => {
     if (!authHeaders) return;
-    const response = await fetch('http://localhost:3000/caixa/movimentacoes?limit=200', {
+    const response = await fetch(`${API_BASE_URL}/caixa/movimentacoes?limit=200`, {
       headers: authHeaders,
     });
 
@@ -257,25 +260,33 @@ export default function FechamentoCaixa() {
     }
 
     if (!authHeaders) {
-      notify('error', 'Sessao expirada. Faça login novamente.');
+      notify('error', 'Sessão expirada. Faça login novamente.');
       return;
     }
 
     const valorSuprimento = Number(suprimentoAbertura || 0);
     if (!Number.isFinite(valorSuprimento) || valorSuprimento < 0) {
-      notify('error', 'Informe um suprimento inicial valido (igual ou maior que zero).');
+      notify('error', 'Informe um suprimento inicial válido (igual ou maior que zero).');
+      return;
+    }
+    if (!['SOL', 'CHUVA'].includes(climaAbertura)) {
+      notify('error', 'Selecione o clima na abertura do caixa.');
       return;
     }
 
     try {
       setAbrindo(true);
-      const response = await fetch('http://localhost:3000/caixa/abrir', {
+      const response = await fetch(`${API_BASE_URL}/caixa/abrir`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...authHeaders,
         },
-        body: JSON.stringify({ observacoes, suprimentoAbertura: valorSuprimento }),
+        body: JSON.stringify({
+          observacoes,
+          suprimentoAbertura: valorSuprimento,
+          climaAbertura,
+        }),
       });
 
       const data = await response.json().catch(() => null);
@@ -295,10 +306,11 @@ export default function FechamentoCaixa() {
         dataHora: new Date(data?.caixa?.dataAbertura || new Date().toISOString()).toLocaleString('pt-BR'),
         operador: user?.name || '-',
         suprimentoAbertura: Number((data?.suprimentoAbertura ?? valorSuprimento).toFixed(2)),
-        observacoes: observacoes.trim(),
+        observacoes: [`Clima: ${climaAbertura}`, observacoes.trim()].filter(Boolean).join(' | '),
       });
       setObservacoes('');
       setSuprimentoAbertura('');
+      setClimaAbertura('SOL');
       await loadAll();
       window.setTimeout(() => {
         setPrintMode('ABERTURA');
@@ -321,24 +333,24 @@ export default function FechamentoCaixa() {
     }
 
     if (!authHeaders) {
-      notify('error', 'Sessao expirada. Faça login novamente.');
+      notify('error', 'Sessão expirada. Faça login novamente.');
       return;
     }
 
     if (!movimentacaoFeatureAvailable) {
-      notify('error', 'Movimentacoes de caixa ainda nao disponiveis no backend ativo.');
+      notify('error', 'Movimentações de caixa ainda não estão disponíveis no backend ativo.');
       return;
     }
 
     const valor = Number(novaMovimentacao.valor);
     if (!Number.isFinite(valor) || valor <= 0) {
-      notify('error', 'Informe um valor valido maior que zero.');
+      notify('error', 'Informe um valor válido maior que zero.');
       return;
     }
 
     try {
       setMovimentando(true);
-      const response = await fetch('http://localhost:3000/caixa/movimentacoes', {
+      const response = await fetch(`${API_BASE_URL}/caixa/movimentacoes`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -361,18 +373,18 @@ export default function FechamentoCaixa() {
 
       if (response.status === 404) {
         setMovimentacaoFeatureAvailable(false);
-        throw new Error('Endpoint de movimentacoes nao encontrado. Reinicie/atualize o servidor.');
+        throw new Error('Endpoint de movimentações não encontrado. Reinicie/atualize o servidor.');
       }
 
       if (!response.ok) {
-        throw new Error(data?.error || 'Erro ao registrar movimentacao');
+        throw new Error(data?.error || 'Erro ao registrar movimentação');
       }
 
-      notify('success', 'Movimentacao registrada com sucesso.');
+      notify('success', 'Movimentação registrada com sucesso.');
       setNovaMovimentacao({ tipo: 'SUPRIMENTO', valor: '', descricao: '' });
       await loadAll();
     } catch (error) {
-      notify('error', (error as Error).message || 'Erro ao registrar movimentacao.');
+      notify('error', (error as Error).message || 'Erro ao registrar movimentação.');
     } finally {
       setMovimentando(false);
     }
@@ -385,7 +397,7 @@ export default function FechamentoCaixa() {
     }
 
     if (!authHeaders) {
-      notify('error', 'Sessao expirada. Faça login novamente.');
+      notify('error', 'Sessão expirada. Faça login novamente.');
       return;
     }
 
@@ -399,13 +411,13 @@ export default function FechamentoCaixa() {
       !Number.isFinite(debito) || debito < 0 ||
       !Number.isFinite(credito) || credito < 0;
     if (hasInvalid) {
-      notify('error', 'Informe os valores de fechamento (dinheiro, PIX, debito e credito).');
+      notify('error', 'Informe os valores de fechamento (dinheiro, PIX, débito e crédito).');
       return;
     }
 
     try {
       setFechando(true);
-      const response = await fetch('http://localhost:3000/caixa/fechar', {
+      const response = await fetch(`${API_BASE_URL}/caixa/fechar`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -493,7 +505,7 @@ export default function FechamentoCaixa() {
     return (
       <div className="p-6">
         <div className={card}>
-          <p className="text-red-700 font-semibold">Sessao expirada. Faça login novamente.</p>
+          <p className="text-red-700 font-semibold">Sessão expirada. Faça login novamente.</p>
           <button
             onClick={() => (window.location.href = '/login')}
             className="mt-3 px-3 py-2 rounded border border-red-300 bg-red-50 text-red-800"
@@ -521,9 +533,9 @@ export default function FechamentoCaixa() {
       <div className="p-6 space-y-6">
         <section className={card}>
           <h1 className="text-2xl font-bold text-gray-800">Abertura de Caixa</h1>
-          <p className="text-sm text-gray-500 mt-1">Operador: {user?.name}</p>
+          <p className="text-sm text-gray-500 mt-1">Operador responsável: {user?.name}</p>
           <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-800 text-sm">
-            Nao existe caixa aberto para este operador. Abra o caixa para iniciar as vendas.
+            Não existe caixa aberto para este operador. Abra o caixa para iniciar as vendas.
           </div>
           <div className="mt-4">
             <label className={label}>Suprimento inicial (abertura)</label>
@@ -538,13 +550,24 @@ export default function FechamentoCaixa() {
             />
           </div>
           <div className="mt-4">
-            <label className={label}>Observacoes de abertura</label>
+            <label className={label}>Clima na abertura</label>
+            <select
+              className={input}
+              value={climaAbertura}
+              onChange={(e) => setClimaAbertura(e.target.value as 'SOL' | 'CHUVA')}
+            >
+              <option value="SOL">Sol</option>
+              <option value="CHUVA">Chuva</option>
+            </select>
+          </div>
+          <div className="mt-4">
+            <label className={label}>Observações de abertura</label>
             <textarea
               className={input}
               value={observacoes}
               onChange={(e) => setObservacoes(e.target.value)}
               rows={3}
-              placeholder="Ex.: Inicio do turno da manha"
+              placeholder="Ex.: início do turno da manhã"
             />
           </div>
           <button
@@ -578,29 +601,22 @@ export default function FechamentoCaixa() {
   return (
     <div className="p-6 space-y-6">
       <div className="fechamento-screen space-y-6">
-      <section className={card}>
+      <section className={`${card} space-y-4`}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-bold text-gray-800">Caixa Operacional Completo</h1>
-            <p className="text-sm text-gray-500 mt-1">Suprimento, sangria, ajustes, conferencia e fechamento.</p>
+            <h1 className="text-2xl font-bold text-gray-800">Caixa operacional</h1>
+            <p className="text-sm text-gray-500 mt-1">Acompanhe abertura, movimentações, conferência e fechamento do turno.</p>
           </div>
           <div className="text-xs px-2 py-1 rounded border border-emerald-300 bg-emerald-100 text-emerald-800 font-semibold">
             Caixa aberto
           </div>
         </div>
+        <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
+          Use os blocos abaixo para registrar movimentações ao longo do turno e finalizar o caixa com conferência completa.
+        </div>
       </section>
 
-      {notice && (
-        <div
-          className={`rounded-lg border px-4 py-2 text-sm font-semibold ${
-            notice.type === 'success'
-              ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-              : 'border-red-300 bg-red-50 text-red-800'
-          }`}
-        >
-          {notice.text}
-        </div>
-      )}
+      <CenteredNotice notice={notice} />
 
       <section className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-6 gap-3">
         <div className="rounded-lg border border-gray-200 bg-white p-3">
@@ -631,10 +647,18 @@ export default function FechamentoCaixa() {
 
       <section className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         <div className={`${card} xl:col-span-2 space-y-4`}>
-          <h2 className="text-lg font-semibold text-gray-800">Operacoes de Caixa</h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-semibold text-gray-800">Movimentações de caixa</h2>
+              <p className="text-sm text-gray-500 mt-1">Registre suprimentos, sangrias e ajustes para manter o turno auditável.</p>
+            </div>
+            <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Histórico operacional
+            </div>
+          </div>
           {!movimentacaoFeatureAvailable && (
             <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-800 text-sm">
-              Movimentacoes (suprimento/sangria/ajuste) indisponiveis neste backend ativo.
+              Movimentações (suprimento, sangria e ajuste) indisponíveis neste backend ativo.
               Reinicie o servidor para carregar as novas rotas.
             </div>
           )}
@@ -668,7 +692,7 @@ export default function FechamentoCaixa() {
             </div>
 
             <div>
-              <label className={label}>Descricao</label>
+              <label className={label}>Descrição</label>
               <input
                 className={input}
                 value={novaMovimentacao.descricao}
@@ -683,12 +707,12 @@ export default function FechamentoCaixa() {
             disabled={movimentando || !movimentacaoFeatureAvailable || !canMoveCash}
             className="px-4 py-2 rounded-lg bg-slate-800 text-white font-semibold hover:bg-slate-700 disabled:opacity-60"
           >
-            {movimentando ? 'Registrando...' : 'Registrar movimentacao'}
+            {movimentando ? 'Registrando...' : 'Registrar movimentação'}
           </button>
 
           <div className="rounded-lg border border-gray-200 overflow-hidden">
             <div className="px-3 py-2 bg-gray-50 border-b border-gray-200 text-sm font-semibold text-gray-700">
-              Historico de movimentacoes
+              Histórico de movimentações
             </div>
             <div className="max-h-[320px] overflow-auto">
               <table className="w-full text-sm">
@@ -696,7 +720,7 @@ export default function FechamentoCaixa() {
                   <tr className="text-left text-gray-600">
                     <th className="px-3 py-2">Data/Hora</th>
                     <th className="px-3 py-2">Tipo</th>
-                    <th className="px-3 py-2">Descricao</th>
+                    <th className="px-3 py-2">Descrição</th>
                     <th className="px-3 py-2 text-right">Valor</th>
                   </tr>
                 </thead>
@@ -704,7 +728,7 @@ export default function FechamentoCaixa() {
                   {movimentacoes.length === 0 && (
                     <tr>
                       <td className="px-3 py-3 text-gray-500" colSpan={4}>
-                        Nenhuma movimentacao registrada.
+                        Nenhuma movimentação registrada.
                       </td>
                     </tr>
                   )}
@@ -731,12 +755,15 @@ export default function FechamentoCaixa() {
         </div>
 
         <aside className={`${card} space-y-4`}>
-          <h2 className="text-lg font-semibold text-gray-800">Conferencia do Fechamento</h2>
+          <div>
+            <h2 className="text-lg font-semibold text-gray-800">Conferência do fechamento</h2>
+            <p className="text-sm text-gray-500 mt-1">Confira valores por meio de pagamento antes de concluir o turno.</p>
+          </div>
 
           <div className="space-y-2 text-sm">
             <div className="flex justify-between"><span>PIX</span><strong>R$ {resumo.totalPix.toFixed(2)}</strong></div>
-            <div className="flex justify-between"><span>Debito</span><strong>R$ {resumo.totalDebito.toFixed(2)}</strong></div>
-            <div className="flex justify-between"><span>Credito</span><strong>R$ {resumo.totalCredito.toFixed(2)}</strong></div>
+            <div className="flex justify-between"><span>Débito</span><strong>R$ {resumo.totalDebito.toFixed(2)}</strong></div>
+            <div className="flex justify-between"><span>Crédito</span><strong>R$ {resumo.totalCredito.toFixed(2)}</strong></div>
             <div className="flex justify-between border-t pt-2"><span>Dinheiro esperado</span><strong>R$ {resumo.saldoDinheiroEsperado.toFixed(2)}</strong></div>
           </div>
 
@@ -765,7 +792,7 @@ export default function FechamentoCaixa() {
             />
           </div>
           <div>
-            <label className={label}>Debito contado</label>
+            <label className={label}>Débito contado</label>
             <input
               className={input}
               type="number"
@@ -777,7 +804,7 @@ export default function FechamentoCaixa() {
             />
           </div>
           <div>
-            <label className={label}>Credito contado</label>
+            <label className={label}>Crédito contado</label>
             <input
               className={input}
               type="number"
@@ -799,33 +826,33 @@ export default function FechamentoCaixa() {
                   : 'border-rose-300 bg-rose-50 text-rose-800'
               }`}
             >
-              Divergencia de dinheiro: R$ {divergenciaDinheiro.toFixed(2)}
+              Divergência de dinheiro: R$ {divergenciaDinheiro.toFixed(2)}
             </div>
           )}
           {divergenciaPix !== null && (
             <div className="rounded-lg border border-gray-200 bg-gray-50 p-2 text-sm">
-              Divergencia PIX: R$ {divergenciaPix.toFixed(2)}
+              Divergência PIX: R$ {divergenciaPix.toFixed(2)}
             </div>
           )}
           {divergenciaDebito !== null && (
             <div className="rounded-lg border border-gray-200 bg-gray-50 p-2 text-sm">
-              Divergencia Debito: R$ {divergenciaDebito.toFixed(2)}
+              Divergência Débito: R$ {divergenciaDebito.toFixed(2)}
             </div>
           )}
           {divergenciaCredito !== null && (
             <div className="rounded-lg border border-gray-200 bg-gray-50 p-2 text-sm">
-              Divergencia Credito: R$ {divergenciaCredito.toFixed(2)}
+              Divergência Crédito: R$ {divergenciaCredito.toFixed(2)}
             </div>
           )}
 
           <div>
-            <label className={label}>Observacoes de fechamento</label>
+            <label className={label}>Observações de fechamento</label>
             <textarea
               className={input}
               value={observacoes}
               onChange={(e) => setObservacoes(e.target.value)}
               rows={4}
-              placeholder="Observacoes do turno"
+              placeholder="Observações do turno"
             />
           </div>
 
@@ -918,11 +945,11 @@ export default function FechamentoCaixa() {
           <strong>{money(resumo.totalPix)}</strong>
         </div>
         <div className="receipt-row">
-          <span>Debito</span>
+          <span>Débito</span>
           <strong>{money(resumo.totalDebito)}</strong>
         </div>
         <div className="receipt-row">
-          <span>Credito</span>
+          <span>Crédito</span>
           <strong>{money(resumo.totalCredito)}</strong>
         </div>
         <div className="receipt-row">
@@ -960,11 +987,11 @@ export default function FechamentoCaixa() {
           <strong>{money(Number(pixContado) || 0)}</strong>
         </div>
         <div className="receipt-row">
-          <span>Debito contado</span>
+          <span>Débito contado</span>
           <strong>{money(Number(debitoContado) || 0)}</strong>
         </div>
         <div className="receipt-row">
-          <span>Credito contado</span>
+          <span>Crédito contado</span>
           <strong>{money(Number(creditoContado) || 0)}</strong>
         </div>
         <div className="receipt-row">
@@ -976,11 +1003,11 @@ export default function FechamentoCaixa() {
           <strong>{money(divergenciaPix || 0)}</strong>
         </div>
         <div className="receipt-row">
-          <span>Div. Debito</span>
+          <span>Div. Débito</span>
           <strong>{money(divergenciaDebito || 0)}</strong>
         </div>
         <div className="receipt-row">
-          <span>Div. Credito</span>
+          <span>Div. Crédito</span>
           <strong>{money(divergenciaCredito || 0)}</strong>
         </div>
         <div className="receipt-sep" />
@@ -1013,7 +1040,7 @@ export default function FechamentoCaixa() {
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-2xl">
             <h3 className="text-lg font-bold text-slate-900">Confirmar fechamento</h3>
             <p className="mt-2 text-sm text-slate-600">
-              Deseja realmente fechar o caixa? Esta acao nao pode ser desfeita.
+              Deseja realmente fechar o caixa? Esta ação não pode ser desfeita.
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button
@@ -1039,7 +1066,7 @@ export default function FechamentoCaixa() {
       {showPrintChoiceModal && (
         <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/40 p-4">
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-2xl">
-            <h3 className="text-lg font-bold text-slate-900">Fechamento concluido</h3>
+            <h3 className="text-lg font-bold text-slate-900">Fechamento concluído</h3>
             <p className="mt-2 text-sm text-slate-600">
               Deseja imprimir o comprovante de fechamento agora?
             </p>
@@ -1065,3 +1092,4 @@ export default function FechamentoCaixa() {
     </div>
   );
 }
+

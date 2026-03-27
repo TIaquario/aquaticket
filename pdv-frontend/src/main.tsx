@@ -99,9 +99,10 @@ const scheduleRoutePrefetch = () => {
 if (typeof window !== 'undefined') {
   const nativeFetch = window.fetch.bind(window)
   let unauthorizedRedirectInProgress = false
+  const CHUNK_RELOAD_KEY = '__aqua_chunk_reload_once__'
 
   const handleUnauthorized = (response: Response) => {
-    if (response.status !== 401 && response.status !== 403) return
+    if (response.status !== 401) return
     const currentToken = localStorage.getItem('auth_token')
     if (!currentToken) return
     if (unauthorizedRedirectInProgress) return
@@ -138,6 +139,20 @@ if (typeof window !== 'undefined') {
     handleUnauthorized(response)
     return response
   }) as typeof window.fetch
+
+  window.addEventListener('vite:preloadError', (event) => {
+    const hasReloaded = sessionStorage.getItem(CHUNK_RELOAD_KEY) === '1'
+    event.preventDefault()
+
+    if (hasReloaded) return
+
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, '1')
+    window.location.reload()
+  })
+
+  window.addEventListener('pageshow', () => {
+    sessionStorage.removeItem(CHUNK_RELOAD_KEY)
+  })
 
   ;(window as AquaWindow).__AQUA_API_BASE_URL__ = API_BASE_URL
   scheduleRoutePrefetch()

@@ -1,5 +1,6 @@
 ﻿import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { API_BASE_URL } from '../lib/apiBase';
 
 interface Ticket {
   id: string;
@@ -57,7 +58,7 @@ export function GerenciarIngressos() {
   const loadTickets = async () => {
     try {
       setLoading(true);
-      const response = await fetch('http://localhost:3000/tickets/config', {
+      const response = await fetch(`${API_BASE_URL}/tickets/config`, {
         headers: { Authorization: `Bearer ${token}` },
       });
 
@@ -75,7 +76,7 @@ export function GerenciarIngressos() {
 
   const loadCategories = async () => {
     try {
-      const response = await fetch('http://localhost:3000/tickets/categories', {
+      const response = await fetch(`${API_BASE_URL}/tickets/categories`, {
         headers: { Authorization: `Bearer ${token}` },
       });
 
@@ -134,14 +135,14 @@ export function GerenciarIngressos() {
     e.preventDefault();
 
     if (!formData.name || !formData.category || !formData.price || !formData.stock) {
-      alert('Preencha todos os campos obrigatorios');
+      alert('Preencha todos os campos obrigatórios.');
       return;
     }
 
     try {
       const url = editingTicket
-        ? `http://localhost:3000/tickets/config/${editingTicket.id}`
-        : 'http://localhost:3000/tickets/config';
+        ? `${API_BASE_URL}/tickets/config/${editingTicket.id}`
+        : `${API_BASE_URL}/tickets/config`;
 
       const method = editingTicket ? 'PUT' : 'POST';
 
@@ -181,7 +182,7 @@ export function GerenciarIngressos() {
     }
 
     try {
-      const response = await fetch(`http://localhost:3000/tickets/config/${id}`, {
+      const response = await fetch(`${API_BASE_URL}/tickets/config/${id}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -191,7 +192,7 @@ export function GerenciarIngressos() {
         throw new Error(error.error || 'Erro ao excluir ingresso');
       }
 
-      alert('Ingresso excluido com sucesso!');
+      alert('Ingresso excluído com sucesso!');
       loadTickets();
     } catch (error) {
       console.error('Erro:', error);
@@ -210,7 +211,7 @@ export function GerenciarIngressos() {
     }
 
     try {
-      const response = await fetch(`http://localhost:3000/tickets/config/${id}/stock`, {
+      const response = await fetch(`${API_BASE_URL}/tickets/config/${id}/stock`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -233,11 +234,11 @@ export function GerenciarIngressos() {
   };
 
   const handleDuplicate = async (id: string, name: string) => {
-    const newName = prompt(`Digite o nome para o novo ingresso (copia de "${name}"):` , `${name} - Copia`);
+    const newName = prompt(`Digite o nome para o novo ingresso (cópia de "${name}"):` , `${name} - Cópia`);
     if (!newName) return;
 
     try {
-      const response = await fetch(`http://localhost:3000/tickets/config/${id}/duplicate`, {
+      const response = await fetch(`${API_BASE_URL}/tickets/config/${id}/duplicate`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -265,7 +266,7 @@ export function GerenciarIngressos() {
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div>
             <h1 className="text-2xl font-bold text-slate-900">Gerenciar Ingressos</h1>
-            <p className="text-sm text-slate-600">Catalogo operacional de ingressos, precos e estoque.</p>
+            <p className="text-sm text-slate-600">Catálogo operacional de ingressos, preços e estoque.</p>
           </div>
           <button
             onClick={() => handleOpenModal()}
@@ -297,7 +298,7 @@ export function GerenciarIngressos() {
         ) : tickets.length === 0 ? (
           <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-10 text-center">
             <h2 className="text-lg font-semibold text-slate-800">Nenhum ingresso cadastrado</h2>
-            <p className="mt-1 text-sm text-slate-600">Clique em "Novo Ingresso" para comecar.</p>
+            <p className="mt-1 text-sm text-slate-600">Clique em "Novo Ingresso" para começar.</p>
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
@@ -330,7 +331,7 @@ export function GerenciarIngressos() {
 
                 <div className="mt-4 grid grid-cols-2 gap-3 rounded-lg bg-slate-50 p-3">
                   <div>
-                    <p className="text-xs uppercase tracking-wide text-slate-500">Preco</p>
+                    <p className="text-xs uppercase tracking-wide text-slate-500">Preço</p>
                     <p className="text-lg font-bold text-blue-700">R$ {ticket.price.toFixed(2)}</p>
                   </div>
                   <div>
@@ -424,7 +425,7 @@ export function GerenciarIngressos() {
 
               <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                 <div>
-                  <label htmlFor="ticket-price" className={label}>Preco (R$) *</label>
+                  <label htmlFor="ticket-price" className={label}>Preço (R$) *</label>
                   <input
                     id="ticket-price"
                     type="number"
@@ -495,5 +496,3 @@ export function GerenciarIngressos() {
     </div>
   );
 }
-
-

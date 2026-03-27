@@ -127,7 +127,7 @@ export function SuccessPage() {
     return (
       <div className="public-shell flex min-h-screen items-center justify-center px-4 text-slate-800">
         <div className="public-panel w-full max-w-xl rounded-2xl border border-cyan-300/45 bg-white/90 p-10 text-center shadow-2xl shadow-cyan-200/60">
-          <h2 className="text-2xl font-black text-cyan-900">Pedido nÃ£o encontrado</h2>
+          <h2 className="text-2xl font-black text-cyan-900">Pedido não encontrado</h2>
           <button
             onClick={() => navigate('/')}
             className="public-action mt-5 rounded-xl bg-cyan-400 px-6 py-3 font-bold text-slate-950 transition hover:bg-cyan-300"
@@ -158,7 +158,7 @@ export function SuccessPage() {
     <div className="public-shell min-h-screen text-slate-800">
       <PublicHeader
         title="Compra realizada"
-        subtitle="Seus ingressos jÃ¡ estÃ£o prontos"
+        subtitle="Seus ingressos já estão prontos"
         printHidden
         rightContent={
           <button
@@ -240,6 +240,20 @@ export function SuccessPage() {
         </section>
 
         <div className="space-y-6 print:space-y-0">
+          <section className="mx-auto max-w-5xl rounded-[2rem] border border-cyan-300/35 bg-[linear-gradient(135deg,rgba(255,255,255,0.95),rgba(240,249,255,0.92))] p-6 shadow-[0_24px_70px_rgba(103,232,249,0.14)] print:hidden">
+            <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-[0.18em] text-cyan-700">Memória em família</p>
+                <h3 className="mt-2 text-2xl font-black text-cyan-950">
+                  O passeio está confirmado. Agora é hora de viver uma lembrança que vai durar por muitos anos.
+                </h3>
+              </div>
+              <div className="rounded-[1.6rem] border border-cyan-300/35 bg-white/80 px-5 py-4 text-right shadow-sm shadow-cyan-100/40">
+                <p className="text-xs font-bold uppercase tracking-[0.18em] text-cyan-700">Visitante titular</p>
+                <p className="mt-2 text-lg font-black text-cyan-950">{customer?.name || 'Titular da compra'}</p>
+              </div>
+            </div>
+          </section>
           {allTickets.map((ticket, index) => (
             <article
               key={ticket.id}
@@ -288,9 +302,9 @@ export function SuccessPage() {
                     </div>
                     <div className="rounded-2xl border border-cyan-200/50 bg-cyan-50/85 p-4">
                       <p className="text-xs font-semibold uppercase tracking-[0.22em] text-cyan-700">Status</p>
-                      <p className="mt-2 text-base font-bold text-cyan-950">
-                        {ticket.usedCount ? `${Math.max(0, ticket.maxUses - ticket.usedCount)} restante(s)` : 'Pronto para uso'}
-                      </p>
+                    <p className="mt-2 text-base font-bold text-cyan-950">
+                      {ticket.usedCount ? `${Math.max(0, ticket.maxUses - ticket.usedCount)} restante(s)` : 'Pronto para uso'}
+                    </p>
                     </div>
                   </div>
                 </div>

@@ -29,7 +29,7 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel, onMirror
   const [qrCodeBase64, setQrCodeBase64] = useState<string>('');
   const [qrCodeText, setQrCodeText] = useState<string>('');
   const [status, setStatus] = useState<string>('PENDING');
-  const [message, setMessage] = useState<string>('Gerando QR Code...');
+  const [message, setMessage] = useState<string>('Gerando o QR Code do pagamento...');
   const [timeRemaining, setTimeRemaining] = useState<number>(900);
   const [isCanceling, setIsCanceling] = useState(false);
   const [receiptData, setReceiptData] = useState<PixReceiptPayload | null>(null);
@@ -79,7 +79,7 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel, onMirror
         setQrCodeBase64(data.qrCodeBase64);
         setQrCodeText(data.qrCode);
         setStatus(data.status);
-        setMessage('QR Code gerado. Escaneie para pagar.');
+        setMessage('QR Code pronto. Escaneie para pagar.');
         pendingSinceRef.current = Date.now();
         mockForceSentRef.current = false;
 
@@ -154,7 +154,7 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel, onMirror
           if (completedRef.current) return;
           completedRef.current = true;
           stopIntervals();
-          setMessage('Pagamento confirmado');
+          setMessage('Pagamento confirmado.');
           if (hasPersistedOrderId) {
             loadPixReceipt().catch(() => undefined);
           }
@@ -166,7 +166,7 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel, onMirror
 
         if (normalizedStatus === 'TIMEOUT' || normalizedStatus === 'CANCELED') {
           stopIntervals();
-          setMessage(data.message || 'Pagamento expirado');
+          setMessage(data.message || 'Pagamento expirado.');
           return;
         }
 
@@ -313,9 +313,9 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel, onMirror
           <div className="payment-modal-title-group">
             <span className="payment-modal-kicker">Pagamento instantâneo</span>
             <h2>Pagamento PIX</h2>
-            <p className="payment-modal-subtitle">Apresente o QR Code ao cliente e acompanhe a confirmação em tempo real.</p>
+            <p className="payment-modal-subtitle">Mostre o QR Code ao cliente e acompanhe a confirmação em tempo real.</p>
           </div>
-          <button onClick={handleCancel} className="close-button" disabled={isCanceling}>x</button>
+          <button onClick={handleCancel} className="close-button" disabled={isCanceling}>?</button>
         </div>
 
         <div className="payment-modal-body">
@@ -327,13 +327,13 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel, onMirror
           {qrCodeBase64 && status === 'PENDING' && (
             <div className="qr-code-container qr-code-panel">
               <img src={qrCodeBase64} alt="QR Code PIX" className="qr-code-image" />
-              <p className="qr-code-instruction">Escaneie o QR Code com seu banco</p>
+              <p className="qr-code-instruction">Escaneie o QR Code no aplicativo do banco.</p>
             </div>
           )}
 
           {qrCodeText && status === 'PENDING' && (
             <div className="pix-code-container payment-copy-card">
-              <label>Ou use o código PIX:</label>
+              <label>Ou copie o código PIX:</label>
               <div className="pix-code-box">
                 <input
                   type="text"
@@ -371,7 +371,7 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel, onMirror
           {status === 'APPROVED' && (
             <div className="payment-success">
               <div className="success-icon">OK</div>
-              <p>Pagamento confirmado com sucesso!</p>
+              <p>Pagamento confirmado. com sucesso!</p>
               <button
                 type="button"
                 className="btn-view-receipt"
@@ -408,3 +408,4 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel, onMirror
     </div>
   );
 }
+

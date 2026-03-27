@@ -1,6 +1,7 @@
 ﻿import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import { apiUrl } from '../lib/apiBase';
+import { API_BASE_URL, apiUrl } from '../lib/apiBase';
+import { CenteredNotice } from '../components/CenteredNotice';
 
 interface CortesiaItem {
   tipo: string;
@@ -55,7 +56,7 @@ export function RelatorioCortesias() {
     if (!token) return;
     try {
       setIsLoading(true);
-      const response = await fetch('http://localhost:3000/relatorio/cortesias', {
+      const response = await fetch(`${API_BASE_URL}/relatorio/cortesias`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!response.ok) {
@@ -161,17 +162,7 @@ export function RelatorioCortesias() {
         <p className="text-sm text-slate-600 mt-1">Painel modular de monitoramento de ingressos gratuitos.</p>
       </div>
 
-      {notice && (
-        <div
-          className={`rounded-lg px-4 py-3 text-sm font-medium ${
-            notice.type === 'success'
-              ? 'bg-green-50 text-green-800 border border-green-200'
-              : 'bg-red-50 text-red-800 border border-red-200'
-          }`}
-        >
-          {notice.text}
-        </div>
-      )}
+      <CenteredNotice notice={notice} />
 
       <section className={card}>
         <div className="flex flex-wrap gap-2">
@@ -339,5 +330,6 @@ export function RelatorioCortesias() {
     </div>
   );
 }
+
 
 
