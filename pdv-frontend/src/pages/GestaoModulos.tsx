@@ -15,6 +15,13 @@ interface OverviewData {
   };
   operations: {
     caixasAbertos: number;
+    caixasAbertosDetalhes: Array<{
+      caixaId: string;
+      userId: string;
+      operatorName: string;
+      operatorEmail: string;
+      openedAt: string;
+    }>;
     vendasPausadas: boolean;
     activeApiKeys: number;
     usersActive: number;
@@ -212,6 +219,55 @@ export function GestaoModulos() {
                 <p className="text-gray-500">Usuários ativos</p>
                 <p className="font-bold text-gray-800">{data.operations.usersActive}</p>
               </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-semibold text-slate-800">Caixas abertos agora</h3>
+                  <p className="text-xs text-slate-500">
+                    Veja qual operador está com o caixa aberto e desde quando a sessão foi iniciada.
+                  </p>
+                </div>
+                <span className="rounded-full bg-slate-900 px-3 py-1 text-xs font-semibold text-white">
+                  {data.operations.caixasAbertos} aberto(s)
+                </span>
+              </div>
+
+              {data.operations.caixasAbertosDetalhes.length === 0 ? (
+                <div className="mt-3 rounded-lg border border-dashed border-slate-300 bg-white px-4 py-3 text-sm text-slate-600">
+                  Nenhum caixa aberto no momento.
+                </div>
+              ) : (
+                <div className="mt-3 space-y-2">
+                  {data.operations.caixasAbertosDetalhes.map((caixa) => (
+                    <div
+                      key={caixa.caixaId}
+                      className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-white px-4 py-3 md:flex-row md:items-center md:justify-between"
+                    >
+                      <div>
+                        <p className="text-sm font-semibold text-slate-900">{caixa.operatorName}</p>
+                        <p className="text-xs text-slate-500">{caixa.operatorEmail}</p>
+                      </div>
+                      <div className="flex flex-col gap-2 text-sm text-slate-700 md:items-end">
+                        <div>
+                          <span className="font-medium">Abertura:</span>{' '}
+                          {new Date(caixa.openedAt).toLocaleString('pt-BR')}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            window.location.href = '/fechamento-caixa';
+                          }}
+                          className="inline-flex items-center justify-center rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                        >
+                          Ir para Caixa
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </section>
           )}

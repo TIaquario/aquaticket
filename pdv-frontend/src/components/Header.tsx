@@ -8,11 +8,12 @@ interface HeaderProps {
 }
 
 export function Header({ title, showBackButton = false, backTo = '/' }: HeaderProps) {
-  const { user, logout } = useAuth();
+  const { user, logoutWithWarning } = useAuth();
   const navigate = useNavigate();
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    const confirmed = await logoutWithWarning();
+    if (!confirmed) return;
     navigate('/login');
   };
 

@@ -11,12 +11,26 @@ interface User {
   role: 'ADMIN' | 'CASHIER' | 'GATE';
 }
 
+interface OpenCashSummary {
+  openCount: number;
+  currentUserHasOpen: boolean;
+  openCashiers: Array<{
+    caixaId: string;
+    userId: string;
+    operatorName: string;
+    operatorEmail: string;
+    openedAt: string;
+  }>;
+}
+
 interface AuthContextType {
   user: User | null;
   token: string | null;
   isLoading: boolean;
   login: (email: string, password: string) => Promise<void>;
   logout: () => void;
+  logoutWithWarning: () => Promise<boolean>;
+  openCashSummary: OpenCashSummary | null;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -49,6 +63,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(() => readStoredUser());
   const [token, setToken] = useState<string | null>(() => readStoredToken());
   const [isLoading] = useState(false);
+  const [openCashSummary, setOpenCashSummary] = useState<OpenCashSummary | null>(null);
 
   const clearAuthSession = () => {
     setUser(null);
@@ -93,6 +108,55 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     hydratePermissions(token).catch(() => undefined);
   }, [token]);
 
+  useEffect(() => {
+    if (!token || !user || (user.role !== 'ADMIN' && user.role !== 'CASHIER')) {
+      setOpenCashSummary(null);
+      return;
+    }
+
+    let cancelled = false;
+
+    const loadOpenCashSummary = async () => {
+      try {
+        const response = await fetch(apiUrl('/caixa/abertos/resumo'), {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!response.ok) return;
+        const data = (await response.json()) as OpenCashSummary;
+        if (!cancelled) {
+          setOpenCashSummary(data);
+        }
+      } catch {
+        // ignore background warning fetch
+      }
+    };
+
+    loadOpenCashSummary().catch(() => undefined);
+    const interval = window.setInterval(() => {
+      loadOpenCashSummary().catch(() => undefined);
+    }, 30000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [token, user]);
+
+  useEffect(() => {
+    if (!user || (user.role !== 'ADMIN' && user.role !== 'CASHIER')) return;
+
+    const shouldWarn = Boolean(openCashSummary && openCashSummary.openCount > 0);
+    if (!shouldWarn) return;
+
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [openCashSummary, user]);
+
   const login = async (email: string, password: string) => {
     const response = await fetch(apiUrl('/login'), {
       method: 'POST',
@@ -119,8 +183,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     clearAuthSession();
   };
 
+  const logoutWithWarning = async () => {
+    const shouldWarn =
+      user &&
+      (user.role === 'ADMIN' || user.role === 'CASHIER') &&
+      openCashSummary &&
+      openCashSummary.openCount > 0;
+
+    if (shouldWarn) {
+      const primary =
+        openCashSummary.currentUserHasOpen
+          ? 'Ainda existe um caixa aberto na sua sessão.'
+          : 'Ainda existe caixa aberto no sistema.';
+      const operatorList = openCashSummary.openCashiers
+        .slice(0, 3)
+        .map((cashier) => cashier.operatorName)
+        .join(', ');
+      const detail = operatorList ? ` Operador(es): ${operatorList}.` : '';
+      const confirmed = window.confirm(`${primary}${detail} Se sair agora, a operação continuará aberta. Deseja mesmo sair?`);
+      if (!confirmed) return false;
+    }
+
+    clearAuthSession();
+    return true;
+  };
+
   return (
-    <AuthContext.Provider value={{ user, token, isLoading, login, logout }}>
+    <AuthContext.Provider value={{ user, token, isLoading, login, logout, logoutWithWarning, openCashSummary }}>
       {children}
     </AuthContext.Provider>
   );

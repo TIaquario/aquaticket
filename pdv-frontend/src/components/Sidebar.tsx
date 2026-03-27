@@ -174,7 +174,7 @@ function MenuIcon({ icon }: { icon: IconKey }) {
 }
 
 export function Sidebar() {
-  const { user, logout } = useAuth();
+  const { user, logoutWithWarning } = useAuth();
   const location = useLocation();
   const [menuSearch, setMenuSearch] = useState('');
   const [isMobile, setIsMobile] = useState(() =>
@@ -309,6 +309,12 @@ export function Sidebar() {
   const badge = getRoleBadge(user.role);
   const showCollapsed = !isMobile && isCollapsed;
 
+  const handleLogout = async () => {
+    const confirmed = await logoutWithWarning();
+    if (!confirmed) return;
+    window.location.assign('/login');
+  };
+
   const renderNavItems = (items: MenuItem[]) => {
     return items.map((item) => {
       const isSubmenuOpen = effectiveOpenSubmenu === item.path;
@@ -431,7 +437,7 @@ export function Sidebar() {
         </nav>
 
         <div className="sidebar-footer">
-          <button onClick={logout} className="logout-btn" title={isCollapsed ? 'Sair' : ''}>
+          <button onClick={handleLogout} className="logout-btn" title={isCollapsed ? 'Sair' : ''}>
             <span className="nav-icon">{'\u23FB'}</span>
             {!showCollapsed && <span>Sair</span>}
           </button>

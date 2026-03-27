@@ -229,6 +229,22 @@ export class FechamentoCaixaService {
     });
   }
 
+  static async getCaixasAbertosGlobais() {
+    return prisma.fechamentoCaixa.findMany({
+      where: { status: 'ABERTO' },
+      include: {
+        User: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+          },
+        },
+      },
+      orderBy: { dataAbertura: 'asc' },
+    });
+  }
+
   static async ensureCaixaAberto(userId: string) {
     const caixa = await this.getCaixaAberto(userId);
     if (!caixa) {
@@ -242,6 +258,11 @@ export class FechamentoCaixaService {
     const caixaAberto = await this.getCaixaAberto(userId);
     if (caixaAberto) {
       throw new Error('CAIXA_JA_ABERTO');
+    }
+
+    const caixasAbertosGlobais = await this.getCaixasAbertosGlobais();
+    if (caixasAbertosGlobais.length > 0) {
+      throw new Error('CAIXA_GLOBAL_JA_ABERTO');
     }
 
     if (!Number.isFinite(suprimentoAbertura) || suprimentoAbertura < 0) {

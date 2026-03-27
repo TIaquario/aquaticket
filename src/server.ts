@@ -2645,6 +2645,13 @@ server.get('/system/modules/overview', { preHandler: [authenticateToken, require
     },
     operations: {
       caixasAbertos: 0,
+      caixasAbertosDetalhes: [] as Array<{
+        caixaId: string;
+        userId: string;
+        operatorName: string;
+        operatorEmail: string;
+        openedAt: string;
+      }>,
       vendasPausadas: false,
       activeApiKeys: 0,
       usersActive: 0,
@@ -2693,9 +2700,27 @@ server.get('/system/modules/overview', { preHandler: [authenticateToken, require
   }
 
   try {
-    response.operations.caixasAbertos = await prisma.fechamentoCaixa.count({
+    const caixasAbertos = await prisma.fechamentoCaixa.findMany({
       where: { status: 'ABERTO' },
+      include: {
+        User: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+          },
+        },
+      },
+      orderBy: { dataAbertura: 'asc' },
     });
+    response.operations.caixasAbertos = caixasAbertos.length;
+    response.operations.caixasAbertosDetalhes = caixasAbertos.map((caixa) => ({
+      caixaId: caixa.id,
+      userId: caixa.userId,
+      operatorName: caixa.User?.name || 'Operador não identificado',
+      operatorEmail: caixa.User?.email || '-',
+      openedAt: caixa.dataAbertura.toISOString(),
+    }));
     response.operations.vendasPausadas = (await redis.get('vendas:pausadas')) === 'true';
     response.operations.activeApiKeys = await prisma.apiKey.count({
       where: { isActive: true },
@@ -3390,6 +3415,27 @@ server.get('/caixa/status', { preHandler: [authenticateToken, requireCashier] },
   }
 });
 
+// GET /caixa/abertos/resumo - Resumo de caixas abertos para alertas de saída/logout
+server.get('/caixa/abertos/resumo', { preHandler: [authenticateToken] }, async (request, reply) => {
+  try {
+    const caixasAbertos = await FechamentoCaixaService.getCaixasAbertosGlobais();
+    return reply.status(200).send({
+      openCount: caixasAbertos.length,
+      currentUserHasOpen: caixasAbertos.some((caixa) => caixa.userId === request.user!.userId),
+      openCashiers: caixasAbertos.map((caixa) => ({
+        caixaId: caixa.id,
+        userId: caixa.userId,
+        operatorName: caixa.User?.name || 'Operador não identificado',
+        operatorEmail: caixa.User?.email || '-',
+        openedAt: caixa.dataAbertura.toISOString(),
+      })),
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao consultar resumo de caixas abertos');
+    return reply.status(500).send({ error: 'Erro ao consultar caixas abertos.' });
+  }
+});
+
 // POST /caixa/movimentacoes - Registrar suprimento/sangria/ajuste no caixa aberto
 server.post('/caixa/movimentacoes', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const canMoveCash = await hasOperationalPermission(
@@ -3559,6 +3605,15 @@ server.post('/caixa/abrir', { preHandler: [authenticateToken, requireCashier] },
   } catch (error) {
     if (error instanceof Error && error.message === 'CAIXA_JA_ABERTO') {
       return reply.status(409).send({ error: 'Ja existe um caixa aberto para este operador.' });
+    }
+    if (error instanceof Error && error.message === 'CAIXA_GLOBAL_JA_ABERTO') {
+      const caixasAbertos = await FechamentoCaixaService.getCaixasAbertosGlobais().catch(() => []);
+      const caixaPrincipal = caixasAbertos[0];
+      return reply.status(409).send({
+        error: caixaPrincipal?.User?.name
+          ? `Já existe um caixa aberto no sistema por ${caixaPrincipal.User.name}. Feche o caixa atual antes de abrir outro.`
+          : 'Já existe um caixa aberto no sistema. Feche o caixa atual antes de abrir outro.',
+      });
     }
     if (error instanceof Error && error.message === 'SUPRIMENTO_ABERTURA_INVALIDO') {
       return reply.status(400).send({ error: 'Suprimento de abertura invalido.' });

@@ -320,7 +320,15 @@ export default function FechamentoCaixa() {
         }, 120);
       }, 120);
     } catch (error) {
-      notify('error', (error as Error).message || 'Erro ao abrir caixa.');
+      const message = (error as Error).message || 'Erro ao abrir caixa.';
+      if (message.toLowerCase().includes('já existe um caixa aberto no sistema')) {
+        notify(
+          'error',
+          `${message} Consulte Central de Módulos > Operação para identificar o operador e fechar o caixa atual.`
+        );
+      } else {
+        notify('error', message);
+      }
     } finally {
       setAbrindo(false);
     }
