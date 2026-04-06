@@ -27,6 +27,29 @@ interface StatusResponse {
   message?: string;
 }
 
+interface CliSitefInteractionSnapshot {
+  requestId: string;
+  command: number;
+  fieldType: number;
+  kind: 'DISPLAY' | 'WAIT' | 'INPUT' | 'MENU' | 'CONFIRM' | 'PRINT' | 'QRCODE' | 'UNKNOWN';
+  message: string;
+  minLength: number;
+  maxLength: number;
+  createdAt: string;
+}
+
+interface CliSitefSessionSnapshot {
+  sessionId: string;
+  active: boolean;
+  startedAt: string;
+  updatedAt: string;
+  status: 'RUNNING' | 'WAITING_OPERATOR' | 'COMPLETED' | 'FAILED' | 'CANCELED';
+  currentStage: string;
+  currentMessage: string;
+  currentRequest: CliSitefInteractionSnapshot | null;
+  history: CliSitefInteractionSnapshot[];
+}
+
 export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }: PaymentTefModalProps) {
   const { token, user } = useAuth();
   const [transactionId, setTransactionId] = useState('');
@@ -34,9 +57,16 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
   const [message, setMessage] = useState('Iniciando a transação TEF...');
   const [authorizationCode, setAuthorizationCode] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<string>('');
-  const [executado, setExecutado] = useState(false);
+  const [session, setSession] = useState<CliSitefSessionSnapshot | null>(null);
+  const [interactionValue, setInteractionValue] = useState('');
+  const [isResponding, setIsResponding] = useState(false);
   const [isCanceling, setIsCanceling] = useState(false);
+  /** Quando false, não consulta /payment/clisitef/* (ex.: TEF_PROVIDER=plugpag_android no servidor). */
+  const [showClisitefSessionUi, setShowClisitefSessionUi] = useState(true);
+  const clisitefSessionEnabledRef = useRef(true);
+  const smartNativeStartedRef = useRef(false);
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const sessionPollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const completedRef = useRef(false);
   const cancelingRef = useRef(false);
@@ -50,6 +80,13 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
     }
   };
 
+  const stopSessionPolling = () => {
+    if (sessionPollingRef.current) {
+      clearInterval(sessionPollingRef.current);
+      sessionPollingRef.current = null;
+    }
+  };
+
   const closeWithResult = (txId: string, receiptText?: string) => {
     if (completedRef.current) {
       onSuccess(txId, receiptText);
@@ -57,8 +94,43 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
     }
     completedRef.current = true;
     stopPolling();
+    stopSessionPolling();
     if (timeoutRef.current) clearTimeout(timeoutRef.current);
     onSuccess(txId, receiptText);
+  };
+
+  const fetchCliSitefSession = async () => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/payment/clisitef/session`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!response.ok) return;
+      const data = (await response.json()) as { session?: CliSitefSessionSnapshot | null };
+      const nextSession = data.session || null;
+      setSession(nextSession);
+      if (nextSession?.currentMessage) {
+        setMessage(nextSession.currentMessage);
+      }
+      if (nextSession?.currentRequest?.requestId) {
+        setInteractionValue('');
+      }
+    } catch (error) {
+      console.error('[PaymentTEF] Erro ao consultar sessão CliSiTef:', error);
+    }
+  };
+
+  const callNative = (methodName: 'setAuth' | 'startPayment' | 'postDeviceResult', payload: unknown) => {
+    try {
+      const native = (window as any)?.AquaTicketNative;
+      if (!native || typeof native[methodName] !== 'function') return false;
+      native[methodName](JSON.stringify(payload ?? {}));
+      return true;
+    } catch (error) {
+      console.warn('[PaymentTEF] Falha ao chamar bridge nativa:', error);
+      return false;
+    }
   };
 
   const checkStatus = async (txId: string) => {
@@ -80,6 +152,7 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
         closeWithResult(txId, data.receipt);
       } else if (data.status === 'DECLINED' || data.status === 'CANCELED' || data.status === 'TIMEOUT' || data.status === 'ERROR') {
         stopPolling();
+        stopSessionPolling();
       }
     } catch (error) {
       console.error('[PaymentTEF] Erro ao consultar status:', error);
@@ -89,7 +162,16 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
   const iniciarTransacao = async () => {
     try {
       setStatus('PROCESSING');
-      setMessage(`Processando TEF ${methodLabel}. Confira instruções no PinPad.`);
+      setMessage(
+        clisitefSessionEnabledRef.current
+          ? `Processando TEF ${methodLabel}. Confira instruções no PinPad.`
+          : `Processando TEF ${methodLabel}. Conclua o pagamento no terminal Smart POS.`
+      );
+
+      if (!clisitefSessionEnabledRef.current) {
+        // Bridge opcional: o app Android pode usar esse token para chamar /payment/tef/device-result
+        callNative('setAuth', { token });
+      }
 
       const response = await fetch(`${API_BASE_URL}/payment/initiate`, {
         method: 'POST',
@@ -129,6 +211,17 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
       setStatus(data.status);
       setMessage(data.message || 'Transação iniciada');
 
+      // Quando rodando na Smart POS (plugpag_android), dispare o pagamento no hardware via bridge nativa.
+      if (!clisitefSessionEnabledRef.current && !smartNativeStartedRef.current) {
+        smartNativeStartedRef.current = true;
+        callNative('startPayment', {
+          transactionId: data.transactionId,
+          orderId,
+          amount,
+          method,
+        });
+      }
+
       if (data.status === 'APPROVED') {
         await checkStatus(data.transactionId);
         return;
@@ -137,26 +230,59 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
       pollingRef.current = setInterval(() => {
         checkStatus(data.transactionId).catch(() => undefined);
       }, 1500);
+      if (clisitefSessionEnabledRef.current) {
+        sessionPollingRef.current = setInterval(() => {
+          fetchCliSitefSession().catch(() => undefined);
+        }, 700);
+        await fetchCliSitefSession();
+      }
     } catch (error) {
       console.error('[PaymentTEF] Erro:', error);
       setStatus('ERROR');
       setMessage((error as Error).message || 'Erro na transação TEF');
       stopPolling();
+      stopSessionPolling();
     }
   };
 
   useEffect(() => {
-    if (!executado) {
-      setExecutado(true);
-      iniciarTransacao().catch(() => undefined);
-    }
+    let cancelled = false;
+
+    const bootstrap = async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/pdv/status`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!cancelled && res.ok) {
+          const data = (await res.json()) as { tefDisableClisitefSessionUi?: boolean };
+          if (data.tefDisableClisitefSessionUi === true) {
+            clisitefSessionEnabledRef.current = false;
+            setShowClisitefSessionUi(false);
+          } else {
+            clisitefSessionEnabledRef.current = true;
+            setShowClisitefSessionUi(true);
+          }
+        }
+      } catch {
+        clisitefSessionEnabledRef.current = true;
+        setShowClisitefSessionUi(true);
+      }
+
+      if (!cancelled) {
+        await iniciarTransacao();
+      }
+    };
+
+    void bootstrap();
 
     return () => {
+      cancelled = true;
       stopPolling();
+      stopSessionPolling();
       if (timeoutRef.current) clearTimeout(timeoutRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [executado]);
+  }, [token]);
 
   const handleCancelar = async () => {
     if (cancelingRef.current || isCanceling) return;
@@ -170,6 +296,17 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
     setIsCanceling(true);
 
     try {
+      if (clisitefSessionEnabledRef.current && session?.currentRequest) {
+        await fetch(`${API_BASE_URL}/payment/clisitef/session/cancel`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ reason: 'Operação cancelada pelo operador no PDV' }),
+        }).catch(() => undefined);
+      }
+
       if (transactionId && (status === 'PENDING' || status === 'PROCESSING')) {
         let adminPassword = '';
         if (requiresManagerPassword('pdv.cancel.payment')) {
@@ -207,6 +344,7 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
       console.error('[PaymentTEF] Falha ao cancelar:', error);
     } finally {
       stopPolling();
+      stopSessionPolling();
       onCancel();
     }
   };
@@ -220,6 +358,101 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
     onCancel();
   };
 
+  const handleInteractionSubmit = async (payload: {
+    value?: string;
+    menuOption?: string;
+    confirmed?: boolean;
+  }) => {
+    if (!session?.currentRequest || isResponding) return;
+    setIsResponding(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/payment/clisitef/session/respond`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          requestId: session.currentRequest.requestId,
+          ...payload,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || 'Falha ao responder interação do CliSiTef');
+      }
+      setInteractionValue('');
+      setSession(data.session || null);
+      await fetchCliSitefSession();
+    } catch (error) {
+      console.error('[PaymentTEF] Erro ao responder interação:', error);
+      setMessage((error as Error).message || 'Falha ao responder interação do SiTef');
+    } finally {
+      setIsResponding(false);
+    }
+  };
+
+  const renderInteractionPanel = () => {
+    if (!showClisitefSessionUi) return null;
+    const request = session?.currentRequest;
+    if (!request) return null;
+
+    return (
+      <div className="tef-interaction-card">
+        <div className="payment-guidance-head">
+          <span className="payment-guidance-pill">SiTef</span>
+          <strong>Interação necessária</strong>
+        </div>
+        <p className="tef-interaction-message">{request.message || 'O SiTef está aguardando sua resposta.'}</p>
+        {(request.kind === 'INPUT' || request.kind === 'MENU') && (
+          <div className="tef-interaction-form">
+            <input
+              className="tef-interaction-input"
+              value={interactionValue}
+              onChange={(e) => setInteractionValue(e.target.value)}
+              placeholder={
+                request.kind === 'MENU'
+                  ? 'Informe a opção desejada'
+                  : `Resposta (${request.minLength || 0}-${request.maxLength || 0})`
+              }
+            />
+            <button
+              onClick={() =>
+                handleInteractionSubmit(
+                  request.kind === 'MENU'
+                    ? { menuOption: interactionValue.trim() }
+                    : { value: interactionValue }
+                )
+              }
+              className="btn-primary"
+              disabled={isResponding || !interactionValue.trim()}
+            >
+              {isResponding ? 'Enviando...' : 'Responder'}
+            </button>
+          </div>
+        )}
+        {request.kind === 'CONFIRM' && (
+          <div className="tef-confirm-actions">
+            <button
+              onClick={() => handleInteractionSubmit({ confirmed: true })}
+              className="btn-primary"
+              disabled={isResponding}
+            >
+              {isResponding ? 'Enviando...' : 'Confirmar'}
+            </button>
+            <button
+              onClick={() => handleInteractionSubmit({ confirmed: false })}
+              className="btn-cancel"
+              disabled={isResponding}
+            >
+              Negar
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="modal-overlay">
       <div className="payment-modal payment-modal--tef">
@@ -227,7 +460,11 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
           <div className="payment-modal-title-group">
             <span className="payment-modal-kicker">Pagamento assistido</span>
             <h2>Pagamento TEF - {methodLabel}</h2>
-            <p className="payment-modal-subtitle">Acompanhe a leitura no PinPad e confirme o retorno da operadora.</p>
+            <p className="payment-modal-subtitle">
+              {showClisitefSessionUi
+                ? 'Acompanhe a leitura no PinPad e confirme o retorno da operadora.'
+                : 'Conclua o pagamento no terminal Smart POS. Esta tela atualiza quando o servidor receber o resultado.'}
+            </p>
           </div>
         </div>
 
@@ -236,6 +473,8 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
             <p className="status-text">{message}</p>
             {(status === 'PROCESSING' || status === 'PENDING') && <div className="loading-spinner"></div>}
           </div>
+
+          {renderInteractionPanel()}
 
           <div className="payment-summary-card">
             <div className="payment-summary-eyebrow">Resumo da operação</div>

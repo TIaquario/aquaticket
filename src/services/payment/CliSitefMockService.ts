@@ -1,11 +1,4 @@
-/**
- * CliSiTef Mock Service - Simulação para testes sem servidor SiTef
- * 
- * Simula o comportamento do CliSiTef para testes de desenvolvimento
- * quando não há servidor SiTef disponível.
- */
-
-import { EventEmitter } from 'events';
+﻿import { EventEmitter } from 'events';
 
 export interface TransacaoTefResult {
   sucesso: boolean;
@@ -13,26 +6,29 @@ export interface TransacaoTefResult {
   mensagem: string;
   dados?: {
     nsu?: string;
+    nsuSitef?: string;
+    nsuHost?: string;
     autorizacao?: string;
     rede?: string;
     comprovanteLoja?: string[];
     comprovanteCliente?: string[];
+    dataHoraTransacao?: string;
     [key: string]: any;
   };
 }
 
 export class CliSitefMockService extends EventEmitter {
-  private configurado: boolean = false;
-  private transacaoEmAndamento: boolean = false;
+  private configurado = false;
+  private transacaoEmAndamento = false;
 
   async configurar(): Promise<void> {
-    console.log('[CliSiTef MOCK] ⚠️  Modo SIMULADO ativado - sem servidor SiTef real');
-    console.log('[CliSiTef MOCK] ⚙️  Configurando conexão simulada...');
-    
+    console.log('[CliSiTef MOCK] Modo SIMULADO ativado - sem servidor SiTef real');
+    console.log('[CliSiTef MOCK] Configurando conexao simulada...');
+
     await this.sleep(500);
-    
+
     this.configurado = true;
-    console.log('[CliSiTef MOCK] ✅ Configuração simulada OK');
+    console.log('[CliSiTef MOCK] Configuracao simulada OK');
   }
 
   async realizarPagamento(
@@ -46,20 +42,18 @@ export class CliSitefMockService extends EventEmitter {
     }
 
     if (this.transacaoEmAndamento) {
-      console.warn('[CliSiTef MOCK] ⚠️  Transação em andamento, aguardando finalização...');
-      // Aguardar um pouco e tentar novamente (proteção contra double-call do React StrictMode)
+      console.warn('[CliSiTef MOCK] Transacao em andamento, aguardando finalizacao...');
       await this.sleep(100);
       if (this.transacaoEmAndamento) {
-        throw new Error('Já existe uma transação em andamento');
+        throw new Error('Ja existe uma transacao em andamento');
       }
     }
 
     this.transacaoEmAndamento = true;
 
-    console.log(`[CliSiTef MOCK] 💳 Simulando transação ${tipo} - R$ ${valor.toFixed(2)}`);
-    
+    console.log(`[CliSiTef MOCK] Simulando transacao ${tipo} - R$ ${valor.toFixed(2)}`);
+
     try {
-      // Simular processo de comunicação com PinPad
       this.emit('mensagem', 'Aguarde...');
       await this.sleep(1000);
 
@@ -80,31 +74,35 @@ export class CliSitefMockService extends EventEmitter {
 
       this.emit('remove-aguarde');
 
-      // Gerar dados fictícios
-      const nsu = this.gerarNSU();
+      const nsuSitef = this.gerarNSU();
+      const nsuHost = this.gerarNSU();
       const autorizacao = this.gerarAutorizacao();
-      const rede = '001'; // Cielo
+      const rede = '001';
+      const dataHoraTransacao = new Date().toISOString();
 
-      const comprovanteLoja = this.gerarComprovante(tipo, valor, nsu, autorizacao, 'LOJA');
-      const comprovanteCliente = this.gerarComprovante(tipo, valor, nsu, autorizacao, 'CLIENTE');
+      const comprovanteLoja = this.gerarComprovante(tipo, valor, nsuSitef, nsuHost, autorizacao, 'LOJA');
+      const comprovanteCliente = this.gerarComprovante(tipo, valor, nsuSitef, nsuHost, autorizacao, 'CLIENTE');
 
-      console.log('[CliSiTef MOCK] ✅ Transação SIMULADA aprovada!');
-      console.log(`[CliSiTef MOCK] NSU: ${nsu} | Autorização: ${autorizacao}`);
+      console.log('[CliSiTef MOCK] Transacao simulada aprovada');
+      console.log(`[CliSiTef MOCK] NSU SiTef: ${nsuSitef} | NSU Host: ${nsuHost} | Autorizacao: ${autorizacao}`);
 
       return {
         sucesso: true,
         codigo: 0,
-        mensagem: 'Transação autorizada (SIMULADA)',
+        mensagem: 'Transacao autorizada (simulada)',
         dados: {
-          nsu,
+          nsu: nsuSitef,
+          nsuSitef,
+          nsuHost,
           autorizacao,
           rede,
           comprovanteLoja,
           comprovanteCliente,
+          dataHoraTransacao,
         },
       };
     } catch (error) {
-      console.error('[CliSiTef MOCK] ❌ Erro na simulação:', error);
+      console.error('[CliSiTef MOCK] Erro na simulacao:', error);
       throw error;
     } finally {
       this.transacaoEmAndamento = false;
@@ -112,14 +110,14 @@ export class CliSitefMockService extends EventEmitter {
   }
 
   async confirmarTransacao(confirma: boolean, cupomFiscal?: string): Promise<void> {
-    console.log(`[CliSiTef MOCK] ${confirma ? '✅ Confirmando' : '❌ Desfazendo'} transação simulada...`);
+    console.log(`[CliSiTef MOCK] ${confirma ? 'Confirmando' : 'Desfazendo'} transacao simulada...`);
     await this.sleep(500);
-    console.log(`[CliSiTef MOCK] ✅ Finalização OK (simulada)`);
+    console.log('[CliSiTef MOCK] Finalizacao OK (simulada)');
   }
 
   private gerarNSU(): string {
     const timestamp = Date.now().toString();
-    return timestamp.slice(-9); // 9 dígitos
+    return timestamp.slice(-9);
   }
 
   private gerarAutorizacao(): string {
@@ -134,7 +132,8 @@ export class CliSitefMockService extends EventEmitter {
   private gerarComprovante(
     tipo: 'CREDITO' | 'DEBITO',
     valor: number,
-    nsu: string,
+    nsuSitef: string,
+    nsuHost: string,
     autorizacao: string,
     via: 'LOJA' | 'CLIENTE'
   ): string[] {
@@ -161,9 +160,10 @@ export class CliSitefMockService extends EventEmitter {
       `DATA: ${dataStr}`,
       `HORA: ${horaStr}`,
       '',
-      `NSU: ${nsu}`,
+      `NSU SITEF: ${nsuSitef}`,
+      `NSU HOST: ${nsuHost}`,
       `AUTORIZACAO: ${autorizacao}`,
-      `REDE: CIELO`,
+      'REDE: CIELO',
       '',
       'CARTAO: **** **** **** 1234',
       '',
@@ -183,7 +183,6 @@ export class CliSitefMockService extends EventEmitter {
   }
 }
 
-// Singleton Mock
 let mockInstance: CliSitefMockService | null = null;
 
 export function getCliSitefMockService(): CliSitefMockService {

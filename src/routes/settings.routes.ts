@@ -7,6 +7,21 @@ import { SettingsService } from '../services/SettingsService';
 import { AuditTrailService } from '../services/AuditTrailService';
 import { PublicSiteThemeService } from '../services/PublicSiteThemeService';
 import { PublicSiteThemeAnalyticsService } from '../services/PublicSiteThemeAnalyticsService';
+import {
+  applyCliSitefOperationalSettings,
+  getCliSitefRuntimeInfo,
+  getCliSitefService,
+} from '../services/payment/CliSitefService';
+import {
+  applySmartTefOperationalSettings,
+  clearSmartTefLocalLogs,
+  getSmartTefLocalLogs,
+  getSmartTefRuntimeInfo,
+} from '../services/payment/SmartTefProvider';
+import {
+  applyPlugPagBridgeOperationalSettings,
+  getPlugPagBridgeRuntimeInfo,
+} from '../services/payment/PlugPagBridgeTefProvider';
 
 export async function settingsRoutes(server: FastifyInstance) {
   const getUserAgent = (request: any): string | null => {
@@ -139,12 +154,252 @@ export async function settingsRoutes(server: FastifyInstance) {
   }, async (request, reply) => {
     try {
       const settings = await SettingsService.saveOperationalSettings(request.body as any);
+      applyCliSitefOperationalSettings(settings as Record<string, unknown>);
+      applySmartTefOperationalSettings(settings as Record<string, unknown>);
+      applyPlugPagBridgeOperationalSettings(settings as Record<string, unknown>);
       await audit(request, 'SETTINGS_OPERATIONAL_SAVE', 'SUCCESS');
       return reply.send(settings);
     } catch (error) {
       await audit(request, 'SETTINGS_OPERATIONAL_SAVE', 'FAILURE', { error: (error as Error).message });
       server.log.error(error);
       return reply.status(500).send({ error: 'Erro ao salvar configuracoes operacionais' });
+    }
+  });
+
+  server.post('/api/settings/operational/tef/sitef/test', {
+    preHandler: [authenticateToken, requireAdmin],
+  }, async (_request, reply) => {
+    try {
+      const settings = await SettingsService.getOperationalSettings();
+      applyCliSitefOperationalSettings(settings as Record<string, unknown>);
+      const runtime = getCliSitefRuntimeInfo();
+
+      if ((runtime.mode || '').trim().toLowerCase() === 'mock') {
+        return reply.send({
+          success: true,
+          mode: runtime.mode,
+          usingOverride: runtime.usingOverride,
+          config: runtime.config,
+          message: 'CliSiTef está em modo mock. Ajuste CLISITEF_MODE=real para validar a comunicação real com o SiTef.',
+        });
+      }
+
+      const cliSitef = getCliSitefService();
+      await cliSitef.configurar();
+
+      return reply.send({
+        success: true,
+        mode: runtime.mode,
+        usingOverride: runtime.usingOverride,
+        config: runtime.config,
+        message: 'Configuração validada. DLL carregada e comunicação inicial com o SiTef concluída.',
+      });
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({
+        success: false,
+        error: 'Falha no teste de comunicação com o SiTef',
+        message: (error as Error).message,
+      });
+    }
+  });
+
+  server.post('/api/settings/operational/tef/smarttef/test', {
+    preHandler: [authenticateToken, requireAdmin],
+  }, async (_request, reply) => {
+    try {
+      const settings = await SettingsService.getOperationalSettings();
+      applySmartTefOperationalSettings(settings as Record<string, unknown>);
+      const runtime = getSmartTefRuntimeInfo();
+
+      if (!runtime.config.apiBaseUrl || !runtime.config.apiToken) {
+        return reply.status(400).send({
+          success: false,
+          error: 'Configuração incompleta do Smart TEF',
+          message: 'Preencha URL base e token antes de testar a integração Smart TEF.',
+        });
+      }
+
+      return reply.send({
+        success: true,
+        usingOverride: runtime.usingOverride,
+        config: {
+          apiBaseUrl: runtime.config.apiBaseUrl,
+          timeoutMs: runtime.config.timeoutMs,
+          defaultTargetMode: runtime.config.defaultTargetMode,
+          defaultTargetValue: runtime.config.defaultTargetValue || null,
+          tokenConfigured: Boolean(runtime.config.apiToken),
+        },
+        message:
+          'Configuração Smart TEF carregada com sucesso. A chamada real à API será ativada assim que os endpoints oficiais forem conectados.',
+      });
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({
+        success: false,
+        error: 'Falha ao validar a configuração Smart TEF',
+        message: (error as Error).message,
+      });
+    }
+  });
+
+  server.get('/api/settings/operational/tef/smarttef/runtime', {
+    preHandler: [authenticateToken, requireAdmin],
+  }, async (_request, reply) => {
+    try {
+      const settings = await SettingsService.getOperationalSettings();
+      applySmartTefOperationalSettings(settings as Record<string, unknown>);
+      const runtime = getSmartTefRuntimeInfo();
+
+      return reply.send({
+        success: true,
+        providerReady: runtime.providerReady,
+        usingOverride: runtime.usingOverride,
+        config: runtime.summary,
+        monitor: {
+          status: runtime.providerReady ? 'READY' : 'INCOMPLETE',
+          statusLabel: runtime.providerReady ? 'Pronto para integração' : 'Configuração incompleta',
+          logMode: 'LOCAL_ONLY',
+          lastRuntimeSyncAt: new Date().toISOString(),
+          notes: runtime.providerReady
+            ? [
+                'A configuração base do Smart TEF já está carregada no backend.',
+                'Os logs reais de transação aparecerão quando os endpoints oficiais forem conectados.',
+              ]
+            : [
+                'Preencha URL base e token para preparar o provider.',
+                'Quando a API oficial estiver conectada, este monitor mostrará trilha local de chamadas e status.',
+              ],
+        },
+      });
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({
+        success: false,
+        error: 'Falha ao carregar o monitor Smart TEF',
+        message: (error as Error).message,
+      });
+    }
+  });
+
+  server.post('/api/settings/operational/tef/plugpag/test', {
+    preHandler: [authenticateToken, requireAdmin],
+  }, async (_request, reply) => {
+    try {
+      const settings = await SettingsService.getOperationalSettings();
+      applyPlugPagBridgeOperationalSettings(settings as Record<string, unknown>);
+      const runtime = getPlugPagBridgeRuntimeInfo();
+
+      if (!runtime.config.baseUrl) {
+        return reply.status(400).send({
+          success: false,
+          error: 'Configuração incompleta da bridge PlugPag',
+          message: 'Preencha a URL base da bridge PlugPag Windows antes de testar.',
+        });
+      }
+
+      return reply.send({
+        success: true,
+        usingOverride: runtime.usingOverride,
+        providerReady: runtime.providerReady,
+        config: runtime.config,
+        message: 'Configuração da bridge PlugPag carregada com sucesso. O próximo passo é validar o endpoint /health da bridge local.',
+      });
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({
+        success: false,
+        error: 'Falha ao validar a bridge PlugPag',
+        message: (error as Error).message,
+      });
+    }
+  });
+
+  server.post('/api/settings/operational/tef/plugpag/diagnostics', {
+    preHandler: [authenticateToken, requireAdmin],
+  }, async (_request, reply) => {
+    try {
+      const settings = await SettingsService.getOperationalSettings();
+      applyPlugPagBridgeOperationalSettings(settings as Record<string, unknown>);
+      const runtime = getPlugPagBridgeRuntimeInfo();
+
+      if (!runtime.config.baseUrl) {
+        return reply.status(400).send({
+          success: false,
+          error: 'Configuração incompleta da bridge PlugPag',
+          message: 'Preencha a URL base da bridge PlugPag Windows antes de executar o diagnóstico.',
+        });
+      }
+
+      const healthResponse = await fetch(`${runtime.config.baseUrl}/health`);
+      const healthData = await healthResponse.json().catch(() => null);
+      if (!healthResponse.ok) {
+        return reply.status(502).send({
+          success: false,
+          error: 'Bridge PlugPag indisponível',
+          message: 'A bridge local não respondeu ao endpoint /health.',
+          health: healthData,
+        });
+      }
+
+      const diagnosticsResponse = await fetch(`${runtime.config.baseUrl}/sdk/diagnostics`, {
+        method: 'POST',
+      });
+      const diagnosticsData = await diagnosticsResponse.json().catch(() => null);
+
+      return reply.status(diagnosticsResponse.ok ? 200 : 400).send({
+        success: diagnosticsResponse.ok,
+        message: diagnosticsResponse.ok
+          ? 'Diagnóstico da bridge PlugPag executado.'
+          : 'O diagnóstico encontrou pendências na máquina do caixa.',
+        config: runtime.config,
+        health: healthData,
+        diagnostics: diagnosticsData,
+      });
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({
+        success: false,
+        error: 'Falha ao executar diagnóstico da bridge PlugPag',
+        message: (error as Error).message,
+      });
+    }
+  });
+
+  server.get('/api/settings/operational/tef/smarttef/logs', {
+    preHandler: [authenticateToken, requireAdmin],
+  }, async (_request, reply) => {
+    try {
+      return reply.send({
+        success: true,
+        items: getSmartTefLocalLogs(),
+      });
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({
+        success: false,
+        error: 'Falha ao carregar o histórico Smart TEF',
+        message: (error as Error).message,
+      });
+    }
+  });
+
+  server.delete('/api/settings/operational/tef/smarttef/logs', {
+    preHandler: [authenticateToken, requireAdmin],
+  }, async (_request, reply) => {
+    try {
+      clearSmartTefLocalLogs();
+      return reply.send({
+        success: true,
+        message: 'Histórico local do Smart TEF limpo com sucesso.',
+      });
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({
+        success: false,
+        error: 'Falha ao limpar o histórico Smart TEF',
+        message: (error as Error).message,
+      });
     }
   });
 

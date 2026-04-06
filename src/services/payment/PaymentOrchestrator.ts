@@ -26,6 +26,11 @@ export interface OrchestratedPayment {
   idempotencyKey?: string;
   authorizationCode?: string;
   receipt?: string;
+  receiptStore?: string;
+  receiptCustomer?: string;
+  nsuSitef?: string;
+  nsuHost?: string;
+  transactionDateTime?: string;
   qrCode?: string;
   qrCodeBase64?: string;
   expiresAt?: Date;
@@ -54,15 +59,20 @@ export class PaymentOrchestrator {
       amount: request.amount,
       lifecycleState: lifecycle,
       providerStatus: response.status,
-      providerTransactionId: response.transactionId,
+      providerTransactionId: response.providerTransactionId ?? response.transactionId,
       idempotencyKey: request.idempotencyKey,
-      authorizationCode: undefined,
-      receipt: undefined,
+      authorizationCode: response.authorizationCode,
+      receipt: response.receipt,
+      receiptStore: response.receiptStore,
+      receiptCustomer: response.receiptCustomer,
+      nsuSitef: response.nsuSitef,
+      nsuHost: response.nsuHost,
+      transactionDateTime: response.transactionDateTime,
       qrCode: response.qrCode,
       qrCodeBase64: response.qrCodeBase64,
       expiresAt: response.expiresAt,
       lastMessage: response.message,
-      metadata: request.metadata,
+      metadata: { ...(request.metadata ?? {}), ...(response.metadata ?? {}) },
       createdAt: now,
       updatedAt: now,
       history: [
@@ -115,9 +125,16 @@ export class PaymentOrchestrator {
     const changed = next !== record.lifecycleState;
 
     record.providerStatus = response.status;
+    record.providerTransactionId = response.providerTransactionId ?? record.providerTransactionId;
     record.authorizationCode = response.authorizationCode ?? record.authorizationCode;
     record.receipt = response.receipt ?? record.receipt;
+    record.receiptStore = response.receiptStore ?? record.receiptStore;
+    record.receiptCustomer = response.receiptCustomer ?? record.receiptCustomer;
+    record.nsuSitef = response.nsuSitef ?? record.nsuSitef;
+    record.nsuHost = response.nsuHost ?? record.nsuHost;
+    record.transactionDateTime = response.transactionDateTime ?? record.transactionDateTime;
     record.lastMessage = response.message ?? record.lastMessage;
+    record.metadata = { ...(record.metadata ?? {}), ...(response.metadata ?? {}) };
     record.updatedAt = new Date();
 
     if (changed) {

@@ -37,6 +37,11 @@ import { publicRoutes } from './routes/public.routes';
 import { settingsRoutes } from './routes/settings.routes';
 import { TicketPricingService } from './services/TicketPricingService';
 import { AuditTrailService } from './services/AuditTrailService';
+import { SettingsService } from './services/SettingsService';
+import { applyCliSitefOperationalSettings } from './services/payment/CliSitefService';
+import { applySmartTefOperationalSettings } from './services/payment/SmartTefProvider';
+import { applyPlugPagBridgeOperationalSettings } from './services/payment/PlugPagBridgeTefProvider';
+import type { PlugPagAndroidDeviceResultPayload } from './services/payment/PlugPagAndroidTefProvider';
 
 const server = fastify({
   logger: true,
@@ -232,6 +237,64 @@ const extractPaymentTransactionId = (fiscalData: unknown): string | null => {
   if (typeof raw !== 'string') return null;
   const value = raw.trim();
   return value || null;
+};
+
+const buildCapturedPaymentFiscalData = (
+  existingFiscalData: unknown,
+  orchestrated: {
+    transactionId: string;
+    providerTransactionId?: string;
+    authorizationCode?: string;
+    receipt?: string;
+    receiptStore?: string;
+    receiptCustomer?: string;
+    nsuSitef?: string;
+    nsuHost?: string;
+    transactionDateTime?: string;
+    method?: string;
+    metadata?: Record<string, unknown>;
+    lifecycleState?: string;
+    providerStatus?: string;
+    capturedAt?: Date;
+  }
+): Record<string, unknown> => {
+  const current =
+    existingFiscalData && typeof existingFiscalData === 'object' && !Array.isArray(existingFiscalData)
+      ? (existingFiscalData as Record<string, unknown>)
+      : {};
+
+  const mergedMetadata =
+    orchestrated.metadata && typeof orchestrated.metadata === 'object' && !Array.isArray(orchestrated.metadata)
+      ? orchestrated.metadata
+      : {};
+
+  return {
+    ...current,
+    paymentTransactionId: orchestrated.transactionId,
+    source: 'payment_orchestrator',
+    provider: String((mergedMetadata.tefProvider as string | undefined) || current.provider || orchestrated.method || '').trim() || current.provider || undefined,
+    providerTransactionId: orchestrated.providerTransactionId || current.providerTransactionId,
+    authorizationCode: orchestrated.authorizationCode || current.authorizationCode,
+    receipt: orchestrated.receipt || current.receipt,
+    receiptStore: orchestrated.receiptStore || current.receiptStore,
+    receiptCustomer: orchestrated.receiptCustomer || current.receiptCustomer,
+    nsuSitef: orchestrated.nsuSitef || current.nsuSitef,
+    nsuHost: orchestrated.nsuHost || current.nsuHost,
+    nsu:
+      orchestrated.nsuSitef ||
+      orchestrated.nsuHost ||
+      (typeof current.nsu === 'string' ? current.nsu : undefined) ||
+      (typeof current.providerTransactionId === 'string' ? current.providerTransactionId : undefined),
+    network:
+      (typeof mergedMetadata.network === 'string' && mergedMetadata.network.trim()) ||
+      (typeof current.network === 'string' ? current.network : undefined),
+    transactionDateTime:
+      orchestrated.transactionDateTime ||
+      (typeof current.transactionDateTime === 'string' ? current.transactionDateTime : undefined),
+    lifecycleState: orchestrated.lifecycleState || current.lifecycleState,
+    providerStatus: orchestrated.providerStatus || current.providerStatus,
+    capturedAt: orchestrated.capturedAt?.toISOString() || current.capturedAt,
+  };
 };
 
 const isTimeInRange = (date: Date, openingTime: string, closingTime: string): boolean => {
@@ -1901,9 +1964,13 @@ server.get('/dashboard/metrics', { preHandler: [authenticateToken, requireAdmin]
 server.get('/pdv/status', { preHandler: [authenticateToken, requireCashier] }, async (_request, reply) => {
   try {
     const vendasPausadas = (await redis.get('vendas:pausadas')) === 'true';
+    const tefProvider = (process.env.TEF_PROVIDER || '').trim().toLowerCase();
+    /** Quando true, o PDV não deve usar rotas/polling de sessão interativa CliSiTef (ex.: Smart POS + PlugPag Android). */
+    const tefDisableClisitefSessionUi = tefProvider === 'plugpag_android';
     return reply.status(200).send({
       vendasPausadas,
       checkedAt: new Date().toISOString(),
+      tefDisableClisitefSessionUi,
     });
   } catch (error) {
     server.log.error({ error }, 'Erro ao consultar status operacional do PDV');
@@ -2570,7 +2637,7 @@ server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateTok
             : null;
         return String(fiscal?.paymentTransactionId || '') === part.transactionId;
       });
-      await paymentService.capturePaymentForOrder({
+      const captured = await paymentService.capturePaymentForOrder({
         transactionId: part.transactionId,
         orderId: order.id,
         method: paymentMethodEnum,
@@ -2580,6 +2647,30 @@ server.post<{ Body: CreateOrderBody }>('/orders', { preHandler: [authenticateTok
           dbTransactionId: dbTransaction?.id,
         },
       });
+      if (dbTransaction?.id) {
+        const nextFiscalData = buildCapturedPaymentFiscalData(dbTransaction.fiscalData, {
+          transactionId: captured.transactionId,
+          providerTransactionId: captured.providerTransactionId,
+          authorizationCode: captured.authorizationCode,
+          receipt: captured.receipt,
+          receiptStore: captured.receiptStore,
+          receiptCustomer: captured.receiptCustomer,
+          nsuSitef: captured.nsuSitef,
+          nsuHost: captured.nsuHost,
+          transactionDateTime: captured.transactionDateTime,
+          method: captured.method,
+          metadata: captured.metadata,
+          lifecycleState: captured.lifecycleState,
+          providerStatus: captured.providerStatus,
+          capturedAt: captured.capturedAt,
+        });
+        await prisma.transaction.update({
+          where: { id: dbTransaction.id },
+          data: {
+            fiscalData: nextFiscalData as any,
+          },
+        });
+      }
     }
 
     await fiscalQueue.add('processarNfce', { orderId: order.id });
@@ -4398,6 +4489,61 @@ server.get('/payment/status/:transactionId', { preHandler: [authenticateToken, r
   }
 });
 
+// POST /payment/tef/device-result - Resultado do SDK PlugPag no terminal Android (TEF_PROVIDER=plugpag_android)
+server.post('/payment/tef/device-result', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const plugpagAndroidSecret = (process.env.PLUGPAG_ANDROID_DEVICE_SECRET || '').trim();
+  if (plugpagAndroidSecret) {
+    const hdr = String(request.headers['x-plugpag-android-secret'] || '').trim();
+    if (hdr !== plugpagAndroidSecret) {
+      return reply.status(401).send({ error: 'Credencial de terminal invalida.' });
+    }
+  }
+
+  const body = request.body as Partial<PlugPagAndroidDeviceResultPayload>;
+
+  try {
+    if (!body?.transactionId || typeof body.transactionId !== 'string') {
+      return reply.status(400).send({ error: 'transactionId obrigatorio' });
+    }
+    if (!body?.orderId || typeof body.orderId !== 'string') {
+      return reply.status(400).send({ error: 'orderId obrigatorio' });
+    }
+    if (body.status === undefined || body.status === null || String(body.status).trim() === '') {
+      return reply.status(400).send({ error: 'status obrigatorio' });
+    }
+
+    const response = await paymentService.applyPlugPagAndroidDeviceResult({
+      transactionId: body.transactionId.trim(),
+      orderId: body.orderId.trim(),
+      status: String(body.status).trim(),
+      message: typeof body.message === 'string' ? body.message : undefined,
+      providerTransactionId:
+        typeof body.providerTransactionId === 'string' ? body.providerTransactionId : undefined,
+      authorizationCode: typeof body.authorizationCode === 'string' ? body.authorizationCode : undefined,
+      receipt: typeof body.receipt === 'string' ? body.receipt : undefined,
+      receiptStore: typeof body.receiptStore === 'string' ? body.receiptStore : undefined,
+      receiptCustomer: typeof body.receiptCustomer === 'string' ? body.receiptCustomer : undefined,
+      nsuSitef: typeof body.nsuSitef === 'string' ? body.nsuSitef : undefined,
+      nsuHost: typeof body.nsuHost === 'string' ? body.nsuHost : undefined,
+      transactionDateTime:
+        typeof body.transactionDateTime === 'string' ? body.transactionDateTime : undefined,
+      metadata: body.metadata && typeof body.metadata === 'object' ? body.metadata : undefined,
+    });
+
+    return reply.status(200).send(response);
+  } catch (error) {
+    const message = (error as Error).message || 'Erro ao registrar resultado do terminal';
+    server.log.error({ error }, 'Erro em /payment/tef/device-result');
+    if (/inativa/i.test(message)) {
+      return reply.status(503).send({ error: message });
+    }
+    if (/nao encontrada|incompativel|nao permite/i.test(message)) {
+      return reply.status(409).send({ error: message });
+    }
+    return reply.status(500).send({ error: message });
+  }
+});
+
 // GET /relatorios/vendas-categoria - Relatório de vendas por categoria
 server.get('/relatorios/vendas-categoria', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
   const query = request.query as { startDate: string; endDate: string; format?: 'json' | 'csv' | 'xlsx' };
@@ -4720,7 +4866,17 @@ const getReconciliationSettlement = async (params: {
 
       const authorizationCode = orchestrated?.authorizationCode || null;
       const providerTransactionId = orchestrated?.providerTransactionId || null;
-      const nsu = authorizationCode || providerTransactionId || null;
+      const nsuSitef =
+        orchestrated?.nsuSitef ||
+        (typeof (orchestrated?.metadata as Record<string, unknown> | undefined)?.nsuSitef === 'string'
+          ? ((orchestrated?.metadata as Record<string, unknown>).nsuSitef as string)
+          : null);
+      const nsuHost =
+        orchestrated?.nsuHost ||
+        (typeof (orchestrated?.metadata as Record<string, unknown> | undefined)?.nsuHost === 'string'
+          ? ((orchestrated?.metadata as Record<string, unknown>).nsuHost as string)
+          : null);
+      const nsu = nsuSitef || nsuHost || authorizationCode || providerTransactionId || null;
 
       const explicitBatch =
         orchestrated?.metadata &&
@@ -4755,6 +4911,8 @@ const getReconciliationSettlement = async (params: {
         paymentTransactionId,
         batchId,
         nsu,
+        nsuSitef,
+        nsuHost,
         authorizationCode,
         providerTransactionId,
         lifecycleState: orchestrated?.lifecycleState || null,
@@ -9711,6 +9869,20 @@ server.get('/payment/tef/pending', { preHandler: [authenticateToken, requireCash
   }
 });
 
+// GET /payment/tef/recovery-pending - Pendências TEF após reinício que exigem conferência
+server.get('/payment/tef/recovery-pending', { preHandler: [authenticateToken, requireAdmin] }, async (_request, reply) => {
+  try {
+    const items = await paymentService.getTefRecoveryPendingItems();
+    return reply.status(200).send({
+      count: items.length,
+      items,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao consultar pendências de recuperação TEF');
+    return reply.status(500).send({ error: (error as Error).message });
+  }
+});
+
 // POST /payment/tef/approve - Aprovar transação TEF manualmente
 server.post('/payment/tef/approve', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const body = request.body as { transactionId: string };
@@ -9814,6 +9986,80 @@ server.post('/payment/clisitef/confirmar', { preHandler: [authenticateToken, req
     return reply.status(500).send({ 
       sucesso: false,
       mensagem: (error as Error).message 
+    });
+  }
+});
+
+// GET /payment/clisitef/session - Consultar sessao interativa atual do CliSiTef
+server.get('/payment/clisitef/session', { preHandler: [authenticateToken, requireCashier] }, async (_request, reply) => {
+  try {
+    const cliSitef = getCliSitefService();
+    if (typeof cliSitef.getCurrentSessionSnapshot !== 'function') {
+      return reply.status(200).send({ session: null, mode: 'mock' });
+    }
+
+    const session = cliSitef.getCurrentSessionSnapshot();
+    return reply.status(200).send({ session, mode: 'real' });
+  } catch (error) {
+    console.error('❌ [CLISITEF] Erro ao consultar sessao:', error);
+    return reply.status(500).send({
+      error: (error as Error).message || 'Falha ao consultar sessao interativa do CliSiTef',
+    });
+  }
+});
+
+// POST /payment/clisitef/session/respond - Responder solicitacao interativa do CliSiTef
+server.post('/payment/clisitef/session/respond', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const body = request.body as {
+    requestId: string;
+    value?: string;
+    menuOption?: string;
+    confirmed?: boolean;
+    continueCode?: number;
+  };
+
+  try {
+    const cliSitef = getCliSitefService();
+    if (typeof cliSitef.submitOperatorInteraction !== 'function') {
+      return reply.status(409).send({ error: 'Sessao interativa do CliSiTef indisponivel no modo atual.' });
+    }
+
+    const session = cliSitef.submitOperatorInteraction(body);
+    return reply.status(200).send({
+      success: true,
+      message: 'Resposta do operador registrada no loop do CliSiTef.',
+      session,
+    });
+  } catch (error) {
+    console.error('❌ [CLISITEF] Erro ao responder interacao:', error);
+    return reply.status(400).send({
+      success: false,
+      error: (error as Error).message || 'Falha ao responder solicitacao do CliSiTef',
+    });
+  }
+});
+
+// POST /payment/clisitef/session/cancel - Cancelar solicitacao interativa pendente do CliSiTef
+server.post('/payment/clisitef/session/cancel', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const body = request.body as { reason?: string };
+
+  try {
+    const cliSitef = getCliSitefService();
+    if (typeof cliSitef.cancelPendingInteraction !== 'function') {
+      return reply.status(409).send({ error: 'Cancelamento interativo do CliSiTef indisponivel no modo atual.' });
+    }
+
+    const session = cliSitef.cancelPendingInteraction(body?.reason || 'Cancelado pelo operador');
+    return reply.status(200).send({
+      success: true,
+      message: 'Solicitacao interativa cancelada.',
+      session,
+    });
+  } catch (error) {
+    console.error('❌ [CLISITEF] Erro ao cancelar interacao:', error);
+    return reply.status(400).send({
+      success: false,
+      error: (error as Error).message || 'Falha ao cancelar solicitacao do CliSiTef',
     });
   }
 });
@@ -11820,10 +12066,19 @@ const start = async () => {
     await ensureGroupSchedulingTable();
     await ensureFinanceiroDreSnapshotsTable();
     await ensureFinanceiroContasTable();
+    const operationalSettings = await SettingsService.getOperationalSettings();
+    applyCliSitefOperationalSettings(operationalSettings as Record<string, unknown>);
+    applySmartTefOperationalSettings(operationalSettings as Record<string, unknown>);
+    applyPlugPagBridgeOperationalSettings(operationalSettings as Record<string, unknown>);
     scheduleDailyDreSnapshot();
     await ensureVisitorsCounterCurrentDay();
     await server.listen({ host, port });
     server.log.info(`Servidor escutando em ${host}:${port}`);
+    const tefRecovery = await paymentService.recoverPendingTefTransactionsOnStartup();
+    server.log.info(
+      { tefRecovery },
+      '[TEF] Recuperação de pendências pós-reinício concluída'
+    );
     const criticalRoutesHealth = getCriticalRoutesHealth();
     if (!criticalRoutesHealth.ok) {
       server.log.error(

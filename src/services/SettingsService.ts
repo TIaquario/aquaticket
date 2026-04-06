@@ -71,6 +71,18 @@ interface OperationalSettingsInput {
     pdvReceiptFontSize?: 'NORMAL' | 'LARGE' | 'XLARGE';
     pdvTefReceiptCompact?: boolean;
     pdvTicketSeparateJobs?: boolean;
+    tefSitefIp?: string;
+    tefSitefCodigoLoja?: string;
+    tefSitefTerminal?: string;
+    tefSitefParametrosAdicionais?: string;
+    tefCliSitefDllPath?: string;
+    smartTefApiBaseUrl?: string;
+    smartTefApiToken?: string;
+    smartTefTimeoutMs?: number;
+    smartTefTargetMode?: 'POS' | 'USER' | 'BROADCAST';
+    smartTefTargetValue?: string;
+    plugpagBridgeBaseUrl?: string;
+    plugpagBridgeTimeoutMs?: number;
     enableTimeSlots?: boolean;
     slotDurationMinutes?: number;
     slotCapacity?: number;
@@ -81,6 +93,7 @@ export class SettingsService {
   private static readonly paymentMethodsAllowed = ['PIX', 'CREDITO', 'DEBITO', 'DINHEIRO'] as const;
   private static readonly pdvPrintModesAllowed = ['BOTH', 'TICKETS_ONLY', 'RECEIPT_ONLY'] as const;
   private static readonly pdvReceiptFontSizesAllowed = ['NORMAL', 'LARGE', 'XLARGE'] as const;
+  private static readonly smartTefTargetModesAllowed = ['POS', 'USER', 'BROADCAST'] as const;
 
   private static normalizeWeekDays(value?: number[]) {
     if (!Array.isArray(value) || value.length === 0) return undefined;
@@ -184,6 +197,33 @@ export class SettingsService {
     return 'LARGE';
   }
 
+  private static normalizeOptionalText(value: unknown, maxLength: number): string | undefined {
+    if (value === undefined) return undefined;
+    const normalized = String(value ?? '').trim();
+    if (!normalized) return '';
+    return normalized.slice(0, maxLength);
+  }
+
+  private static normalizeSmartTefTimeout(value?: number): number | undefined {
+    if (value === undefined || value === null) return undefined;
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return 60000;
+    return Math.min(300000, Math.max(1000, Math.floor(parsed)));
+  }
+
+  private static normalizeSmartTefTargetMode(value?: string): 'POS' | 'USER' | 'BROADCAST' | undefined {
+    if (value === undefined) return undefined;
+    const normalized = String(value || '').trim().toUpperCase();
+    if (
+      SettingsService.smartTefTargetModesAllowed.includes(
+        normalized as (typeof SettingsService.smartTefTargetModesAllowed)[number]
+      )
+    ) {
+      return normalized as 'POS' | 'USER' | 'BROADCAST';
+    }
+    return 'POS';
+  }
+
   private static async ensureOperationalBlockedDateColumns() {
     await prisma.$executeRawUnsafe(`
       ALTER TABLE "OperationalSettings"
@@ -242,6 +282,63 @@ export class SettingsService {
     await prisma.$executeRawUnsafe(`
       ALTER TABLE "OperationalSettings"
       ADD COLUMN IF NOT EXISTS pdv_ticket_separate_jobs BOOLEAN NOT NULL DEFAULT true
+    `);
+  }
+
+  private static async ensureOperationalTefConfigColumns() {
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS tef_sitef_ip TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS tef_sitef_codigo_loja TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS tef_sitef_terminal TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS tef_sitef_parametros_adicionais TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS tef_clisitef_dll_path TEXT NOT NULL DEFAULT ''
+    `);
+  }
+
+  private static async ensureOperationalSmartTefColumns() {
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS smart_tef_api_base_url TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS smart_tef_api_token TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS smart_tef_timeout_ms INTEGER NOT NULL DEFAULT 60000
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS smart_tef_target_mode TEXT NOT NULL DEFAULT 'POS'
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS smart_tef_target_value TEXT NOT NULL DEFAULT ''
+    `);
+  }
+
+  private static async ensureOperationalPlugPagBridgeColumns() {
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS plugpag_bridge_base_url TEXT NOT NULL DEFAULT 'http://127.0.0.1:3051'
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS plugpag_bridge_timeout_ms INTEGER NOT NULL DEFAULT 15000
     `);
   }
   /**
@@ -369,6 +466,9 @@ export class SettingsService {
     await SettingsService.ensureOperationalBlockedDateColumns();
     await SettingsService.ensureOperationalPaymentMethodColumns();
     await SettingsService.ensureOperationalPrintColumns();
+    await SettingsService.ensureOperationalTefConfigColumns();
+    await SettingsService.ensureOperationalSmartTefColumns();
+    await SettingsService.ensureOperationalPlugPagBridgeColumns();
     let settings = await prisma.operationalSettings.findFirst();
 
     if (!settings) {
@@ -407,8 +507,20 @@ export class SettingsService {
       pdv_receipt_font_size: unknown;
       pdv_tef_receipt_compact: unknown;
       pdv_ticket_separate_jobs: unknown;
+      tef_sitef_ip: unknown;
+      tef_sitef_codigo_loja: unknown;
+      tef_sitef_terminal: unknown;
+      tef_sitef_parametros_adicionais: unknown;
+      tef_clisitef_dll_path: unknown;
+      smart_tef_api_base_url: unknown;
+      smart_tef_api_token: unknown;
+      smart_tef_timeout_ms: unknown;
+      smart_tef_target_mode: unknown;
+      smart_tef_target_value: unknown;
+      plugpag_bridge_base_url: unknown;
+      plugpag_bridge_timeout_ms: unknown;
     }>>(
-      `SELECT blocked_dates_pdv, blocked_dates_site, pdv_payment_methods_enabled, site_payment_methods_enabled, pdv_print_mode, pdv_receipt_copies, pdv_ticket_copies, pdv_pix_receipt_copies, pdv_tef_receipt_copies, pdv_allow_single_electronic_copy, pdv_receipt_font_size, pdv_tef_receipt_compact, pdv_ticket_separate_jobs
+      `SELECT blocked_dates_pdv, blocked_dates_site, pdv_payment_methods_enabled, site_payment_methods_enabled, pdv_print_mode, pdv_receipt_copies, pdv_ticket_copies, pdv_pix_receipt_copies, pdv_tef_receipt_copies, pdv_allow_single_electronic_copy, pdv_receipt_font_size, pdv_tef_receipt_compact, pdv_ticket_separate_jobs, tef_sitef_ip, tef_sitef_codigo_loja, tef_sitef_terminal, tef_sitef_parametros_adicionais, tef_clisitef_dll_path, smart_tef_api_base_url, smart_tef_api_token, smart_tef_timeout_ms, smart_tef_target_mode, smart_tef_target_value, plugpag_bridge_base_url, plugpag_bridge_timeout_ms
        FROM "OperationalSettings" WHERE id = $1 LIMIT 1`,
       settings.id
     );
@@ -426,6 +538,18 @@ export class SettingsService {
       pdv_receipt_font_size: 'LARGE',
       pdv_tef_receipt_compact: true,
       pdv_ticket_separate_jobs: true,
+      tef_sitef_ip: '',
+      tef_sitef_codigo_loja: '',
+      tef_sitef_terminal: '',
+      tef_sitef_parametros_adicionais: '',
+      tef_clisitef_dll_path: '',
+      smart_tef_api_base_url: '',
+      smart_tef_api_token: '',
+      smart_tef_timeout_ms: 60000,
+      smart_tef_target_mode: 'POS',
+      smart_tef_target_value: '',
+      plugpag_bridge_base_url: 'http://127.0.0.1:3051',
+      plugpag_bridge_timeout_ms: 15000,
     };
 
     return {
@@ -444,6 +568,19 @@ export class SettingsService {
       pdvTefReceiptCompact: blocked.pdv_tef_receipt_compact === true || String(blocked.pdv_tef_receipt_compact).toLowerCase() === 'true',
       pdvTicketSeparateJobs:
         blocked.pdv_ticket_separate_jobs === true || String(blocked.pdv_ticket_separate_jobs).toLowerCase() === 'true',
+      tefSitefIp: String(blocked.tef_sitef_ip || ''),
+      tefSitefCodigoLoja: String(blocked.tef_sitef_codigo_loja || ''),
+      tefSitefTerminal: String(blocked.tef_sitef_terminal || ''),
+      tefSitefParametrosAdicionais: String(blocked.tef_sitef_parametros_adicionais || ''),
+      tefCliSitefDllPath: String(blocked.tef_clisitef_dll_path || ''),
+      smartTefApiBaseUrl: String(blocked.smart_tef_api_base_url || ''),
+      smartTefApiToken: String(blocked.smart_tef_api_token || ''),
+      smartTefTimeoutMs: SettingsService.normalizeSmartTefTimeout(Number(blocked.smart_tef_timeout_ms)) || 60000,
+      smartTefTargetMode:
+        SettingsService.normalizeSmartTefTargetMode(String(blocked.smart_tef_target_mode || 'POS')) || 'POS',
+      smartTefTargetValue: String(blocked.smart_tef_target_value || ''),
+      plugpagBridgeBaseUrl: String(blocked.plugpag_bridge_base_url || 'http://127.0.0.1:3051'),
+      plugpagBridgeTimeoutMs: Number(blocked.plugpag_bridge_timeout_ms || 15000),
     };
   }
 
@@ -454,6 +591,9 @@ export class SettingsService {
     await SettingsService.ensureOperationalBlockedDateColumns();
     await SettingsService.ensureOperationalPaymentMethodColumns();
     await SettingsService.ensureOperationalPrintColumns();
+    await SettingsService.ensureOperationalTefConfigColumns();
+    await SettingsService.ensureOperationalSmartTefColumns();
+    await SettingsService.ensureOperationalPlugPagBridgeColumns();
     const existing = await prisma.operationalSettings.findFirst();
     const {
       blockedDatesPdv: _blockedDatesPdv,
@@ -469,6 +609,16 @@ export class SettingsService {
       pdvReceiptFontSize: _pdvReceiptFontSize,
       pdvTefReceiptCompact: _pdvTefReceiptCompact,
       pdvTicketSeparateJobs: _pdvTicketSeparateJobs,
+      tefSitefIp: _tefSitefIp,
+      tefSitefCodigoLoja: _tefSitefCodigoLoja,
+      tefSitefTerminal: _tefSitefTerminal,
+      tefSitefParametrosAdicionais: _tefSitefParametrosAdicionais,
+      tefCliSitefDllPath: _tefCliSitefDllPath,
+      smartTefApiBaseUrl: _smartTefApiBaseUrl,
+      smartTefApiToken: _smartTefApiToken,
+      smartTefTimeoutMs: _smartTefTimeoutMs,
+      smartTefTargetMode: _smartTefTargetMode,
+      smartTefTargetValue: _smartTefTargetValue,
       ...operationalBaseData
     } = data;
     const normalizedOpenDays = SettingsService.normalizeWeekDays(data.openWeekDays);
@@ -494,6 +644,24 @@ export class SettingsService {
       data.pdvTefReceiptCompact === undefined ? undefined : Boolean(data.pdvTefReceiptCompact);
     const normalizedPdvTicketSeparateJobs =
       data.pdvTicketSeparateJobs === undefined ? undefined : Boolean(data.pdvTicketSeparateJobs);
+    const normalizedTefSitefIp = SettingsService.normalizeOptionalText(data.tefSitefIp, 255);
+    const normalizedTefSitefCodigoLoja = SettingsService.normalizeOptionalText(data.tefSitefCodigoLoja, 64);
+    const normalizedTefSitefTerminal = SettingsService.normalizeOptionalText(data.tefSitefTerminal, 64);
+    const normalizedTefSitefParametrosAdicionais = SettingsService.normalizeOptionalText(
+      data.tefSitefParametrosAdicionais,
+      4000
+    );
+    const normalizedTefCliSitefDllPath = SettingsService.normalizeOptionalText(data.tefCliSitefDllPath, 1024);
+    const normalizedSmartTefApiBaseUrl = SettingsService.normalizeOptionalText(data.smartTefApiBaseUrl, 1024);
+    const normalizedSmartTefApiToken = SettingsService.normalizeOptionalText(data.smartTefApiToken, 2048);
+    const normalizedSmartTefTimeoutMs = SettingsService.normalizeSmartTefTimeout(data.smartTefTimeoutMs);
+    const normalizedSmartTefTargetMode = SettingsService.normalizeSmartTefTargetMode(data.smartTefTargetMode);
+    const normalizedSmartTefTargetValue = SettingsService.normalizeOptionalText(data.smartTefTargetValue, 255);
+    const normalizedPlugPagBridgeBaseUrl = SettingsService.normalizeOptionalText(
+      data.plugpagBridgeBaseUrl,
+      1024
+    );
+    const normalizedPlugPagBridgeTimeoutMs = SettingsService.normalizeSmartTefTimeout(data.plugpagBridgeTimeoutMs);
     
     const saved = await prisma.operationalSettings.upsert({
       where: { id: existing?.id || '' },
@@ -533,7 +701,19 @@ export class SettingsService {
       normalizedPdvTicketCopies !== undefined ||
       normalizedPdvReceiptFontSize !== undefined ||
       normalizedPdvTefReceiptCompact !== undefined ||
-      normalizedPdvTicketSeparateJobs !== undefined
+      normalizedPdvTicketSeparateJobs !== undefined ||
+      normalizedTefSitefIp !== undefined ||
+      normalizedTefSitefCodigoLoja !== undefined ||
+      normalizedTefSitefTerminal !== undefined ||
+      normalizedTefSitefParametrosAdicionais !== undefined ||
+      normalizedTefCliSitefDllPath !== undefined ||
+      normalizedSmartTefApiBaseUrl !== undefined ||
+      normalizedSmartTefApiToken !== undefined ||
+      normalizedSmartTefTimeoutMs !== undefined ||
+      normalizedSmartTefTargetMode !== undefined ||
+      normalizedSmartTefTargetValue !== undefined ||
+      normalizedPlugPagBridgeBaseUrl !== undefined ||
+      normalizedPlugPagBridgeTimeoutMs !== undefined
     ) {
       const pdvLiteral = SettingsService.toPgTextArrayLiteral(normalizedBlockedDatesPdv ?? []);
       const siteLiteral = SettingsService.toPgTextArrayLiteral(normalizedBlockedDatesSite ?? []);
@@ -557,8 +737,20 @@ export class SettingsService {
              pdv_allow_single_electronic_copy = $10::boolean,
              pdv_receipt_font_size = $11::text,
              pdv_tef_receipt_compact = $12::boolean,
-             pdv_ticket_separate_jobs = $13::boolean
-         WHERE id = $14`,
+             pdv_ticket_separate_jobs = $13::boolean,
+             tef_sitef_ip = $14::text,
+             tef_sitef_codigo_loja = $15::text,
+             tef_sitef_terminal = $16::text,
+             tef_sitef_parametros_adicionais = $17::text,
+             tef_clisitef_dll_path = $18::text,
+             smart_tef_api_base_url = $19::text,
+             smart_tef_api_token = $20::text,
+             smart_tef_timeout_ms = $21::integer,
+             smart_tef_target_mode = $22::text,
+             smart_tef_target_value = $23::text,
+             plugpag_bridge_base_url = $24::text,
+             plugpag_bridge_timeout_ms = $25::integer
+         WHERE id = $26`,
         pdvLiteral,
         siteLiteral,
         pdvPaymentLiteral,
@@ -572,6 +764,18 @@ export class SettingsService {
         normalizedPdvReceiptFontSize ?? 'LARGE',
         normalizedPdvTefReceiptCompact ?? true,
         normalizedPdvTicketSeparateJobs ?? true,
+        normalizedTefSitefIp ?? '',
+        normalizedTefSitefCodigoLoja ?? '',
+        normalizedTefSitefTerminal ?? '',
+        normalizedTefSitefParametrosAdicionais ?? '',
+        normalizedTefCliSitefDllPath ?? '',
+        normalizedSmartTefApiBaseUrl ?? '',
+        normalizedSmartTefApiToken ?? '',
+        normalizedSmartTefTimeoutMs ?? 60000,
+        normalizedSmartTefTargetMode ?? 'POS',
+        normalizedSmartTefTargetValue ?? '',
+        normalizedPlugPagBridgeBaseUrl ?? 'http://127.0.0.1:3051',
+        normalizedPlugPagBridgeTimeoutMs ?? 15000,
         saved.id
       );
     }

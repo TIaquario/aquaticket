@@ -66,6 +66,14 @@ temp/
 _tmp*/
 reports/
 runtime/*.json
+runtime/plugpag-windows-bridge/
+_vendor/
+release/
+.env.payment
+Catraca Alianza/
+teste-catraca.js
 *.bak-encoding
 *.zip
 *.rar
+__pycache__/
+*.pyc

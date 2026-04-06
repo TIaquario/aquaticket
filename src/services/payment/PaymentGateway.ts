@@ -40,6 +40,11 @@ export interface PaymentTransaction {
   qrCodeBase64?: string;        // QR Code em base64 para exibicao
   authorizationCode?: string;   // NSU/codigo de autorizacao (TEF)
   receipt?: string;             // Comprovante (TEF)
+  receiptStore?: string;        // Via estabelecimento (TEF)
+  receiptCustomer?: string;     // Via cliente (TEF)
+  nsuSitef?: string;            // NSU SiTef
+  nsuHost?: string;             // NSU Host
+  transactionDateTime?: string; // Data/hora retornada pelo provider
   errorMessage?: string;
   metadata?: Record<string, any>;
   createdAt: Date;
@@ -62,10 +67,19 @@ export interface InitiatePaymentResponse {
   status: PaymentStatus;
   lifecycleState?: PaymentLifecycleState;
   idempotencyKey?: string;
+  providerTransactionId?: string;
+  authorizationCode?: string;
+  receipt?: string;
+  receiptStore?: string;
+  receiptCustomer?: string;
+  nsuSitef?: string;
+  nsuHost?: string;
+  transactionDateTime?: string;
   qrCode?: string;
   qrCodeBase64?: string;
   expiresAt?: Date;
   message?: string;
+  metadata?: Record<string, any>;
 }
 
 export interface CancelPaymentRequest {
@@ -84,9 +98,16 @@ export interface QueryPaymentResponse {
   transactionId: string;
   status: PaymentStatus;
   lifecycleState?: PaymentLifecycleState;
+  providerTransactionId?: string;
   authorizationCode?: string;
   receipt?: string;
+  receiptStore?: string;
+  receiptCustomer?: string;
+  nsuSitef?: string;
+  nsuHost?: string;
+  transactionDateTime?: string;
   message?: string;
+  metadata?: Record<string, any>;
 }
 
 /**

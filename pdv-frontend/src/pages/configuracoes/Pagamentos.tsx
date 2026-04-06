@@ -17,6 +17,20 @@ interface PendingTransaction {
   message?: string;
 }
 
+interface RecoveryPendingItem {
+  transactionId: string;
+  orderId: string;
+  amount: number;
+  lifecycleState: string;
+  providerStatus: string;
+  lastMessage: string | null;
+  recoveryStatus: string | null;
+  recoveryCheckedAt: string | null;
+  recoveryLastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 interface SettlementBatch {
   batchId: string;
   count: number;
@@ -59,8 +73,74 @@ interface SettlementResponse {
   rows: SettlementRow[];
 }
 
+interface SmartTefRuntimeMonitor {
+  providerReady: boolean;
+  usingOverride: boolean;
+  config: {
+    apiBaseUrl: string;
+    timeoutMs: number;
+    defaultTargetMode: 'POS' | 'USER' | 'BROADCAST';
+    defaultTargetValue: string | null;
+    tokenConfigured: boolean;
+  };
+  monitor: {
+    status: 'READY' | 'INCOMPLETE';
+    statusLabel: string;
+    logMode: string;
+    lastRuntimeSyncAt: string;
+    notes: string[];
+  };
+}
+
+interface SmartTefHistoryItem {
+  id: string;
+  level: 'INFO' | 'WARN' | 'ERROR';
+  event: string;
+  message: string;
+  details?: Record<string, unknown>;
+  createdAt: string;
+}
+
+interface SmartTefHistoryFilters {
+  level: 'ALL' | 'INFO' | 'WARN' | 'ERROR';
+  search: string;
+  limit: number;
+  startDate: string;
+  endDate: string;
+}
+
+interface PlugPagDiagnostics {
+  success: boolean;
+  message?: string;
+  config?: {
+    baseUrl: string;
+    timeoutMs: number;
+  };
+  health?: {
+    ok?: boolean;
+    mode?: string;
+    paired?: boolean;
+    terminalSerial?: string | null;
+    terminalName?: string;
+    transactions?: number;
+  };
+  diagnostics?: {
+    success?: boolean;
+    error?: string;
+    message?: string;
+    diagnostics?: {
+      pythonVersion?: string;
+      pythonExecutable?: string;
+      pythonBits?: number;
+      dllDir?: string;
+      bluetoothPort?: string;
+      dllFiles?: Record<string, boolean>;
+    };
+  };
+}
+
 type Notice = { type: 'success' | 'error'; text: string } | null;
-type PagamentosTab = 'monitoramento' | 'tefAdmin' | 'conciliacao' | 'metodos';
+type PagamentosTab = 'monitoramento' | 'sitefConfig' | 'plugpagConfig' | 'smartTefConfig' | 'tefAdmin' | 'conciliacao' | 'metodos';
 
 interface PaymentChannelSettings {
   pdvPaymentMethodsEnabled: string[];
@@ -74,6 +154,18 @@ interface PaymentChannelSettings {
   pdvReceiptFontSize: 'NORMAL' | 'LARGE' | 'XLARGE';
   pdvTefReceiptCompact: boolean;
   pdvTicketSeparateJobs: boolean;
+  tefSitefIp: string;
+  tefSitefCodigoLoja: string;
+  tefSitefTerminal: string;
+  tefSitefParametrosAdicionais: string;
+  tefCliSitefDllPath: string;
+  smartTefApiBaseUrl: string;
+  smartTefApiToken: string;
+  smartTefTimeoutMs: number;
+  smartTefTargetMode: 'POS' | 'USER' | 'BROADCAST';
+  smartTefTargetValue: string;
+  plugpagBridgeBaseUrl: string;
+  plugpagBridgeTimeoutMs: number;
 }
 
 const paymentMethodOptions = [
@@ -95,6 +187,18 @@ const defaultChannelSettings: PaymentChannelSettings = {
   pdvReceiptFontSize: 'LARGE',
   pdvTefReceiptCompact: true,
   pdvTicketSeparateJobs: true,
+  tefSitefIp: '',
+  tefSitefCodigoLoja: '',
+  tefSitefTerminal: '',
+  tefSitefParametrosAdicionais: '',
+  tefCliSitefDllPath: '',
+  smartTefApiBaseUrl: '',
+  smartTefApiToken: '',
+  smartTefTimeoutMs: 60000,
+  smartTefTargetMode: 'POS',
+  smartTefTargetValue: '',
+  plugpagBridgeBaseUrl: 'http://127.0.0.1:3051',
+  plugpagBridgeTimeoutMs: 15000,
 };
 
 const card =
@@ -107,8 +211,10 @@ export function Pagamentos() {
   const { token } = useAuth();
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [loadingPending, setLoadingPending] = useState(false);
+  const [loadingRecoveryPending, setLoadingRecoveryPending] = useState(false);
   const [pinpadStatus, setPinpadStatus] = useState<PinpadStatus | null>(null);
   const [pending, setPending] = useState<PendingTransaction[]>([]);
+  const [recoveryPending, setRecoveryPending] = useState<RecoveryPendingItem[]>([]);
   const [hasPendingLoaded, setHasPendingLoaded] = useState(false);
   const [txId, setTxId] = useState('');
   const [managerPass, setManagerPass] = useState('');
@@ -117,6 +223,23 @@ export function Pagamentos() {
   const [notice, setNotice] = useState<Notice>(null);
   const [methodsLoading, setMethodsLoading] = useState(false);
   const [methodsSaving, setMethodsSaving] = useState(false);
+  const [sitefTesting, setSitefTesting] = useState(false);
+  const [smartTefTesting, setSmartTefTesting] = useState(false);
+  const [plugPagTesting, setPlugPagTesting] = useState(false);
+  const [plugPagDiagnosticsLoading, setPlugPagDiagnosticsLoading] = useState(false);
+  const [plugPagDiagnostics, setPlugPagDiagnostics] = useState<PlugPagDiagnostics | null>(null);
+  const [smartTefMonitorLoading, setSmartTefMonitorLoading] = useState(false);
+  const [smartTefMonitor, setSmartTefMonitor] = useState<SmartTefRuntimeMonitor | null>(null);
+  const [smartTefHistoryLoading, setSmartTefHistoryLoading] = useState(false);
+  const [smartTefHistoryClearing, setSmartTefHistoryClearing] = useState(false);
+  const [smartTefHistory, setSmartTefHistory] = useState<SmartTefHistoryItem[]>([]);
+  const [smartTefHistoryFilters, setSmartTefHistoryFilters] = useState<SmartTefHistoryFilters>({
+    level: 'ALL',
+    search: '',
+    limit: 10,
+    startDate: '',
+    endDate: '',
+  });
   const [channelSettings, setChannelSettings] = useState<PaymentChannelSettings>(defaultChannelSettings);
 
   const [reconciliationLoading, setReconciliationLoading] = useState(false);
@@ -132,6 +255,38 @@ export function Pagamentos() {
   const api = API_BASE_URL;
   const getErrorMessage = (error: unknown) =>
     error instanceof Error ? error.message : 'Erro inesperado';
+
+  const filteredSmartTefHistory = smartTefHistory
+    .filter((item) => {
+      const itemDate = new Date(item.createdAt);
+      if (smartTefHistoryFilters.startDate) {
+        const start = new Date(`${smartTefHistoryFilters.startDate}T00:00:00`);
+        if (itemDate < start) return false;
+      }
+      if (smartTefHistoryFilters.endDate) {
+        const end = new Date(`${smartTefHistoryFilters.endDate}T23:59:59.999`);
+        if (itemDate > end) return false;
+      }
+
+      if (smartTefHistoryFilters.level !== 'ALL' && item.level !== smartTefHistoryFilters.level) {
+        return false;
+      }
+
+      const search = smartTefHistoryFilters.search.trim().toLowerCase();
+      if (!search) return true;
+
+      const haystack = [
+        item.event,
+        item.message,
+        item.level,
+        item.details ? JSON.stringify(item.details) : '',
+      ]
+        .join(' ')
+        .toLowerCase();
+
+      return haystack.includes(search);
+    })
+    .slice(0, smartTefHistoryFilters.limit);
 
   const notify = (type: 'success' | 'error', text: string) => {
     setNotice({ type, text });
@@ -187,6 +342,25 @@ export function Pagamentos() {
             : 'LARGE',
         pdvTefReceiptCompact: data?.pdvTefReceiptCompact !== false,
         pdvTicketSeparateJobs: data?.pdvTicketSeparateJobs !== false,
+        tefSitefIp: String(data?.tefSitefIp || ''),
+        tefSitefCodigoLoja: String(data?.tefSitefCodigoLoja || ''),
+        tefSitefTerminal: String(data?.tefSitefTerminal || ''),
+        tefSitefParametrosAdicionais: String(data?.tefSitefParametrosAdicionais || ''),
+        tefCliSitefDllPath: String(data?.tefCliSitefDllPath || ''),
+        smartTefApiBaseUrl: String(data?.smartTefApiBaseUrl || ''),
+        smartTefApiToken: String(data?.smartTefApiToken || ''),
+        smartTefTimeoutMs: Number.isFinite(Number(data?.smartTefTimeoutMs))
+          ? Math.min(300000, Math.max(1000, Math.floor(Number(data?.smartTefTimeoutMs))))
+          : 60000,
+        smartTefTargetMode:
+          data?.smartTefTargetMode === 'USER' || data?.smartTefTargetMode === 'BROADCAST'
+            ? data.smartTefTargetMode
+            : 'POS',
+        smartTefTargetValue: String(data?.smartTefTargetValue || ''),
+        plugpagBridgeBaseUrl: String(data?.plugpagBridgeBaseUrl || 'http://127.0.0.1:3051'),
+        plugpagBridgeTimeoutMs: Number.isFinite(Number(data?.plugpagBridgeTimeoutMs))
+          ? Math.min(300000, Math.max(1000, Math.floor(Number(data?.plugpagBridgeTimeoutMs))))
+          : 15000,
       });
     } catch (error: unknown) {
       notify('error', `Erro ao carregar métodos de pagamento: ${getErrorMessage(error)}`);
@@ -237,12 +411,26 @@ export function Pagamentos() {
           pdvReceiptFontSize: channelSettings.pdvReceiptFontSize,
           pdvTefReceiptCompact: channelSettings.pdvTefReceiptCompact,
           pdvTicketSeparateJobs: channelSettings.pdvTicketSeparateJobs,
+          tefSitefIp: channelSettings.tefSitefIp.trim(),
+          tefSitefCodigoLoja: channelSettings.tefSitefCodigoLoja.trim(),
+          tefSitefTerminal: channelSettings.tefSitefTerminal.trim(),
+          tefSitefParametrosAdicionais: channelSettings.tefSitefParametrosAdicionais.trim(),
+          tefCliSitefDllPath: channelSettings.tefCliSitefDllPath.trim(),
+          smartTefApiBaseUrl: channelSettings.smartTefApiBaseUrl.trim(),
+          smartTefApiToken: channelSettings.smartTefApiToken.trim(),
+          smartTefTimeoutMs: channelSettings.smartTefTimeoutMs,
+          smartTefTargetMode: channelSettings.smartTefTargetMode,
+          smartTefTargetValue: channelSettings.smartTefTargetValue.trim(),
+          plugpagBridgeBaseUrl: channelSettings.plugpagBridgeBaseUrl.trim(),
+          plugpagBridgeTimeoutMs: channelSettings.plugpagBridgeTimeoutMs,
         }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.error || 'Falha ao salvar métodos por canal');
       notify('success', 'Metodos de pagamento por canal salvos.');
       await loadPaymentChannelSettings();
+      await loadSmartTefMonitor();
+      await loadSmartTefHistory();
     } catch (error: unknown) {
       notify('error', `Erro ao salvar métodos de pagamento: ${getErrorMessage(error)}`);
     } finally {
@@ -264,6 +452,18 @@ export function Pagamentos() {
         pdvReceiptFontSize: 'LARGE',
         pdvTefReceiptCompact: true,
         pdvTicketSeparateJobs: true,
+        tefSitefIp: channelSettings.tefSitefIp,
+        tefSitefCodigoLoja: channelSettings.tefSitefCodigoLoja,
+        tefSitefTerminal: channelSettings.tefSitefTerminal,
+        tefSitefParametrosAdicionais: channelSettings.tefSitefParametrosAdicionais,
+        tefCliSitefDllPath: channelSettings.tefCliSitefDllPath,
+        smartTefApiBaseUrl: channelSettings.smartTefApiBaseUrl,
+        smartTefApiToken: channelSettings.smartTefApiToken,
+        smartTefTimeoutMs: channelSettings.smartTefTimeoutMs,
+        smartTefTargetMode: channelSettings.smartTefTargetMode,
+        smartTefTargetValue: channelSettings.smartTefTargetValue,
+        plugpagBridgeBaseUrl: channelSettings.plugpagBridgeBaseUrl,
+        plugpagBridgeTimeoutMs: channelSettings.plugpagBridgeTimeoutMs,
       });
       return;
     }
@@ -281,6 +481,18 @@ export function Pagamentos() {
         pdvReceiptFontSize: 'LARGE',
         pdvTefReceiptCompact: true,
         pdvTicketSeparateJobs: true,
+        tefSitefIp: channelSettings.tefSitefIp,
+        tefSitefCodigoLoja: channelSettings.tefSitefCodigoLoja,
+        tefSitefTerminal: channelSettings.tefSitefTerminal,
+        tefSitefParametrosAdicionais: channelSettings.tefSitefParametrosAdicionais,
+        tefCliSitefDllPath: channelSettings.tefCliSitefDllPath,
+        smartTefApiBaseUrl: channelSettings.smartTefApiBaseUrl,
+        smartTefApiToken: channelSettings.smartTefApiToken,
+        smartTefTimeoutMs: channelSettings.smartTefTimeoutMs,
+        smartTefTargetMode: channelSettings.smartTefTargetMode,
+        smartTefTargetValue: channelSettings.smartTefTargetValue,
+        plugpagBridgeBaseUrl: channelSettings.plugpagBridgeBaseUrl,
+        plugpagBridgeTimeoutMs: channelSettings.plugpagBridgeTimeoutMs,
       });
       return;
     }
@@ -298,6 +510,18 @@ export function Pagamentos() {
         pdvReceiptFontSize: 'LARGE',
         pdvTefReceiptCompact: true,
         pdvTicketSeparateJobs: true,
+        tefSitefIp: channelSettings.tefSitefIp,
+        tefSitefCodigoLoja: channelSettings.tefSitefCodigoLoja,
+        tefSitefTerminal: channelSettings.tefSitefTerminal,
+        tefSitefParametrosAdicionais: channelSettings.tefSitefParametrosAdicionais,
+        tefCliSitefDllPath: channelSettings.tefCliSitefDllPath,
+        smartTefApiBaseUrl: channelSettings.smartTefApiBaseUrl,
+        smartTefApiToken: channelSettings.smartTefApiToken,
+        smartTefTimeoutMs: channelSettings.smartTefTimeoutMs,
+        smartTefTargetMode: channelSettings.smartTefTargetMode,
+        smartTefTargetValue: channelSettings.smartTefTargetValue,
+        plugpagBridgeBaseUrl: channelSettings.plugpagBridgeBaseUrl,
+        plugpagBridgeTimeoutMs: channelSettings.plugpagBridgeTimeoutMs,
       });
       return;
     }
@@ -308,6 +532,8 @@ export function Pagamentos() {
   useEffect(() => {
     if (!token) return;
     void loadPaymentChannelSettings();
+    void loadSmartTefMonitor();
+    void loadSmartTefHistory();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
@@ -348,6 +574,248 @@ export function Pagamentos() {
     } finally {
       setLoadingPending(false);
     }
+  };
+
+  const fetchRecoveryPending = async () => {
+    if (!token) {
+      notify('error', 'Sessão expirada. Faça login novamente.');
+      return;
+    }
+    setLoadingRecoveryPending(true);
+    try {
+      const res = await fetch(`${api}/payment/tef/recovery-pending`, { headers: headers ?? undefined });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Falha ao consultar pendências pós-reinício');
+      setRecoveryPending(Array.isArray(data?.items) ? data.items : []);
+      notify('success', 'Pendências pós-reinício consultadas.');
+    } catch (error: unknown) {
+      notify('error', `Erro ao consultar pendências pós-reinício: ${getErrorMessage(error)}`);
+    } finally {
+      setLoadingRecoveryPending(false);
+    }
+  };
+
+  const testSitefCommunication = async () => {
+    if (!token) {
+      notify('error', 'Sessão expirada. Faça login novamente.');
+      return;
+    }
+
+    setSitefTesting(true);
+    try {
+      const res = await fetch(`${api}/api/settings/operational/tef/sitef/test`, {
+        method: 'POST',
+        headers: headers ?? undefined,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.message || data?.error || 'Falha ao testar comunicação com o SiTef');
+      }
+      notify('success', data?.message || 'Teste de comunicação com o SiTef concluído.');
+    } catch (error: unknown) {
+      notify('error', `Erro no teste do SiTef: ${getErrorMessage(error)}`);
+    } finally {
+      setSitefTesting(false);
+    }
+  };
+
+  const testSmartTefConfiguration = async () => {
+    if (!token) {
+      notify('error', 'Sessão expirada. Faça login novamente.');
+      return;
+    }
+
+    setSmartTefTesting(true);
+    try {
+      const res = await fetch(`${api}/api/settings/operational/tef/smarttef/test`, {
+        method: 'POST',
+        headers: headers ?? undefined,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.message || data?.error || 'Falha ao validar a configuração Smart TEF');
+      }
+      notify('success', data?.message || 'Configuração Smart TEF validada.');
+      await loadSmartTefMonitor();
+      await loadSmartTefHistory();
+    } catch (error: unknown) {
+      notify('error', `Erro no Smart TEF: ${getErrorMessage(error)}`);
+    } finally {
+      setSmartTefTesting(false);
+    }
+  };
+
+  const testPlugPagConfiguration = async () => {
+    if (!token) {
+      notify('error', 'Sessão expirada. Faça login novamente.');
+      return;
+    }
+
+    setPlugPagTesting(true);
+    try {
+      const res = await fetch(`${api}/api/settings/operational/tef/plugpag/test`, {
+        method: 'POST',
+        headers: headers ?? undefined,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.message || data?.error || 'Falha ao validar a bridge PlugPag');
+      }
+      notify('success', data?.message || 'Bridge PlugPag validada.');
+    } catch (error: unknown) {
+      notify('error', `Erro na bridge PlugPag: ${getErrorMessage(error)}`);
+    } finally {
+      setPlugPagTesting(false);
+    }
+  };
+
+  const runPlugPagDiagnostics = async () => {
+    if (!token) {
+      notify('error', 'Sessão expirada. Faça login novamente.');
+      return;
+    }
+
+    setPlugPagDiagnosticsLoading(true);
+    try {
+      const res = await fetch(`${api}/api/settings/operational/tef/plugpag/diagnostics`, {
+        method: 'POST',
+        headers: headers ?? undefined,
+      });
+      const data = await res.json().catch(() => null);
+      setPlugPagDiagnostics(data);
+      if (!res.ok) {
+        throw new Error(data?.message || data?.error || 'Falha ao executar diagnóstico da bridge PlugPag');
+      }
+      notify('success', data?.message || 'Diagnóstico PlugPag concluído.');
+    } catch (error: unknown) {
+      notify('error', `Erro no diagnóstico PlugPag: ${getErrorMessage(error)}`);
+    } finally {
+      setPlugPagDiagnosticsLoading(false);
+    }
+  };
+
+  const loadSmartTefMonitor = async (showSuccessNotice = false) => {
+    if (!token) {
+      notify('error', 'Sessão expirada. Faça login novamente.');
+      return;
+    }
+
+    setSmartTefMonitorLoading(true);
+    try {
+      const res = await fetch(`${api}/api/settings/operational/tef/smarttef/runtime`, {
+        headers: headers ?? undefined,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.message || data?.error || 'Falha ao carregar o monitor Smart TEF');
+      }
+
+      setSmartTefMonitor({
+        providerReady: Boolean(data?.providerReady),
+        usingOverride: Boolean(data?.usingOverride),
+        config: {
+          apiBaseUrl: String(data?.config?.apiBaseUrl || ''),
+          timeoutMs: Number(data?.config?.timeoutMs || 60000),
+          defaultTargetMode:
+            data?.config?.defaultTargetMode === 'USER' || data?.config?.defaultTargetMode === 'BROADCAST'
+              ? data.config.defaultTargetMode
+              : 'POS',
+          defaultTargetValue: data?.config?.defaultTargetValue
+            ? String(data.config.defaultTargetValue)
+            : null,
+          tokenConfigured: Boolean(data?.config?.tokenConfigured),
+        },
+        monitor: {
+          status: data?.monitor?.status === 'READY' ? 'READY' : 'INCOMPLETE',
+          statusLabel: String(data?.monitor?.statusLabel || 'Monitor Smart TEF'),
+          logMode: String(data?.monitor?.logMode || 'LOCAL_ONLY'),
+          lastRuntimeSyncAt: String(data?.monitor?.lastRuntimeSyncAt || new Date().toISOString()),
+          notes: Array.isArray(data?.monitor?.notes) ? data.monitor.notes.map(String) : [],
+        },
+      });
+
+      if (showSuccessNotice) {
+        notify('success', 'Monitor Smart TEF atualizado.');
+      }
+    } catch (error: unknown) {
+      notify('error', `Erro ao carregar monitor Smart TEF: ${getErrorMessage(error)}`);
+    } finally {
+      setSmartTefMonitorLoading(false);
+    }
+  };
+
+  const loadSmartTefHistory = async (showSuccessNotice = false) => {
+    if (!token) {
+      notify('error', 'Sessão expirada. Faça login novamente.');
+      return;
+    }
+
+    setSmartTefHistoryLoading(true);
+    try {
+      const res = await fetch(`${api}/api/settings/operational/tef/smarttef/logs`, {
+        headers: headers ?? undefined,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.message || data?.error || 'Falha ao carregar histórico Smart TEF');
+      }
+      setSmartTefHistory(Array.isArray(data?.items) ? data.items : []);
+      if (showSuccessNotice) {
+        notify('success', 'Histórico Smart TEF atualizado.');
+      }
+    } catch (error: unknown) {
+      notify('error', `Erro ao carregar histórico Smart TEF: ${getErrorMessage(error)}`);
+    } finally {
+      setSmartTefHistoryLoading(false);
+    }
+  };
+
+  const clearSmartTefHistory = async () => {
+    if (!token) {
+      notify('error', 'Sessão expirada. Faça login novamente.');
+      return;
+    }
+
+    setSmartTefHistoryClearing(true);
+    try {
+      const res = await fetch(`${api}/api/settings/operational/tef/smarttef/logs`, {
+        method: 'DELETE',
+        headers: headers ?? undefined,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.message || data?.error || 'Falha ao limpar histórico Smart TEF');
+      }
+      notify('success', data?.message || 'Histórico Smart TEF limpo.');
+      await loadSmartTefHistory();
+    } catch (error: unknown) {
+      notify('error', `Erro ao limpar histórico Smart TEF: ${getErrorMessage(error)}`);
+    } finally {
+      setSmartTefHistoryClearing(false);
+    }
+  };
+
+  const exportSmartTefHistoryJson = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      filters: smartTefHistoryFilters,
+      totalItems: smartTefHistory.length,
+      exportedItems: filteredSmartTefHistory.length,
+      items: filteredSmartTefHistory,
+    };
+
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `smarttef-history-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    notify('success', 'Histórico Smart TEF exportado em JSON.');
   };
 
   const postAction = async (url: string, body: Record<string, unknown>) => {
@@ -507,6 +975,9 @@ export function Pagamentos() {
           <div className="flex w-max min-w-full gap-2">
           {[
             { id: 'monitoramento', label: 'Monitoramento PinPad' },
+            { id: 'sitefConfig', label: 'SiTef / CliSiTef' },
+            { id: 'plugpagConfig', label: 'PlugPag Windows' },
+            { id: 'smartTefConfig', label: 'Smart TEF' },
             { id: 'tefAdmin', label: 'A\u00e7\u00f5es TEF' },
             { id: 'conciliacao', label: 'Concilia\u00e7\u00e3o' },
             { id: 'metodos', label: 'Esp\u00e9cies por Canal' },
@@ -531,7 +1002,7 @@ export function Pagamentos() {
       <section className={card}>
         <h2 className="text-lg font-semibold text-gray-800">Estado atual do ambiente</h2>
         <p className="text-sm text-gray-600">
-          O modo TEF/PIX (mock ou real) e credenciais são definidos por variáveis de ambiente do backend (`.env`).
+          Consulte o pinpad, acompanhe pendências TEF e valide o ambiente antes da operação.
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <button onClick={checkPinpad} disabled={loadingStatus} className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-60 text-sm font-semibold w-full">
@@ -571,6 +1042,574 @@ export function Pagamentos() {
             Nenhuma transação pendente no momento.
           </div>
         )}
+      </section>
+      )}
+
+      {activeTab === 'plugpagConfig' && (
+        <section className={card}>
+          <h2 className="text-lg font-semibold text-gray-800">Configuração da bridge PlugPag Windows</h2>
+          <p className="text-sm text-gray-600">
+            Use esta área para apontar o AquaTicket para a bridge local do PlugPag Windows que roda no caixa.
+          </p>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className={label}>URL base da bridge</label>
+              <input
+                className={input}
+                value={channelSettings.plugpagBridgeBaseUrl}
+                onChange={(e) =>
+                  setChannelSettings((prev) => ({ ...prev, plugpagBridgeBaseUrl: e.target.value }))
+                }
+                placeholder="http://127.0.0.1:3051"
+              />
+              <p className="text-xs text-gray-500 mt-1">
+                Normalmente será a bridge local no próprio Windows do caixa.
+              </p>
+            </div>
+
+            <div>
+              <label className={label}>Timeout da bridge (ms)</label>
+              <input
+                type="number"
+                min={1000}
+                max={300000}
+                className={input}
+                value={channelSettings.plugpagBridgeTimeoutMs}
+                onChange={(e) =>
+                  setChannelSettings((prev) => ({
+                    ...prev,
+                    plugpagBridgeTimeoutMs: Math.min(300000, Math.max(1000, Number(e.target.value) || 15000)),
+                  }))
+                }
+              />
+              <p className="text-xs text-gray-500 mt-1">
+                Intervalo máximo para responder quando o backend consultar a bridge local.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-3">
+            <button
+              onClick={savePaymentChannelSettings}
+              disabled={methodsSaving}
+              className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 disabled:opacity-60"
+            >
+              {methodsSaving ? 'Salvando...' : 'Salvar configuração PlugPag'}
+            </button>
+            <button
+              onClick={testPlugPagConfiguration}
+              disabled={plugPagTesting}
+              className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 text-sm font-semibold hover:bg-slate-50 disabled:opacity-60"
+            >
+              {plugPagTesting ? 'Validando...' : 'Validar bridge PlugPag'}
+            </button>
+            <button
+              onClick={runPlugPagDiagnostics}
+              disabled={plugPagDiagnosticsLoading}
+              className="px-4 py-2 rounded-lg border border-emerald-300 text-emerald-800 text-sm font-semibold hover:bg-emerald-50 disabled:opacity-60"
+            >
+              {plugPagDiagnosticsLoading ? 'Diagnosticando...' : 'Diagnóstico SDK PlugPag'}
+            </button>
+          </div>
+
+          <div className="rounded-xl border border-emerald-100 bg-emerald-50/70 p-4 text-sm text-emerald-900">
+            <p className="font-semibold">Próximo passo operacional</p>
+            <p className="mt-1">
+              Depois da validação, suba a bridge local com <code>npm run dev:plugpag-bridge</code> e teste o endpoint <code>/health</code> antes de integrar o SDK oficial.
+            </p>
+          </div>
+
+          {plugPagDiagnostics && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3 text-sm text-slate-800">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-semibold">Resultado do diagnóstico</span>
+                <span
+                  className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${
+                    plugPagDiagnostics.success
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-amber-100 text-amber-900'
+                  }`}
+                >
+                  {plugPagDiagnostics.success ? 'Pronto para teste real' : 'Pendências encontradas'}
+                </span>
+              </div>
+
+              {plugPagDiagnostics.message && <p>{plugPagDiagnostics.message}</p>}
+              {plugPagDiagnostics.diagnostics?.error && (
+                <p className="text-amber-900 font-medium">{plugPagDiagnostics.diagnostics.error}</p>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="rounded-lg border border-slate-200 bg-white p-3">
+                  <p className="text-xs uppercase tracking-wide text-slate-500">Bridge</p>
+                  <p><strong>URL:</strong> {plugPagDiagnostics.config?.baseUrl || '-'}</p>
+                  <p><strong>Modo:</strong> {plugPagDiagnostics.health?.mode || '-'}</p>
+                  <p><strong>Pareada:</strong> {plugPagDiagnostics.health?.paired ? 'Sim' : 'Não'}</p>
+                  <p><strong>Terminal:</strong> {plugPagDiagnostics.health?.terminalName || '-'}</p>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 bg-white p-3">
+                  <p className="text-xs uppercase tracking-wide text-slate-500">Python / DLL</p>
+                  <p><strong>Python:</strong> {plugPagDiagnostics.diagnostics?.diagnostics?.pythonExecutable || '-'}</p>
+                  <p><strong>Bits:</strong> {plugPagDiagnostics.diagnostics?.diagnostics?.pythonBits || '-'}</p>
+                  <p><strong>Bluetooth:</strong> {plugPagDiagnostics.diagnostics?.diagnostics?.bluetoothPort || '-'}</p>
+                  <p><strong>DLL dir:</strong> {plugPagDiagnostics.diagnostics?.diagnostics?.dllDir || '-'}</p>
+                </div>
+              </div>
+
+              {plugPagDiagnostics.diagnostics?.diagnostics?.dllFiles && (
+                <div className="rounded-lg border border-slate-200 bg-white p-3">
+                  <p className="text-xs uppercase tracking-wide text-slate-500 mb-2">Arquivos da DLL</p>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                    {Object.entries(plugPagDiagnostics.diagnostics.diagnostics.dllFiles).map(([file, exists]) => (
+                      <div key={file} className="flex items-center justify-between rounded-md border border-slate-200 px-3 py-2">
+                        <span>{file}</span>
+                        <span className={exists ? 'text-emerald-700 font-semibold' : 'text-rose-700 font-semibold'}>
+                          {exists ? 'OK' : 'Faltando'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {activeTab === 'smartTefConfig' && (
+      <section className={card}>
+        <div className="flex flex-col gap-2">
+          <h2 className="text-lg font-semibold text-gray-800">Configuração administrativa do Smart TEF</h2>
+          <p className="text-sm text-gray-600">
+            Prepare a URL da API, token, timeout e estratégia de direcionamento. A integração real será conectada assim que os endpoints oficiais forem confirmados.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className={label}>URL base da API</label>
+            <input
+              className={input}
+              placeholder="https://api.smarttef.exemplo"
+              value={channelSettings.smartTefApiBaseUrl}
+              onChange={(e) => setChannelSettings((prev) => ({ ...prev, smartTefApiBaseUrl: e.target.value }))}
+            />
+          </div>
+          <div>
+            <label className={label}>Token da API</label>
+            <input
+              className={input}
+              type="password"
+              placeholder="Token fornecido pelo Smart TEF"
+              value={channelSettings.smartTefApiToken}
+              onChange={(e) => setChannelSettings((prev) => ({ ...prev, smartTefApiToken: e.target.value }))}
+            />
+          </div>
+          <div>
+            <label className={label}>Timeout da operação (ms)</label>
+            <input
+              className={input}
+              type="number"
+              min={1000}
+              max={300000}
+              value={channelSettings.smartTefTimeoutMs}
+              onChange={(e) =>
+                setChannelSettings((prev) => ({
+                  ...prev,
+                  smartTefTimeoutMs: Math.min(300000, Math.max(1000, Number(e.target.value || 60000))),
+                }))
+              }
+            />
+          </div>
+          <div>
+            <label className={label}>Modo de direcionamento</label>
+            <select
+              className={input}
+              value={channelSettings.smartTefTargetMode}
+              onChange={(e) =>
+                setChannelSettings((prev) => ({
+                  ...prev,
+                  smartTefTargetMode:
+                    e.target.value === 'USER' || e.target.value === 'BROADCAST' ? e.target.value : 'POS',
+                }))
+              }
+            >
+              <option value="POS">Por POS</option>
+              <option value="USER">Por usuário</option>
+              <option value="BROADCAST">Todos os POS</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label className={label}>Terminal / usuário padrão</label>
+          <input
+            className={input}
+            placeholder="Número de série, nome do terminal ou usuário"
+            value={channelSettings.smartTefTargetValue}
+            onChange={(e) => setChannelSettings((prev) => ({ ...prev, smartTefTargetValue: e.target.value }))}
+          />
+        </div>
+
+        <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-800">
+          Recomendação: mantenha um terminal padrão por caixa e valide o token antes de começar a implementação da venda real.
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2">
+          <button
+            disabled={methodsSaving}
+            onClick={savePaymentChannelSettings}
+            className="bg-slate-800 text-white px-4 py-2 rounded-lg hover:bg-slate-900 disabled:opacity-60 text-sm font-semibold"
+          >
+            {methodsSaving ? 'Salvando...' : 'Salvar configuração Smart TEF'}
+          </button>
+          <button
+            disabled={smartTefTesting}
+            onClick={testSmartTefConfiguration}
+            className="bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 disabled:opacity-60 text-sm font-semibold"
+          >
+            {smartTefTesting ? 'Validando...' : 'Validar configuração Smart TEF'}
+          </button>
+        </div>
+
+        <div className="border border-gray-200 rounded-xl p-4 md:p-5 space-y-4 bg-gray-50">
+          <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+            <div>
+              <h3 className="text-base font-semibold text-gray-800">Monitor Smart TEF</h3>
+              <p className="text-sm text-gray-600">
+                Resumo da configuração ativa no backend, alvo padrão e trilha local do provider.
+              </p>
+            </div>
+            <button
+              disabled={smartTefMonitorLoading}
+              onClick={() => void loadSmartTefMonitor(true)}
+              className="bg-white border border-gray-300 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-100 disabled:opacity-60 text-sm font-semibold"
+            >
+              {smartTefMonitorLoading ? 'Atualizando...' : 'Atualizar monitor'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+            <div className="rounded-lg border border-gray-200 bg-white p-4">
+              <p className="text-xs uppercase tracking-[0.2em] text-gray-500 mb-2">Status</p>
+              <p className={`text-sm font-semibold ${smartTefMonitor?.providerReady ? 'text-emerald-700' : 'text-amber-700'}`}>
+                {smartTefMonitor?.monitor.statusLabel || 'Aguardando leitura'}
+              </p>
+            </div>
+            <div className="rounded-lg border border-gray-200 bg-white p-4">
+              <p className="text-xs uppercase tracking-[0.2em] text-gray-500 mb-2">Token</p>
+              <p className="text-sm font-semibold text-gray-800">
+                {smartTefMonitor?.config.tokenConfigured ? 'Configurado' : 'Pendente'}
+              </p>
+            </div>
+            <div className="rounded-lg border border-gray-200 bg-white p-4">
+              <p className="text-xs uppercase tracking-[0.2em] text-gray-500 mb-2">Direcionamento</p>
+              <p className="text-sm font-semibold text-gray-800">
+                {smartTefMonitor?.config.defaultTargetMode || channelSettings.smartTefTargetMode}
+              </p>
+            </div>
+            <div className="rounded-lg border border-gray-200 bg-white p-4">
+              <p className="text-xs uppercase tracking-[0.2em] text-gray-500 mb-2">Timeout</p>
+              <p className="text-sm font-semibold text-gray-800">
+                {smartTefMonitor?.config.timeoutMs || channelSettings.smartTefTimeoutMs} ms
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-[1.15fr_0.85fr] gap-4">
+            <div className="rounded-lg border border-gray-200 bg-white p-4 space-y-3">
+              <div>
+                <p className="text-xs uppercase tracking-[0.2em] text-gray-500 mb-1">Endpoint ativo</p>
+                <p className="text-sm font-semibold text-gray-800 break-all">
+                  {smartTefMonitor?.config.apiBaseUrl || 'URL base ainda não configurada'}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs uppercase tracking-[0.2em] text-gray-500 mb-1">Alvo padrão</p>
+                <p className="text-sm text-gray-700">
+                  {smartTefMonitor?.config.defaultTargetValue || 'Nenhum terminal ou usuário padrão definido.'}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs uppercase tracking-[0.2em] text-gray-500 mb-1">Última sincronização</p>
+                <p className="text-sm text-gray-700">
+                  {smartTefMonitor?.monitor.lastRuntimeSyncAt
+                    ? new Date(smartTefMonitor.monitor.lastRuntimeSyncAt).toLocaleString('pt-BR')
+                    : 'Ainda não sincronizado'}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-gray-200 bg-white p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs uppercase tracking-[0.2em] text-gray-500">Trilha local</p>
+                  <p className="text-sm font-semibold text-gray-800">
+                    {smartTefMonitor?.monitor.logMode === 'LOCAL_ONLY' ? 'Somente configuração local' : smartTefMonitor?.monitor.logMode || 'Aguardando integração'}
+                  </p>
+                </div>
+                <span className="rounded-full bg-blue-50 border border-blue-200 px-3 py-1 text-xs font-semibold text-blue-700">
+                  Runtime
+                </span>
+              </div>
+              <div className="space-y-2">
+                {(smartTefMonitor?.monitor.notes || [
+                  'Assim que a API oficial estiver conectada, este bloco mostrará o comportamento real do provider.',
+                ]).map((note, index) => (
+                  <div key={`${note}-${index}`} className="rounded-lg bg-gray-50 border border-gray-200 px-3 py-2 text-sm text-gray-700">
+                    {note}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="border border-gray-200 rounded-xl p-4 md:p-5 space-y-4 bg-white">
+          <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+            <div>
+              <h3 className="text-base font-semibold text-gray-800">Histórico Smart TEF</h3>
+              <p className="text-sm text-gray-600">
+                Trilha local dos eventos do provider enquanto a API oficial ainda não está conectada.
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <button
+                disabled={smartTefHistoryLoading}
+                onClick={() => void loadSmartTefHistory(true)}
+                className="bg-white border border-gray-300 text-gray-700 px-4 py-2 rounded-lg hover:bg-gray-100 disabled:opacity-60 text-sm font-semibold"
+              >
+                {smartTefHistoryLoading ? 'Atualizando...' : 'Atualizar histórico'}
+              </button>
+              <button
+                disabled={smartTefHistoryClearing}
+                onClick={() => void clearSmartTefHistory()}
+                className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-2 rounded-lg hover:bg-rose-100 disabled:opacity-60 text-sm font-semibold"
+              >
+                {smartTefHistoryClearing ? 'Limpando...' : 'Limpar histórico'}
+              </button>
+              <button
+                disabled={smartTefHistory.length === 0}
+                onClick={exportSmartTefHistoryJson}
+                className="bg-slate-800 text-white px-4 py-2 rounded-lg hover:bg-slate-900 disabled:opacity-60 text-sm font-semibold"
+              >
+                Exportar JSON
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-[0.7fr_1.15fr_0.7fr_0.8fr_0.8fr] gap-3">
+            <div>
+              <label className={label}>Nível</label>
+              <select
+                className={input}
+                value={smartTefHistoryFilters.level}
+                onChange={(e) =>
+                  setSmartTefHistoryFilters((prev) => ({
+                    ...prev,
+                    level:
+                      e.target.value === 'INFO' || e.target.value === 'WARN' || e.target.value === 'ERROR'
+                        ? e.target.value
+                        : 'ALL',
+                  }))
+                }
+              >
+                <option value="ALL">Todos</option>
+                <option value="INFO">INFO</option>
+                <option value="WARN">WARN</option>
+                <option value="ERROR">ERROR</option>
+              </select>
+            </div>
+            <div>
+              <label className={label}>Buscar por evento ou mensagem</label>
+              <input
+                className={input}
+                placeholder="Ex.: runtime, token, scaffold, configuração"
+                value={smartTefHistoryFilters.search}
+                onChange={(e) =>
+                  setSmartTefHistoryFilters((prev) => ({
+                    ...prev,
+                    search: e.target.value,
+                  }))
+                }
+              />
+            </div>
+            <div>
+              <label className={label}>Itens visíveis</label>
+              <select
+                className={input}
+                value={String(smartTefHistoryFilters.limit)}
+                onChange={(e) =>
+                  setSmartTefHistoryFilters((prev) => ({
+                    ...prev,
+                    limit: Number(e.target.value || 10),
+                  }))
+                }
+              >
+                <option value="5">5</option>
+                <option value="10">10</option>
+                <option value="20">20</option>
+                <option value="50">50</option>
+              </select>
+            </div>
+            <div>
+              <label className={label}>Data inicial</label>
+              <input
+                className={input}
+                type="date"
+                value={smartTefHistoryFilters.startDate}
+                onChange={(e) =>
+                  setSmartTefHistoryFilters((prev) => ({
+                    ...prev,
+                    startDate: e.target.value,
+                  }))
+                }
+              />
+            </div>
+            <div>
+              <label className={label}>Data final</label>
+              <input
+                className={input}
+                type="date"
+                value={smartTefHistoryFilters.endDate}
+                onChange={(e) =>
+                  setSmartTefHistoryFilters((prev) => ({
+                    ...prev,
+                    endDate: e.target.value,
+                  }))
+                }
+              />
+            </div>
+          </div>
+
+          {smartTefHistory.length === 0 ? (
+            <div className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-600">
+              Nenhum evento local registrado ainda. Assim que houver sincronização de runtime, teste de configuração ou tentativa de uso do provider, o histórico aparecerá aqui.
+            </div>
+          ) : filteredSmartTefHistory.length === 0 ? (
+            <div className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-600">
+              Nenhum item encontrado com os filtros atuais.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredSmartTefHistory.map((item) => (
+                <div key={item.id} className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 space-y-2">
+                  <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-semibold border ${
+                          item.level === 'ERROR'
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                            : item.level === 'WARN'
+                              ? 'bg-amber-50 text-amber-700 border-amber-200'
+                              : 'bg-blue-50 text-blue-700 border-blue-200'
+                        }`}
+                      >
+                        {item.level}
+                      </span>
+                      <span className="text-sm font-semibold text-gray-800">{item.event}</span>
+                    </div>
+                    <span className="text-xs text-gray-500">
+                      {new Date(item.createdAt).toLocaleString('pt-BR')}
+                    </span>
+                  </div>
+                  <p className="text-sm text-gray-700">{item.message}</p>
+                  {item.details && Object.keys(item.details).length > 0 && (
+                    <pre className="rounded-lg bg-slate-900 text-slate-100 text-xs p-3 overflow-x-auto">
+                      {JSON.stringify(item.details, null, 2)}
+                    </pre>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+      )}
+
+      {activeTab === 'sitefConfig' && (
+      <section className={card}>
+        <div className="flex flex-col gap-2">
+          <h2 className="text-lg font-semibold text-gray-800">Configuração administrativa do SiTef</h2>
+          <p className="text-sm text-gray-600">
+            Salve IP, loja, terminal e caminho da DLL para o ambiente TEF. O teste abaixo valida a configuração carregada pelo backend.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className={label}>IP do servidor SiTef</label>
+            <input
+              className={input}
+              placeholder="192.168.0.10"
+              value={channelSettings.tefSitefIp}
+              onChange={(e) => setChannelSettings((prev) => ({ ...prev, tefSitefIp: e.target.value }))}
+            />
+          </div>
+          <div>
+            <label className={label}>Código da loja</label>
+            <input
+              className={input}
+              placeholder="00000000"
+              value={channelSettings.tefSitefCodigoLoja}
+              onChange={(e) => setChannelSettings((prev) => ({ ...prev, tefSitefCodigoLoja: e.target.value }))}
+            />
+          </div>
+          <div>
+            <label className={label}>Código do terminal</label>
+            <input
+              className={input}
+              placeholder="SW000001"
+              value={channelSettings.tefSitefTerminal}
+              onChange={(e) => setChannelSettings((prev) => ({ ...prev, tefSitefTerminal: e.target.value }))}
+            />
+          </div>
+          <div>
+            <label className={label}>Caminho da DLL CliSiTef</label>
+            <input
+              className={input}
+              placeholder="D:\\clisitef\\CliSiTef32I.dll"
+              value={channelSettings.tefCliSitefDllPath}
+              onChange={(e) => setChannelSettings((prev) => ({ ...prev, tefCliSitefDllPath: e.target.value }))}
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className={label}>Parâmetros adicionais</label>
+          <textarea
+            className={input}
+            rows={4}
+            placeholder="Ex.: [TipoPinPad=ANDROID_BT];[ParmsClient=...]"
+            value={channelSettings.tefSitefParametrosAdicionais}
+            onChange={(e) =>
+              setChannelSettings((prev) => ({ ...prev, tefSitefParametrosAdicionais: e.target.value }))
+            }
+          />
+        </div>
+
+        <div className="rounded-lg bg-blue-50 border border-blue-200 px-4 py-3 text-sm text-blue-800">
+          Dica operacional: primeiro salve a configuração. Em seguida, use o teste para validar se o backend consegue carregar a DLL e iniciar a comunicação com o SiTef.
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2">
+          <button
+            disabled={methodsSaving}
+            onClick={savePaymentChannelSettings}
+            className="bg-slate-800 text-white px-4 py-2 rounded-lg hover:bg-slate-900 disabled:opacity-60 text-sm font-semibold"
+          >
+            {methodsSaving ? 'Salvando...' : 'Salvar configuração SiTef'}
+          </button>
+          <button
+            disabled={sitefTesting}
+            onClick={testSitefCommunication}
+            className="bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 disabled:opacity-60 text-sm font-semibold"
+          >
+            {sitefTesting ? 'Testando...' : 'Testar comunicação SiTef'}
+          </button>
+        </div>
       </section>
       )}
 
@@ -615,6 +1654,57 @@ export function Pagamentos() {
           <button disabled={processing} onClick={closeBatch} className="bg-gray-700 text-white px-4 py-2 rounded-lg hover:bg-gray-800 disabled:opacity-60 text-sm font-semibold">
             Fechar lote
           </button>
+        </div>
+
+        <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-3">
+          <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+            <div>
+              <p className="font-semibold text-slate-800">Pendências TEF pós-reinício</p>
+              <p className="text-sm text-slate-600">
+                Use esta lista para revisar transações que ficaram abertas após queda de energia, encerramento forçado ou reinício do backend.
+              </p>
+            </div>
+            <button
+              disabled={loadingRecoveryPending}
+              onClick={fetchRecoveryPending}
+              className="bg-slate-800 text-white px-4 py-2 rounded-lg hover:bg-slate-900 disabled:opacity-60 text-sm font-semibold"
+            >
+              {loadingRecoveryPending ? 'Consultando...' : 'Consultar pendências pós-reinício'}
+            </button>
+          </div>
+
+          {recoveryPending.length > 0 ? (
+            <div className="overflow-x-auto">
+              <table className="min-w-full text-xs border border-slate-200 rounded-lg overflow-hidden">
+                <thead className="bg-slate-100 text-slate-700">
+                  <tr>
+                    <th className="px-3 py-2 text-left">Transação</th>
+                    <th className="px-3 py-2 text-left">Pedido</th>
+                    <th className="px-3 py-2 text-right">Valor</th>
+                    <th className="px-3 py-2 text-left">Estado</th>
+                    <th className="px-3 py-2 text-left">Recuperação</th>
+                    <th className="px-3 py-2 text-left">Mensagem</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recoveryPending.map((item) => (
+                    <tr key={item.transactionId} className="border-t border-slate-200">
+                      <td className="px-3 py-2 font-mono">{item.transactionId}</td>
+                      <td className="px-3 py-2 font-mono">{item.orderId}</td>
+                      <td className="px-3 py-2 text-right">R$ {Number(item.amount || 0).toFixed(2)}</td>
+                      <td className="px-3 py-2">{item.lifecycleState} / {item.providerStatus}</td>
+                      <td className="px-3 py-2">{item.recoveryStatus || '-'}</td>
+                      <td className="px-3 py-2 text-slate-600">{item.lastMessage || item.recoveryLastError || '-'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
+              Nenhuma pendência pós-reinício encontrada no momento.
+            </div>
+          )}
         </div>
 
         <div className="rounded-lg bg-blue-50 border border-blue-200 px-4 py-3 text-sm text-blue-800">

@@ -15,6 +15,9 @@ import { MockPixProvider } from './MockPixProvider';
 import { BradescoPixProvider } from './BradescoPixProvider';
 import { GertecTefProviderSimple } from './GertecTefProviderSimple';
 import { CliSitefTefProvider } from './CliSitefTefProvider';
+import { SmartTefProvider } from './SmartTefProvider';
+import { PlugPagBridgeTefProvider } from './PlugPagBridgeTefProvider';
+import { PlugPagAndroidTefProvider, PlugPagAndroidDeviceResultPayload } from './PlugPagAndroidTefProvider';
 import { OrchestratedPayment, PaymentOrchestrator } from './PaymentOrchestrator';
 import Redis from 'ioredis';
 
@@ -48,8 +51,20 @@ export class PaymentService {
     const useCliSitef =
       tefMode === 'real' &&
       (tefProvider === 'clisitef' || (tefProvider === 'auto' && clisitefMode === 'real'));
+    const useSmartTef = tefMode === 'real' && tefProvider === 'smarttef';
+    const usePlugPagBridge = tefMode === 'real' && tefProvider === 'plugpag';
+    const usePlugPagAndroid = tefMode === 'real' && tefProvider === 'plugpag_android';
 
-    if (useCliSitef) {
+    if (usePlugPagBridge) {
+      this.tefProvider = new PlugPagBridgeTefProvider();
+      console.log('[PaymentService] TEF REAL - PlugPag Windows Bridge habilitada');
+    } else if (usePlugPagAndroid) {
+      this.tefProvider = new PlugPagAndroidTefProvider();
+      console.log('[PaymentService] TEF REAL - PlugPag Android (Smart POS) — aguardando POST /payment/tef/device-result');
+    } else if (useSmartTef) {
+      this.tefProvider = new SmartTefProvider();
+      console.log('[PaymentService] TEF REAL - Smart TEF preparado para integração por API');
+    } else if (useCliSitef) {
       this.tefProvider = new CliSitefTefProvider();
       console.log('[PaymentService] TEF REAL - CliSiTef integrado no fluxo principal');
     } else if (tefMode === 'real') {
@@ -166,6 +181,39 @@ export class PaymentService {
     }
 
     return response;
+  }
+
+  /**
+   * Conclui transação TEF após retorno do SDK PlugPag no terminal Android (Smart POS).
+   * Somente quando TEF_PROVIDER=plugpag_android.
+   */
+  async applyPlugPagAndroidDeviceResult(payload: PlugPagAndroidDeviceResultPayload): Promise<QueryPaymentResponse> {
+    if (!(this.tefProvider instanceof PlugPagAndroidTefProvider)) {
+      throw new Error(
+        'Integracao PlugPag Android inativa. Defina TEF_MODE=real e TEF_PROVIDER=plugpag_android no servidor.'
+      );
+    }
+
+    const response = this.tefProvider.applyDeviceResult(payload);
+    if (!response) {
+      throw new Error(
+        'Transacao nao encontrada, pedido incompativel ou estado nao permite conclusao pelo terminal (esperado PROCESSING).'
+      );
+    }
+
+    const record = this.orchestrator.applyProviderStatus(
+      payload.transactionId,
+      response,
+      'plugpag_android_device_result'
+    );
+    if (record) {
+      await this.persistOrchestratedPayment(record);
+    }
+
+    return {
+      ...response,
+      lifecycleState: record?.lifecycleState,
+    };
   }
 
   /**
@@ -306,6 +354,180 @@ export class PaymentService {
    */
   async queryPendingTefTransactions(): Promise<QueryPaymentResponse[]> {
     return await this.tefProvider.adminOperations.queryPendingTransactions();
+  }
+
+  async recoverPendingTefTransactionsOnStartup(): Promise<{
+    scanned: number;
+    reconciled: number;
+    recoveredApproved: number;
+    stillPending: number;
+    manualReview: number;
+  }> {
+    const rows = await prisma.$queryRawUnsafe<Array<{ transaction_id: string }>>(
+      `
+        SELECT transaction_id
+        FROM payment_orchestrations
+        WHERE method IN ('CREDITO', 'DEBITO')
+          AND (
+            lifecycle_state IN ('CREATED', 'AUTHORIZED')
+            OR provider_status IN ('PENDING', 'PROCESSING')
+            OR (provider_status = 'APPROVED' AND captured_at IS NULL)
+          )
+        ORDER BY created_at ASC
+      `
+    );
+
+    const summary = {
+      scanned: rows.length,
+      reconciled: 0,
+      recoveredApproved: 0,
+      stillPending: 0,
+      manualReview: 0,
+    };
+
+    for (const row of rows) {
+      const transactionId = String(row.transaction_id || '').trim();
+      if (!transactionId) continue;
+
+      await this.ensureHydrated(transactionId);
+      const record = this.orchestrator.getByTransactionId(transactionId);
+      if (!record) continue;
+
+      try {
+        const response = await this.tefProvider.queryPayment(transactionId);
+        const updated = this.orchestrator.applyProviderStatus(
+          transactionId,
+          {
+            ...response,
+            metadata: {
+              ...(response.metadata ?? {}),
+              recoveryCheckedAt: new Date().toISOString(),
+              recoverySource: 'startup_reconciliation',
+            },
+          },
+          'startup_tef_recovery'
+        );
+
+        if (!updated) continue;
+
+        updated.metadata = {
+          ...(updated.metadata ?? {}),
+          recoveryCheckedAt: new Date().toISOString(),
+          recoverySource: 'startup_reconciliation',
+          recoveryStatus:
+            response.status === PaymentStatus.APPROVED
+              ? 'RECOVERED_APPROVED'
+              : response.status === PaymentStatus.PENDING || response.status === PaymentStatus.PROCESSING
+              ? 'PENDING_PROVIDER'
+              : 'MANUAL_REVIEW_REQUIRED',
+        };
+
+        updated.lastMessage =
+          response.status === PaymentStatus.APPROVED && !updated.capturedAt
+            ? 'Pagamento TEF recuperado no boot e aguardando captura/validacao do pedido.'
+            : response.message || updated.lastMessage;
+
+        await this.persistOrchestratedPayment(updated);
+        summary.reconciled += 1;
+
+        if (response.status === PaymentStatus.APPROVED) {
+          summary.recoveredApproved += 1;
+        } else if (response.status === PaymentStatus.PENDING || response.status === PaymentStatus.PROCESSING) {
+          summary.stillPending += 1;
+        } else {
+          summary.manualReview += 1;
+        }
+      } catch (error) {
+        record.metadata = {
+          ...(record.metadata ?? {}),
+          recoveryCheckedAt: new Date().toISOString(),
+          recoverySource: 'startup_reconciliation',
+          recoveryStatus: 'MANUAL_REVIEW_REQUIRED',
+          recoveryLastError: (error as Error).message,
+        };
+        record.lastMessage =
+          'Transacao TEF pendente apos reinicio. Revisao manual necessaria para confirmar estado no terminal/SiTef.';
+        await this.persistOrchestratedPayment(record);
+        summary.manualReview += 1;
+      }
+    }
+
+    return summary;
+  }
+
+  async getTefRecoveryPendingItems(): Promise<
+    Array<{
+      transactionId: string;
+      orderId: string;
+      amount: number;
+      lifecycleState: string;
+      providerStatus: string;
+      lastMessage: string | null;
+      recoveryStatus: string | null;
+      recoveryCheckedAt: string | null;
+      recoveryLastError: string | null;
+      createdAt: string;
+      updatedAt: string;
+    }>
+  > {
+    const rows = await prisma.$queryRawUnsafe<
+      Array<{
+        transaction_id: string;
+        order_id: string;
+        amount: number;
+        lifecycle_state: string;
+        provider_status: string;
+        last_message: string | null;
+        metadata: Record<string, unknown> | null;
+        created_at: Date;
+        updated_at: Date;
+      }>
+    >(
+      `
+        SELECT
+          transaction_id,
+          order_id,
+          amount,
+          lifecycle_state,
+          provider_status,
+          last_message,
+          metadata,
+          created_at,
+          updated_at
+        FROM payment_orchestrations
+        WHERE method IN ('CREDITO', 'DEBITO')
+          AND (
+            lifecycle_state IN ('CREATED', 'AUTHORIZED')
+            OR provider_status IN ('PENDING', 'PROCESSING')
+            OR (metadata->>'recoveryStatus') = 'MANUAL_REVIEW_REQUIRED'
+          )
+        ORDER BY updated_at DESC
+      `
+    );
+
+    return rows.map((row) => {
+      const metadata =
+        row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+          ? row.metadata
+          : {};
+
+      return {
+        transactionId: row.transaction_id,
+        orderId: row.order_id,
+        amount: Number(row.amount),
+        lifecycleState: row.lifecycle_state,
+        providerStatus: row.provider_status,
+        lastMessage: row.last_message,
+        recoveryStatus:
+          typeof metadata.recoveryStatus === 'string' ? metadata.recoveryStatus : null,
+        recoveryCheckedAt:
+          typeof metadata.recoveryCheckedAt === 'string' ? metadata.recoveryCheckedAt : null,
+        recoveryLastError:
+          typeof metadata.recoveryLastError === 'string' ? metadata.recoveryLastError : null,
+        createdAt: row.created_at.toISOString(),
+        updatedAt: row.updated_at.toISOString(),
+      };
+    });
   }
 
   /**
@@ -678,6 +900,18 @@ export class PaymentService {
         idempotencyKey: row.idempotency_key ?? undefined,
         authorizationCode: row.authorization_code ?? undefined,
         receipt: row.receipt ?? undefined,
+        receiptStore:
+          typeof row.metadata?.receiptStore === 'string' ? row.metadata.receiptStore : undefined,
+        receiptCustomer:
+          typeof row.metadata?.receiptCustomer === 'string' ? row.metadata.receiptCustomer : undefined,
+        nsuSitef:
+          typeof row.metadata?.nsuSitef === 'string' ? row.metadata.nsuSitef : undefined,
+        nsuHost:
+          typeof row.metadata?.nsuHost === 'string' ? row.metadata.nsuHost : undefined,
+        transactionDateTime:
+          typeof row.metadata?.transactionDateTime === 'string'
+            ? row.metadata.transactionDateTime
+            : undefined,
         qrCode: row.qr_code ?? undefined,
         qrCodeBase64: row.qr_code_base64 ?? undefined,
         expiresAt: row.expires_at ?? undefined,
@@ -728,9 +962,18 @@ export class PaymentService {
       status: record.providerStatus,
       lifecycleState: record.lifecycleState,
       idempotencyKey: record.idempotencyKey,
+      providerTransactionId: record.providerTransactionId,
+      authorizationCode: record.authorizationCode,
+      receipt: record.receipt,
+      receiptStore: record.receiptStore,
+      receiptCustomer: record.receiptCustomer,
+      nsuSitef: record.nsuSitef,
+      nsuHost: record.nsuHost,
+      transactionDateTime: record.transactionDateTime,
       qrCode: record.qrCode,
       qrCodeBase64: record.qrCodeBase64,
       expiresAt: record.expiresAt,
+      metadata: record.metadata,
       message: fromIdempotency
         ? 'Transacao reutilizada por idempotencia'
         : record.lastMessage,

@@ -15,6 +15,7 @@
         "start:https:stable": "npm --prefix pdv-frontend run start:https:stable",
         "dev:service": "scripts\\dev-service.cmd",
         "dev:service:full": "scripts\\dev-all-services.cmd",
+        "dev:plugpag-bridge": "tsx plugpag-windows-bridge/src/server.ts",
         "dev:homolog:check": "scripts\\check-homolog.cmd",
         "dev:homolog:stop": "scripts\\stop-homolog.cmd",
         "stop:all": "scripts\\stop-homolog.cmd",
