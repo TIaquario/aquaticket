@@ -784,7 +784,10 @@ function App() {
   );
   const partialRemainingAmount = Number((total - partialApprovedAmount).toFixed(2));
   const hasPartialApproved = partialApprovedAmount > 0;
-  const remainingMethodForResume = (lockedRemainingMethod || (paymentMethod as PdvPaymentMethod)) as PdvPaymentMethod;
+  const remainingMethodForResume = (
+    lockedRemainingMethod ||
+    (splitPaymentEnabled ? splitSecondaryMethod : (paymentMethod as PdvPaymentMethod))
+  ) as PdvPaymentMethod;
   const buyerConfirmTotal = hasPartialApproved ? Math.max(partialRemainingAmount, 0) : total;
   const splitPrimaryAmountNumber = Number(splitPrimaryAmount);
   const splitSecondaryAmount = Number((total - (Number.isFinite(splitPrimaryAmountNumber) ? splitPrimaryAmountNumber : 0)).toFixed(2));
@@ -932,6 +935,25 @@ function App() {
     return !!win;
   }, []);
 
+  const bringOperatorPdvToFront = useCallback(() => {
+    setActiveView('venda');
+
+    const focusOperatorWindow = () => {
+      try {
+        window.focus();
+        document.body?.focus();
+        buyerConfirmWindowRef.current?.blur();
+      } catch {
+        // O navegador pode limitar foco entre janelas, mas tentamos em alguns frames do clique do comprador.
+      }
+    };
+
+    focusOperatorWindow();
+    window.setTimeout(focusOperatorWindow, 80);
+    window.setTimeout(focusOperatorWindow, 220);
+    window.setTimeout(focusOperatorWindow, 420);
+  }, []);
+
   const focusTicketCodeInput = useCallback(() => {
     if (!isCashier) return;
     if (activeView !== 'venda') return;
@@ -942,6 +964,23 @@ function App() {
       input.focus();
     });
   }, [isCashier, activeView, showPaymentModal]);
+
+  const focusTicketCodeInputForNextSale = useCallback(() => {
+    if (!isCashier) return;
+    setActiveView('venda');
+
+    const focusInput = () => {
+      const input = ticketCodeInputRef.current;
+      if (!input) return;
+      input.focus();
+      input.select();
+    };
+
+    window.requestAnimationFrame(focusInput);
+    window.setTimeout(focusInput, 80);
+    window.setTimeout(focusInput, 220);
+    window.setTimeout(focusInput, 450);
+  }, [isCashier]);
 
   useEffect(() => {
     if (!showBuyerConfirmModal) return;
@@ -1044,8 +1083,8 @@ function App() {
     } else {
       setTicketCodeFeedback(null);
     }
-    focusTicketCodeInput();
-  }, [focusTicketCodeInput, publishBridgeEvent, clearPixMirror]);
+    focusTicketCodeInputForNextSale();
+  }, [focusTicketCodeInputForNextSale, publishBridgeEvent, clearPixMirror]);
 
   const addByTicketCode = useCallback(() => {
     const parsed = parseTicketCodeInput(ticketCodeInput);
@@ -1284,6 +1323,7 @@ function App() {
           playFeedbackTone('ok');
           paymentFinalizeInFlightRef.current = false;
           checkoutInFlightRef.current = false;
+          focusTicketCodeInputForNextSale();
         },
         onError: (error: unknown) => {
           const err = error as OrderMutationError;
@@ -1307,7 +1347,7 @@ function App() {
         },
       });
     },
-    [user, paymentMethod, cart, token, createOrderMutation, buildCashReceiptText, total, loadPaymentReceipt, appendPaymentBreakdownToReceipt, applyFinalPrintFlow, printReceiptCopies, pdvPrintMode, pdvReceiptCopies, pdvAllowSingleElectronicCopy, clearCurrentSale, playFeedbackTone, triggerCriticalNotice, publishCustomerSuccess, scheduleCustomerSuccessReset, buyerConfirmPaymentLabel]
+    [user, paymentMethod, cart, token, createOrderMutation, buildCashReceiptText, total, loadPaymentReceipt, appendPaymentBreakdownToReceipt, applyFinalPrintFlow, printReceiptCopies, pdvPrintMode, pdvReceiptCopies, pdvAllowSingleElectronicCopy, clearCurrentSale, playFeedbackTone, triggerCriticalNotice, publishCustomerSuccess, scheduleCustomerSuccessReset, buyerConfirmPaymentLabel, focusTicketCodeInputForNextSale]
   );
 
   const continuePaymentSequence = useCallback(() => {
@@ -1371,7 +1411,10 @@ function App() {
         return;
       }
 
-      const remainingMethod = (lockedRemainingMethod || (paymentMethod as PdvPaymentMethod)) as PdvPaymentMethod;
+      const remainingMethod = (
+        lockedRemainingMethod ||
+        (splitPaymentEnabled ? splitSecondaryMethod : (paymentMethod as PdvPaymentMethod))
+      ) as PdvPaymentMethod;
       if (remainingMethod === 'DINHEIRO' && remaining < 1) {
         alert('Para saldo restante menor que R$ 1,00, use PIX ou CARTAO.');
         checkoutInFlightRef.current = false;
@@ -1421,7 +1464,7 @@ function App() {
       ];
       completedPaymentPartsRef.current = [];
       setPartialApprovedParts([]);
-      setLockedRemainingMethod(null);
+      setLockedRemainingMethod(splitSecondaryMethod);
       continuePaymentSequence();
       return;
     }
@@ -1548,8 +1591,14 @@ function App() {
         return;
       }
 
+      if (envelope.payload.type === 'FOCUS_OPERATOR_WINDOW') {
+        bringOperatorPdvToFront();
+        return;
+      }
+
       if (envelope.payload.type === 'CUSTOMER_CONFIRM_RESPONSE') {
         if (!pendingBuyerConfirmation || envelope.payload.sessionId !== pendingBuyerConfirmation.sessionId) return;
+        bringOperatorPdvToFront();
         setPendingBuyerConfirmation(null);
         if (envelope.payload.action === 'confirm') {
           executeCheckoutFlow();
@@ -1586,7 +1635,7 @@ function App() {
       channel?.close();
       customerBridgeRef.current = null;
     };
-  }, [pendingBuyerConfirmation, executeCheckoutFlow, publishBridgeEvent]);
+  }, [pendingBuyerConfirmation, executeCheckoutFlow, publishBridgeEvent, bringOperatorPdvToFront]);
 
   useEffect(() => {
     const onBeforeUnload = () => closeBuyerConfirmationWindow();
@@ -2241,20 +2290,9 @@ function App() {
                   <p className="font-bold">Pagamento parcial aprovado</p>
                   <p>J? recebido: R$ {partialApprovedAmount.toFixed(2)}</p>
                   <p>Restante para concluir: R$ {Math.max(partialRemainingAmount, 0).toFixed(2)}</p>
-                  <div className="mt-2">
-                    <label className="mb-1 block text-[11px] font-semibold text-amber-900">Forma para cobrar o restante</label>
-                    <select
-                      value={lockedRemainingMethod || paymentMethod}
-                      onChange={(e) => setLockedRemainingMethod(e.target.value as PdvPaymentMethod)}
-                      className="w-full rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-sm text-slate-800"
-                      disabled={finalizeDisabled}
-                    >
-                      {enabledPaymentMethodOptions.map((method) => (
-                        <option key={`remaining-method-${method}`} value={method}>
-                          {paymentMethodLabel(method)}
-                        </option>
-                      ))}
-                    </select>
+                  <div className="mt-2 rounded-lg border border-amber-200 bg-white/70 px-2 py-1.5">
+                    <p className="text-[11px] font-semibold text-amber-900">Forma do restante</p>
+                    <p className="text-sm font-bold text-slate-900">{paymentMethodLabel(remainingMethodForResume)}</p>
                   </div>
                   <button
                     type="button"
@@ -2262,7 +2300,7 @@ function App() {
                     disabled={partialRemainingAmount <= 0 || finalizeDisabled}
                     className="mt-2 w-full rounded-lg border border-amber-500 bg-amber-500 px-3 py-2 text-sm font-bold text-white transition hover:bg-amber-600 disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    Retomar cobrança restante
+                    Cobrar restante em {paymentMethodLabel(remainingMethodForResume)}
                   </button>
                 </div>
               )}
@@ -2555,6 +2593,7 @@ function App() {
               );
               setPendingCashReceiptPrint(null);
             }
+            focusTicketCodeInputForNextSale();
           }}
         />
       )}

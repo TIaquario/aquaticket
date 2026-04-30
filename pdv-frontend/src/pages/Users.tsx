@@ -1,8 +1,10 @@
 ﻿import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { API_BASE_URL } from '../lib/apiBase';
+import { CenteredNotice } from '../components/CenteredNotice';
 
 type Role = 'ADMIN' | 'CASHIER' | 'GATE';
+type Notice = { type: 'success' | 'error'; text: string } | null;
 
 interface UserRow {
   id: string;
@@ -71,6 +73,7 @@ export function Users() {
   const [users, setUsers] = useState<UserRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [globalError, setGlobalError] = useState('');
+  const [notice, setNotice] = useState<Notice>(null);
   const [search, setSearch] = useState('');
 
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -99,6 +102,11 @@ export function Users() {
   const [permissionsError, setPermissionsError] = useState('');
   const [permissionsLoading, setPermissionsLoading] = useState(false);
 
+  const notify = (type: 'success' | 'error', text: string) => {
+    setNotice({ type, text });
+    window.setTimeout(() => setNotice(null), 4000);
+  };
+
   const fetchUsers = async () => {
     if (!token) return;
     setLoading(true);
@@ -114,7 +122,9 @@ export function Users() {
       const data = (await response.json()) as UserRow[];
       setUsers(data);
     } catch (error: unknown) {
-      setGlobalError(getErrorMessage(error, 'Falha ao carregar usuários'));
+      const message = getErrorMessage(error, 'Falha ao carregar usuários');
+      setGlobalError(message);
+      notify('error', message);
     } finally {
       setLoading(false);
     }
@@ -202,7 +212,9 @@ export function Users() {
         },
       });
     } catch (error: unknown) {
-      setPermissionsError(getErrorMessage(error, 'Falha ao carregar permissões'));
+      const message = getErrorMessage(error, 'Falha ao carregar permissões');
+      setPermissionsError(message);
+      notify('error', message);
     } finally {
       setPermissionsLoading(false);
     }
@@ -228,8 +240,11 @@ export function Users() {
       setShowCreateModal(false);
       setCreateForm({ email: '', name: '', password: '', role: 'CASHIER' });
       await fetchUsers();
+      notify('success', 'Usuário criado com sucesso.');
     } catch (error: unknown) {
-      setCreateError(getErrorMessage(error, 'Falha ao criar usuário'));
+      const message = getErrorMessage(error, 'Falha ao criar usuário');
+      setCreateError(message);
+      notify('error', message);
     }
   };
 
@@ -252,8 +267,11 @@ export function Users() {
       }
       setEditingUser(null);
       await fetchUsers();
+      notify('success', 'Perfil atualizado com sucesso.');
     } catch (error: unknown) {
-      setEditError(getErrorMessage(error, 'Falha ao atualizar perfil'));
+      const message = getErrorMessage(error, 'Falha ao atualizar perfil');
+      setEditError(message);
+      notify('error', message);
     }
   };
 
@@ -277,8 +295,11 @@ export function Users() {
       setPasswordUser(null);
       setNewPassword('');
       await fetchUsers();
+      notify('success', 'Senha redefinida com sucesso.');
     } catch (error: unknown) {
-      setPasswordError(getErrorMessage(error, 'Falha ao redefinir senha'));
+      const message = getErrorMessage(error, 'Falha ao redefinir senha');
+      setPasswordError(message);
+      notify('error', message);
     }
   };
 
@@ -304,8 +325,11 @@ export function Users() {
       }
       setPermissionUser(null);
       await fetchUsers();
+      notify('success', 'Permissões salvas com sucesso.');
     } catch (error: unknown) {
-      setPermissionsError(getErrorMessage(error, 'Falha ao salvar permissões'));
+      const message = getErrorMessage(error, 'Falha ao salvar permissões');
+      setPermissionsError(message);
+      notify('error', message);
     } finally {
       setPermissionsLoading(false);
     }
@@ -314,7 +338,7 @@ export function Users() {
   const handleToggleActive = async (target: UserRow) => {
     if (!token) return;
     if (target.id === currentUser?.id && target.isActive) {
-      alert('Não é permitido desativar o próprio usuário logado.');
+      notify('error', 'Não é permitido desativar o próprio usuário logado.');
       return;
     }
     try {
@@ -331,8 +355,9 @@ export function Users() {
         throw new Error(errorData?.error || 'Erro ao alterar status');
       }
       await fetchUsers();
+      notify('success', `Usuário ${target.isActive ? 'desativado' : 'ativado'} com sucesso.`);
     } catch (error: unknown) {
-      alert(getErrorMessage(error, 'Falha ao atualizar status'));
+      notify('error', getErrorMessage(error, 'Falha ao atualizar status'));
     }
   };
 
@@ -362,6 +387,7 @@ export function Users() {
 
   return (
     <div className="min-h-screen bg-slate-50 p-3 sm:p-4 md:p-6 space-y-4">
+      <CenteredNotice notice={notice} />
       <header className={card}>
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div>
@@ -709,5 +735,3 @@ export function Users() {
     </div>
   );
 }
-
-

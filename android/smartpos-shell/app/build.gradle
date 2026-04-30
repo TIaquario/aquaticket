@@ -43,7 +43,10 @@ dependencies {
     // HTTP client para POST /payment/tef/device-result
     implementation "com.squareup.okhttp3:okhttp:4.12.0"
 
-    // PlugPag (placeholder): use a versão e repositório indicados pelo PagBank para seu contrato/terminal.
-    // implementation "br.com.uol.pagseguro:plugpag:<SUA_VERSAO_AQUI>"
+    // PlugPag (PagBank)
+    implementation 'br.com.uol.pagseguro:plugpag:4.12.0-beta'
+    implementation 'androidx.work:work-runtime:2.7.1'
+    implementation 'io.reactivex.rxjava3:rxandroid:3.0.0'
+    implementation "io.reactivex.rxjava3:rxkotlin:3.0.0"
 }
 

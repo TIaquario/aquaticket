@@ -48,6 +48,7 @@ export type PdvCustomerBridgePayload =
   | { type: 'SHOW_PIX'; snapshot: PdvCustomerPixMirrorSnapshot }
   | { type: 'SHOW_SUCCESS'; snapshot: PdvCustomerSuccessSnapshot }
   | { type: 'CUSTOMER_CONFIRM_RESPONSE'; sessionId: string; action: 'confirm' | 'cancel' }
+  | { type: 'FOCUS_OPERATOR_WINDOW'; reason: 'confirm' | 'cancel' }
   | { type: 'CLEAR_PIX' }
   | { type: 'CLEAR_CONFIRMATION' };
 

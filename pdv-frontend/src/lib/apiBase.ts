@@ -3,6 +3,7 @@ const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 const upgradeProtocolForSecurePage = (value: string): string => {
   if (typeof window === 'undefined' || window.location?.protocol !== 'https:') return value;
   if (!value) return value;
+  if (value.startsWith('/')) return value;
   if (value.startsWith('http://')) return `https://${value.slice('http://'.length)}`;
   if (value.startsWith('ws://')) return `wss://${value.slice('ws://'.length)}`;
   return value;

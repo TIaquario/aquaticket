@@ -126,6 +126,8 @@ export function CustomerConfirmationScreen() {
 
     if (envelope.payload.type === 'REQUEST_CONFIRMATION') {
       setConfirmationSubmitting(false);
+      setPixSnapshot(null);
+      setSuccessSnapshot(null);
       setSnapshot(envelope.payload.snapshot);
       return;
     }
@@ -148,6 +150,7 @@ export function CustomerConfirmationScreen() {
     if (envelope.payload.type === 'CLEAR_CONFIRMATION') {
       setConfirmationSubmitting(false);
       setSnapshot(null);
+      setPixSnapshot(null);
       setSuccessSnapshot(null);
       return;
     }
@@ -266,25 +269,52 @@ export function CustomerConfirmationScreen() {
     return () => window.clearInterval(interval);
   }, [snapshot, pixSnapshot, successSnapshot, waitingMediaIndex, buyerScreenSettings.mediaItems]);
 
+  const focusOperatorWindow = useCallback((reason: 'confirm' | 'cancel') => {
+    publishPdvCustomerBridgeEvent(bridgeRef.current, {
+      type: 'FOCUS_OPERATOR_WINDOW',
+      reason,
+    });
+
+    const openerWindow = window.opener as Window | null;
+    if (!openerWindow || openerWindow.closed) return;
+
+    const focusOpener = () => {
+      try {
+        openerWindow.focus();
+        window.blur();
+      } catch {
+        // Alguns navegadores restringem foco entre janelas; o PDV tambem recebe o evento pelo bridge.
+      }
+    };
+
+    focusOpener();
+    window.setTimeout(focusOpener, 80);
+    window.setTimeout(focusOpener, 220);
+  }, []);
+
   const cancelOrder = useCallback(() => {
     if (!snapshot) return;
+    const sessionId = snapshot.sessionId;
     setConfirmationSubmitting(true);
+    focusOperatorWindow('cancel');
     publishPdvCustomerBridgeEvent(bridgeRef.current, {
       type: 'CUSTOMER_CONFIRM_RESPONSE',
-      sessionId: snapshot.sessionId,
+      sessionId,
       action: 'cancel',
     });
-  }, [snapshot]);
+  }, [focusOperatorWindow, snapshot]);
 
   const confirmOrder = useCallback(() => {
     if (!snapshot) return;
+    const sessionId = snapshot.sessionId;
     setConfirmationSubmitting(true);
+    focusOperatorWindow('confirm');
     publishPdvCustomerBridgeEvent(bridgeRef.current, {
       type: 'CUSTOMER_CONFIRM_RESPONSE',
-      sessionId: snapshot.sessionId,
+      sessionId,
       action: 'confirm',
     });
-  }, [snapshot]);
+  }, [focusOperatorWindow, snapshot]);
 
   const entriesCount = useMemo(
     () => (snapshot?.items || []).reduce((acc, item) => acc + Number(item.entriesTotal || item.quantity || 0), 0),
@@ -298,6 +328,7 @@ export function CustomerConfirmationScreen() {
   };
 
   const pixApproved = ['APPROVED', 'PAID', 'AUTHORIZED'].includes(String(pixSnapshot?.status || '').toUpperCase());
+  const activePixSnapshot = pixSnapshot as PdvCustomerPixMirrorSnapshot;
   const waitingMediaItems = buyerScreenSettings.mediaItems.length > 0
     ? buyerScreenSettings.mediaItems
     : DEFAULT_BUYER_SCREEN_SETTINGS.mediaItems;
@@ -662,6 +693,225 @@ export function CustomerConfirmationScreen() {
                 </aside>
               </div>
             </div>
+        ) : pixSnapshot ? (
+          <div className={`flex w-full flex-col gap-3 lg:h-full ${pixCompactMode ? 'lg:gap-3' : 'lg:flex-row lg:items-stretch lg:gap-6'}`}>
+            <section className={`relative flex min-h-[28rem] flex-col overflow-hidden rounded-[28px] border border-white/10 bg-white/[0.05] p-4 shadow-[0_30px_120px_rgba(2,6,23,0.55)] backdrop-blur-2xl transition-all duration-500 animate-[fadeIn_0.32s_cubic-bezier(0.22,1,0.36,1)] sm:p-6 lg:min-h-0 lg:rounded-[36px] ${pixCompactMode ? 'lg:p-5' : 'lg:h-full lg:flex-[1.08] lg:p-8'}`}>
+              <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_left,rgba(34,211,238,0.16),transparent_26%),radial-gradient(circle_at_bottom_right,rgba(59,130,246,0.16),transparent_22%)]" />
+              <div className="pointer-events-none absolute left-[-6rem] top-10 h-40 w-40 rounded-full bg-cyan-300/10 blur-3xl" />
+              <div className="pointer-events-none absolute bottom-[-5rem] right-[-4rem] h-52 w-52 rounded-full bg-blue-400/10 blur-3xl" />
+              <div className="relative">
+                <p className="text-xs font-semibold uppercase tracking-[0.26em] text-cyan-200 sm:text-sm sm:tracking-[0.34em]">Pagamento instantâneo</p>
+                <h1 className={`mt-3 font-black leading-[0.9] text-white sm:mt-4 ${pixCompactMode ? 'text-3xl sm:text-4xl xl:text-5xl' : 'text-3xl sm:text-5xl xl:text-7xl'}`}>
+                  Escaneie o PIX
+                  <span className="block bg-gradient-to-r from-cyan-200 via-sky-100 to-white bg-clip-text text-transparent">
+                    e finalize em segundos.
+                  </span>
+                </h1>
+                <p className={`mt-4 max-w-xl leading-relaxed text-slate-300 sm:mt-5 ${pixCompactMode ? 'text-sm sm:text-base xl:text-lg' : 'text-sm sm:text-lg xl:text-xl'}`}>
+                  Escaneie o QR Code e conclua o pagamento em segundos.
+                </p>
+              </div>
+
+              <div className="relative mt-5 flex flex-1 items-center justify-center sm:mt-8">
+                <div className={`rounded-[24px] border border-cyan-300/20 bg-white/[0.08] p-3 shadow-[0_24px_80px_rgba(2,6,23,0.32)] transition-all duration-500 sm:rounded-[34px] sm:p-6 ${pixApproved ? 'scale-[0.98] opacity-70' : 'animate-[pulse_3.6s_ease-in-out_infinite]'}`}>
+                  {activePixSnapshot.qrCodeBase64 ? (
+                    <img
+                      src={activePixSnapshot.qrCodeBase64}
+                      alt="QR Code PIX"
+                      className={`${pixCompactMode ? 'h-[14rem] w-[14rem] sm:h-[18rem] sm:w-[18rem] xl:h-[20rem] xl:w-[20rem]' : 'h-[16rem] w-[16rem] sm:h-[24rem] sm:w-[24rem]'} rounded-[20px] border border-white/10 bg-white p-3 shadow-[0_16px_40px_rgba(6,182,212,0.12)] sm:rounded-[28px] sm:p-4 ${pixApproved ? 'scale-[0.98] opacity-60 transition duration-300' : ''}`}
+                    />
+                  ) : (
+                    <div className={`flex items-center justify-center rounded-[20px] border border-white/10 bg-white text-base font-semibold text-cyan-900 sm:rounded-[28px] ${pixCompactMode ? 'h-[14rem] w-[14rem] sm:h-[18rem] sm:w-[18rem] sm:text-base xl:h-[20rem] xl:w-[20rem]' : 'h-[16rem] w-[16rem] sm:h-[24rem] sm:w-[24rem] sm:text-lg'}`}>
+                      Gerando QR Code...
+                    </div>
+                  )}
+                </div>
+
+                {pixApproved ? (
+                  <div className="absolute inset-0 flex items-center justify-center">
+                    <div className="rounded-[24px] border border-emerald-300/30 bg-[linear-gradient(180deg,rgba(16,185,129,0.94),rgba(5,150,105,0.92))] px-6 py-6 text-center text-white shadow-[0_30px_80px_rgba(16,185,129,0.28)] animate-[fadeIn_0.35s_ease-out] sm:rounded-[30px] sm:px-10 sm:py-8">
+                      <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-white/20 bg-white/15 text-3xl font-black sm:h-20 sm:w-20 sm:text-5xl">
+                        ✓
+                      </div>
+                      <p className="mt-4 text-xs font-semibold uppercase tracking-[0.22em] text-emerald-50 sm:mt-5 sm:text-sm sm:tracking-[0.28em]">
+                        Pagamento confirmado
+                      </p>
+                      <p className="mt-3 text-2xl font-black leading-none sm:text-4xl">
+                        Compra aprovada
+                      </p>
+                      <p className="mt-3 text-sm text-emerald-50/90 sm:text-base">
+                        Seu pedido foi aprovado. Aguarde a liberação final da compra.
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            </section>
+
+            <aside className={`flex flex-col overflow-hidden rounded-[28px] border border-white/10 bg-[linear-gradient(180deg,rgba(255,255,255,0.08),rgba(255,255,255,0.03))] p-4 shadow-[0_30px_120px_rgba(2,6,23,0.55)] backdrop-blur-2xl transition-all duration-500 sm:p-6 lg:min-h-0 lg:rounded-[36px] ${pixCompactMode ? 'lg:p-5' : 'lg:h-full lg:flex-[0.92]'}`}>
+              <div className="inline-flex w-fit items-center gap-2 rounded-full border border-cyan-300/20 bg-cyan-400/10 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-cyan-100">
+                <span className="inline-flex h-2 w-2 rounded-full bg-cyan-300 shadow-[0_0_12px_rgba(103,232,249,0.85)]" />
+                Pagamento PIX
+              </div>
+              <h2 className={`mt-3 font-black leading-[0.95] text-white ${pixCompactMode ? 'text-2xl sm:text-3xl xl:text-4xl' : 'text-2xl sm:text-4xl xl:text-5xl'}`}>
+                Pagamento ao vivo.
+              </h2>
+              <p className={`mt-3 max-w-xl leading-relaxed text-slate-300 ${pixCompactMode ? 'text-[0.92rem]' : 'text-sm sm:text-base'}`}>
+                Assim que o banco confirmar, a compra avança automaticamente.
+              </p>
+
+              <div className="mt-5 rounded-[24px] border border-emerald-300/25 bg-[linear-gradient(180deg,rgba(16,185,129,0.18),rgba(6,78,59,0.18))] px-4 py-5 text-center shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] sm:mt-6 sm:rounded-[30px] sm:px-6 sm:py-7">
+                <p className="text-xs font-semibold uppercase tracking-[0.24em] text-emerald-100 sm:tracking-[0.3em]">Total a pagar</p>
+                <p className={`mt-3 font-black leading-none text-white sm:mt-4 ${pixCompactMode ? 'text-4xl sm:text-5xl xl:text-6xl' : 'text-4xl sm:text-6xl xl:text-7xl'}`}>{formatMoney(activePixSnapshot.amount)}</p>
+              </div>
+
+              <div className={`mt-5 grid ${pixCompactMode ? 'gap-2.5' : 'gap-3'}`}>
+                <div className="rounded-[24px] border border-white/10 bg-white/[0.05] p-4">
+                  <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-400">Titular do pedido</p>
+                  <p className="mt-2 text-2xl font-black text-white">Pagamento em andamento</p>
+                  <p className="mt-2 text-sm text-slate-300">
+                    O QR Code aparece aqui e no caixa ao mesmo tempo.
+                  </p>
+                </div>
+                {snapshot ? (
+                  <div className="rounded-[24px] border border-white/10 bg-white/[0.05] p-4">
+                    <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-400">Resumo do pedido</p>
+                    <div className="mt-3 space-y-2">
+                      {snapshot.items.slice(0, 3).map((item) => (
+                        <div key={`${item.name}-${item.quantity}-${item.subtotal}`} className="flex items-center justify-between gap-3 text-sm">
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-white">{item.name}</p>
+                            <p className="text-slate-400">
+                              {item.quantity} unidade(s)
+                              {item.ticketsPerUnit > 1 ? ` • ${item.entriesTotal} entradas` : ` • ${item.quantity} entrada(s)`}
+                            </p>
+                          </div>
+                          <p className="shrink-0 font-black text-cyan-100">{formatMoney(item.subtotal)}</p>
+                        </div>
+                      ))}
+                      {snapshot.items.length > 3 ? (
+                        <p className="pt-1 text-xs font-semibold uppercase tracking-[0.18em] text-cyan-100">
+                          +{snapshot.items.length - 3} item(ns) no resumo completo
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+                <div className="rounded-[24px] border border-white/10 bg-white/[0.05] p-4">
+                  <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-400">Tempo restante</p>
+                  <p className="mt-2 text-3xl font-black text-cyan-100">{formatTime(activePixSnapshot.timeRemaining)}</p>
+                </div>
+                {activePixSnapshot.qrCodeText ? (
+                  <div className="rounded-[24px] border border-white/10 bg-white/[0.05] p-4">
+                    <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-400">Código PIX</p>
+                    <p className="mt-2 break-all font-mono text-sm leading-relaxed text-slate-200">{activePixSnapshot.qrCodeText}</p>
+                  </div>
+                ) : null}
+                <div className="rounded-[24px] border border-cyan-300/20 bg-cyan-400/10 p-4">
+                  <p className="text-xs font-semibold uppercase tracking-[0.22em] text-cyan-100">Status</p>
+                  <p className="mt-2 text-base font-bold leading-relaxed text-cyan-50">{activePixSnapshot.message}</p>
+                </div>
+              </div>
+
+              <div className="mt-4 rounded-[24px] border border-white/10 bg-white/[0.05] p-4 lg:mt-auto">
+                <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-400">Próximo passo</p>
+                <p className="mt-2 text-base leading-relaxed text-slate-300">
+                  Abra o aplicativo do banco, escaneie o QR Code e aguarde. A tela avançará sozinha quando o pagamento for confirmado.
+                </p>
+              </div>
+            </aside>
+          </div>
+        ) : confirmationSubmitting && snapshot ? (
+          <div className="flex min-h-[calc(100vh-24px)] w-full rounded-[28px] border border-white/10 bg-white/[0.04] shadow-[0_30px_120px_rgba(2,6,23,0.55)] backdrop-blur-2xl sm:min-h-[calc(100vh-32px)] lg:h-full lg:min-h-0 lg:rounded-[36px]">
+            <div className="grid h-full w-full animate-[fadeIn_0.24s_ease-out] gap-3 p-3 sm:p-4 lg:grid-cols-[1.02fr_0.98fr] lg:gap-4 lg:p-5">
+              <section className="relative overflow-hidden rounded-[28px] border border-white/10 bg-[linear-gradient(160deg,rgba(6,23,44,0.92),rgba(7,16,30,0.82))] shadow-[0_30px_120px_rgba(2,6,23,0.4)] backdrop-blur-2xl">
+                {snapshot.items[0]?.imageUrl ? (
+                  <img
+                    src={snapshot.items[0].imageUrl}
+                    alt={snapshot.items[0].name}
+                    className="absolute inset-0 h-full w-full object-cover object-center opacity-70"
+                  />
+                ) : null}
+                <div className="absolute inset-0 bg-[linear-gradient(120deg,rgba(2,8,22,0.9)_0%,rgba(2,8,22,0.66)_45%,rgba(2,8,22,0.82)_100%)]" />
+                <div className="absolute left-[-5rem] top-[-4rem] h-40 w-40 rounded-full bg-cyan-400/20 blur-3xl" />
+                <div className="absolute bottom-[-6rem] right-[-4rem] h-56 w-56 rounded-full bg-emerald-400/12 blur-3xl" />
+                <div className="relative flex h-full min-h-[20rem] flex-col justify-between p-5 sm:p-7">
+                  <div>
+                    <div className="inline-flex items-center gap-2 rounded-full border border-cyan-300/20 bg-white/8 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-cyan-100 backdrop-blur-md">
+                      <span className="inline-flex h-2 w-2 rounded-full bg-emerald-300 shadow-[0_0_12px_rgba(110,231,183,0.9)]" />
+                      Pedido confirmado
+                    </div>
+                    <h1 className="mt-4 text-[clamp(2.2rem,4vw,4.4rem)] font-black leading-[0.92] text-white">
+                      Estamos
+                      <span className="block bg-gradient-to-r from-white via-cyan-100 to-emerald-100 bg-clip-text text-transparent">
+                        finalizando sua compra.
+                      </span>
+                    </h1>
+                    <p className="mt-4 max-w-xl text-sm leading-relaxed text-slate-200 sm:text-base">
+                      Recebemos a confirmação e já estamos preparando os ingressos, comprovantes e a próxima etapa da experiência.
+                    </p>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-[1.1fr_0.9fr]">
+                    <div className="rounded-[24px] border border-white/10 bg-slate-950/35 p-4 backdrop-blur-md">
+                      <div className="flex items-center gap-3">
+                        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-cyan-300/25 bg-cyan-400/12">
+                          <div className="h-5 w-5 animate-spin rounded-full border-2 border-cyan-100/40 border-t-cyan-100" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-black text-white">Processando pedido</p>
+                          <p className="mt-1 text-sm text-slate-300">
+                            Em instantes, esta tela seguirá automaticamente para a próxima etapa.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="rounded-[24px] border border-emerald-300/20 bg-[linear-gradient(180deg,rgba(16,185,129,0.18),rgba(6,78,59,0.14))] p-4">
+                      <p className="text-xs font-semibold uppercase tracking-[0.22em] text-emerald-100">Próximo passo</p>
+                      <p className="mt-2 text-sm font-semibold leading-relaxed text-emerald-50">
+                        {snapshot.paymentMethodLabel.toUpperCase().includes('PIX')
+                          ? 'Vamos exibir o pagamento PIX para concluir a compra.'
+                          : 'Vamos liberar a tela final de compra concluída.'}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <aside className="flex min-h-0 flex-col gap-3 rounded-[28px] border border-white/10 bg-[linear-gradient(180deg,rgba(255,255,255,0.08),rgba(255,255,255,0.03))] p-4 shadow-[0_30px_120px_rgba(2,6,23,0.55)] backdrop-blur-2xl lg:rounded-[36px]">
+                <div className="rounded-[24px] border border-emerald-300/25 bg-[linear-gradient(180deg,rgba(16,185,129,0.18),rgba(6,78,59,0.18))] px-4 py-5 text-center">
+                  <p className="text-xs font-semibold uppercase tracking-[0.24em] text-emerald-100">Total confirmado</p>
+                  <p className="mt-3 text-[clamp(2.5rem,4vw,4.4rem)] font-black leading-none text-white">{formatMoney(snapshot.total)}</p>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-[24px] border border-white/10 bg-white/[0.05] p-4">
+                    <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-400">Pagamento</p>
+                    <p className="mt-2 text-xl font-black text-cyan-100">{snapshot.paymentMethodLabel}</p>
+                  </div>
+                  <div className="rounded-[24px] border border-white/10 bg-white/[0.05] p-4">
+                    <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-400">Entradas</p>
+                    <p className="mt-2 text-xl font-black text-white">{entriesCount}</p>
+                  </div>
+                </div>
+
+                <div className="rounded-[24px] border border-white/10 bg-white/[0.05] p-4">
+                  <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-400">Resumo do pedido</p>
+                  <p className="mt-2 text-sm font-semibold leading-relaxed text-slate-100">
+                    {snapshot.items[0]?.name}
+                    {snapshot.items.length > 1 ? ` +${snapshot.items.length - 1} tipo(s)` : ''}
+                  </p>
+                </div>
+
+                <div className="rounded-[24px] border border-cyan-300/20 bg-cyan-400/10 p-4">
+                  <p className="text-xs font-semibold uppercase tracking-[0.22em] text-cyan-100">Status</p>
+                  <p className="mt-2 text-sm leading-relaxed text-cyan-50">
+                    Tudo está seguindo normalmente. Esta etapa dura só alguns instantes.
+                  </p>
+                </div>
+              </aside>
+            </div>
+          </div>
         ) : !snapshot ? (
           <div className="flex min-h-[calc(100vh-24px)] w-full rounded-[28px] border border-white/10 bg-white/[0.04] shadow-[0_30px_120px_rgba(2,6,23,0.55)] backdrop-blur-2xl sm:min-h-[calc(100vh-32px)] lg:h-full lg:min-h-0 lg:rounded-[36px]">
             <div className="grid h-full w-full animate-[fadeIn_0.3s_ease-out] p-3 sm:p-4 lg:p-3">
@@ -879,9 +1129,9 @@ export function CustomerConfirmationScreen() {
 
               <div className="relative mt-5 flex flex-1 items-center justify-center sm:mt-8">
                 <div className={`rounded-[24px] border border-cyan-300/20 bg-white/[0.08] p-3 shadow-[0_24px_80px_rgba(2,6,23,0.32)] transition-all duration-500 sm:rounded-[34px] sm:p-6 ${pixApproved ? 'scale-[0.98] opacity-70' : 'animate-[pulse_3.6s_ease-in-out_infinite]'}`}>
-                  {pixSnapshot.qrCodeBase64 ? (
+                  {activePixSnapshot.qrCodeBase64 ? (
                     <img
-                      src={pixSnapshot.qrCodeBase64}
+                      src={activePixSnapshot.qrCodeBase64}
                       alt="QR Code PIX"
                       className={`${pixCompactMode ? 'h-[14rem] w-[14rem] sm:h-[18rem] sm:w-[18rem] xl:h-[20rem] xl:w-[20rem]' : 'h-[16rem] w-[16rem] sm:h-[24rem] sm:w-[24rem]'} rounded-[20px] border border-white/10 bg-white p-3 shadow-[0_16px_40px_rgba(6,182,212,0.12)] sm:rounded-[28px] sm:p-4 ${pixApproved ? 'scale-[0.98] opacity-60 transition duration-300' : ''}`}
                     />
@@ -927,7 +1177,7 @@ export function CustomerConfirmationScreen() {
 
               <div className="mt-5 rounded-[24px] border border-emerald-300/25 bg-[linear-gradient(180deg,rgba(16,185,129,0.18),rgba(6,78,59,0.18))] px-4 py-5 text-center shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] sm:mt-6 sm:rounded-[30px] sm:px-6 sm:py-7">
                 <p className="text-xs font-semibold uppercase tracking-[0.24em] text-emerald-100 sm:tracking-[0.3em]">Total a pagar</p>
-                <p className={`mt-3 font-black leading-none text-white sm:mt-4 ${pixCompactMode ? 'text-4xl sm:text-5xl xl:text-6xl' : 'text-4xl sm:text-6xl xl:text-7xl'}`}>{formatMoney(pixSnapshot.amount)}</p>
+                <p className={`mt-3 font-black leading-none text-white sm:mt-4 ${pixCompactMode ? 'text-4xl sm:text-5xl xl:text-6xl' : 'text-4xl sm:text-6xl xl:text-7xl'}`}>{formatMoney(activePixSnapshot.amount)}</p>
               </div>
 
               <div className={`mt-5 grid ${pixCompactMode ? 'gap-2.5' : 'gap-3'}`}>
@@ -964,17 +1214,17 @@ export function CustomerConfirmationScreen() {
                 ) : null}
                 <div className="rounded-[24px] border border-white/10 bg-white/[0.05] p-4">
                   <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-400">Tempo restante</p>
-                  <p className="mt-2 text-3xl font-black text-cyan-100">{formatTime(pixSnapshot.timeRemaining)}</p>
+                  <p className="mt-2 text-3xl font-black text-cyan-100">{formatTime(activePixSnapshot.timeRemaining)}</p>
                 </div>
-                {pixSnapshot.qrCodeText ? (
+                {activePixSnapshot.qrCodeText ? (
                   <div className="rounded-[24px] border border-white/10 bg-white/[0.05] p-4">
                     <p className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-400">Código PIX</p>
-                    <p className="mt-2 break-all font-mono text-sm leading-relaxed text-slate-200">{pixSnapshot.qrCodeText}</p>
+                    <p className="mt-2 break-all font-mono text-sm leading-relaxed text-slate-200">{activePixSnapshot.qrCodeText}</p>
                   </div>
                 ) : null}
                 <div className="rounded-[24px] border border-cyan-300/20 bg-cyan-400/10 p-4">
                   <p className="text-xs font-semibold uppercase tracking-[0.22em] text-cyan-100">Status</p>
-                  <p className="mt-2 text-base font-bold leading-relaxed text-cyan-50">{pixSnapshot.message}</p>
+                  <p className="mt-2 text-base font-bold leading-relaxed text-cyan-50">{activePixSnapshot.message}</p>
                 </div>
               </div>
 

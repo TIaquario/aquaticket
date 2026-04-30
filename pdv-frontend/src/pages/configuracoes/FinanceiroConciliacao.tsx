@@ -210,6 +210,9 @@ interface FinanceiroContasResumoResponse {
 interface FluxoCaixaRow {
   day: string;
   salesInflow: number;
+  ticketSalesAmount: number;
+  ticketOrdersCount: number;
+  ticketsSold: number;
   contasReceberPaid: number;
   contasPagarPaid: number;
   projectedReceber: number;
@@ -222,6 +225,9 @@ interface FluxoCaixaResponse {
   period: { start: string; end: string };
   totals: {
     realizedInflow: number;
+    ticketSalesAmount: number;
+    ticketOrdersCount: number;
+    ticketsSold: number;
     realizedOutflow: number;
     realizedNet: number;
     projectedReceber: number;
@@ -2335,7 +2341,18 @@ export function FinanceiroConciliacao() {
           {views.map((view) => (
             <button
               key={view.id}
-              onClick={() => setActiveView(view.id)}
+              onClick={() => {
+                if (view.id === 'contas') {
+                  navigate('/financeiro/contas');
+                  return;
+                }
+                if (view.id === 'conciliacao') {
+                  navigate('/financeiro/conciliacao');
+                  setActiveView('conciliacao');
+                  return;
+                }
+                setActiveView(view.id);
+              }}
               className={`px-4 py-2 rounded-lg text-sm font-semibold border transition-all ${
                 activeView === view.id
                   ? 'bg-blue-600 text-white border-blue-600'
@@ -2462,10 +2479,13 @@ export function FinanceiroConciliacao() {
           <div className="rounded-lg border border-gray-200 bg-white p-4">
             <h3 className="font-semibold text-gray-800">Acesso rápido por domínio</h3>
             <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-2">
-              <button onClick={() => setActiveView('contas')} className="rounded-lg border border-blue-200 bg-blue-50 text-blue-800 px-4 py-3 text-sm font-semibold hover:bg-blue-100 text-left">
+              <button onClick={() => navigate('/financeiro/contas')} className="rounded-lg border border-blue-200 bg-blue-50 text-blue-800 px-4 py-3 text-sm font-semibold hover:bg-blue-100 text-left">
                 Contas e Fluxo
               </button>
-              <button onClick={() => setActiveView('conciliacao')} className="rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 px-4 py-3 text-sm font-semibold hover:bg-emerald-100 text-left">
+              <button onClick={() => {
+                navigate('/financeiro/conciliacao');
+                setActiveView('conciliacao');
+              }} className="rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 px-4 py-3 text-sm font-semibold hover:bg-emerald-100 text-left">
                 Conciliação
               </button>
               <button onClick={() => setActiveView('dre')} className="rounded-lg border border-violet-200 bg-violet-50 text-violet-800 px-4 py-3 text-sm font-semibold hover:bg-violet-100 text-left">
@@ -2837,6 +2857,13 @@ export function FinanceiroConciliacao() {
           <div className="rounded-lg border border-blue-200 p-3 bg-blue-50">
             <p className="text-blue-700">Realizado (net)</p>
             <p className="font-bold text-blue-800">R$ {fluxoData?.totals.realizedNet.toFixed(2) || '0.00'}</p>
+          </div>
+          <div className="rounded-lg border border-emerald-200 p-3 bg-emerald-50">
+            <p className="text-emerald-700">Vendas de ingressos</p>
+            <p className="font-bold text-emerald-800">R$ {fluxoData?.totals.ticketSalesAmount.toFixed(2) || '0.00'}</p>
+            <p className="text-[11px] text-emerald-700">
+              {fluxoData?.totals.ticketsSold || 0} ingresso(s) em {fluxoData?.totals.ticketOrdersCount || 0} pedido(s)
+            </p>
           </div>
           <div className="rounded-lg border border-violet-200 p-3 bg-violet-50">
             <p className="text-violet-700">Projetado (net)</p>
@@ -3244,6 +3271,8 @@ export function FinanceiroConciliacao() {
               <tr>
                 <th className="px-3 py-2 text-left">Dia</th>
                 <th className="px-3 py-2 text-right">Entradas vendas</th>
+                <th className="px-3 py-2 text-right">Vendas ingressos</th>
+                <th className="px-3 py-2 text-right">Qtd ingressos</th>
                 <th className="px-3 py-2 text-right">Recebimentos contas</th>
                 <th className="px-3 py-2 text-right">Pagamentos de contas</th>
                 <th className="px-3 py-2 text-right">Liquido realizado</th>
@@ -3255,6 +3284,12 @@ export function FinanceiroConciliacao() {
                 <tr key={row.day} className="border-t border-gray-200">
                   <td className="px-3 py-2 font-mono">{formatDateBr(row.day)}</td>
                   <td className="px-3 py-2 text-right">R$ {row.salesInflow.toFixed(2)}</td>
+                  <td className="px-3 py-2 text-right font-semibold text-emerald-700">
+                    R$ {row.ticketSalesAmount.toFixed(2)}
+                  </td>
+                  <td className="px-3 py-2 text-right">
+                    {row.ticketsSold} <span className="text-gray-400">({row.ticketOrdersCount} pedido(s))</span>
+                  </td>
                   <td className="px-3 py-2 text-right">R$ {row.contasReceberPaid.toFixed(2)}</td>
                   <td className="px-3 py-2 text-right">R$ {row.contasPagarPaid.toFixed(2)}</td>
                   <td className={`px-3 py-2 text-right font-semibold ${row.realizedNet >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
@@ -3267,7 +3302,7 @@ export function FinanceiroConciliacao() {
               ))}
               {!fluxoData?.rows?.length && (
                 <tr>
-                  <td colSpan={6} className="px-3 py-4 text-center text-gray-500">
+                  <td colSpan={8} className="px-3 py-4 text-center text-gray-500">
                     Sem dados de fluxo para o período.
                   </td>
                 </tr>

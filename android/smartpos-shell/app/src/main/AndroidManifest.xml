@@ -1,25 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <queries>
+        <package android:name="br.com.uol.pagseguro.plugpag" />
+        <intent>
+            <action android:name="br.com.uol.pagseguro.plugpag.SERVICE" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="false"
         android:label="AquaTicket Smart POS"
         android:theme="@style/Theme.AquaTicketSmartPosShell"
         android:supportsRtl="true"
-        android:usesCleartextTraffic="false">
+        android:usesCleartextTraffic="true"
+        tools:replace="android:allowBackup,android:label">
 
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LAUNCHer" />
             </intent-filter>
         </activity>
 
     </application>
 
 </manifest>
-

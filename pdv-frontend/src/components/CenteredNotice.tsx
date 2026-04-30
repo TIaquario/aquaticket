@@ -12,7 +12,7 @@ const noticeStyles: Record<NonNullable<CenteredNoticeProps['notice']>['type'], s
 };
 
 const noticeTitles: Record<NonNullable<CenteredNoticeProps['notice']>['type'], string> = {
-  success: 'Conclu?do',
+  success: 'Concluído',
   error: 'Atenção',
   info: 'Informação',
 };

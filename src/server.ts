@@ -3529,15 +3529,6 @@ server.get('/caixa/abertos/resumo', { preHandler: [authenticateToken] }, async (
 
 // POST /caixa/movimentacoes - Registrar suprimento/sangria/ajuste no caixa aberto
 server.post('/caixa/movimentacoes', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
-  const canMoveCash = await hasOperationalPermission(
-    request.user!.userId,
-    request.user!.role as 'ADMIN' | 'CASHIER' | 'GATE',
-    'cash.movement'
-  );
-  if (!canMoveCash) {
-    return reply.status(403).send({ error: 'Perfil sem permissao para movimentacao de caixa.' });
-  }
-
   const body = request.body as {
     tipo?: 'SUPRIMENTO' | 'SANGRIA' | 'AJUSTE_POSITIVO' | 'AJUSTE_NEGATIVO';
     valor?: number | string;
@@ -7327,6 +7318,38 @@ server.get('/financeiro/fluxo-caixa', { preHandler: [authenticateToken, requireA
       end.toISOString()
     );
 
+    const ticketSalesByDay = await prisma.$queryRawUnsafe<Array<{
+      day: Date;
+      amount: string | number;
+      orders_count: string | number;
+      tickets_sold: string | number;
+    }>>(
+      `
+      WITH ticket_orders AS (
+        SELECT
+          o.id,
+          o."createdAt",
+          COALESCE(SUM(oi.price * oi.quantity), 0)::numeric(14,2) AS ticket_amount,
+          COALESCE(SUM(oi.quantity), 0)::int AS tickets_sold
+        FROM "Order" o
+        JOIN "OrderItem" oi ON oi."orderId" = o.id
+        WHERE o.status = 'PAID'
+          AND oi."ticketId" IS NOT NULL
+          AND o."createdAt" BETWEEN $1::timestamptz AND $2::timestamptz
+        GROUP BY o.id, o."createdAt"
+      )
+      SELECT
+        DATE("createdAt") AS day,
+        COALESCE(SUM(ticket_amount), 0)::numeric(14,2) AS amount,
+        COUNT(*)::int AS orders_count,
+        COALESCE(SUM(tickets_sold), 0)::int AS tickets_sold
+      FROM ticket_orders
+      GROUP BY DATE("createdAt")
+      `,
+      start.toISOString(),
+      end.toISOString()
+    );
+
     const contasPaidByDay = await prisma.$queryRawUnsafe<Array<{ day: Date; inflow: string | number; outflow: string | number }>>(
       `
       SELECT
@@ -7361,6 +7384,9 @@ server.get('/financeiro/fluxo-caixa', { preHandler: [authenticateToken, requireA
     const byDay = new Map<string, {
       day: string;
       salesInflow: number;
+      ticketSalesAmount: number;
+      ticketOrdersCount: number;
+      ticketsSold: number;
       contasReceberPaid: number;
       contasPagarPaid: number;
       projectedReceber: number;
@@ -7375,6 +7401,9 @@ server.get('/financeiro/fluxo-caixa', { preHandler: [authenticateToken, requireA
       byDay.set(day, {
         day,
         salesInflow: 0,
+        ticketSalesAmount: 0,
+        ticketOrdersCount: 0,
+        ticketsSold: 0,
         contasReceberPaid: 0,
         contasPagarPaid: 0,
         projectedReceber: 0,
@@ -7397,6 +7426,15 @@ server.get('/financeiro/fluxo-caixa', { preHandler: [authenticateToken, requireA
       const bucket = byDay.get(day);
       if (!bucket) return;
       bucket.salesInflow += toNumber(row.amount);
+    });
+
+    ticketSalesByDay.forEach((row) => {
+      const day = row.day.toISOString().slice(0, 10);
+      const bucket = byDay.get(day);
+      if (!bucket) return;
+      bucket.ticketSalesAmount += toNumber(row.amount);
+      bucket.ticketOrdersCount += Math.trunc(toNumber(row.orders_count));
+      bucket.ticketsSold += Math.trunc(toNumber(row.tickets_sold));
     });
 
     contasPaidByDay.forEach((row) => {
@@ -7423,6 +7461,7 @@ server.get('/financeiro/fluxo-caixa', { preHandler: [authenticateToken, requireA
       return {
         ...row,
         salesInflow: Number(row.salesInflow.toFixed(2)),
+        ticketSalesAmount: Number(row.ticketSalesAmount.toFixed(2)),
         contasReceberPaid: Number(row.contasReceberPaid.toFixed(2)),
         contasPagarPaid: Number(row.contasPagarPaid.toFixed(2)),
         projectedReceber: Number(row.projectedReceber.toFixed(2)),
@@ -7437,6 +7476,9 @@ server.get('/financeiro/fluxo-caixa', { preHandler: [authenticateToken, requireA
       : rows.filter(
           (row) =>
             row.salesInflow !== 0 ||
+            row.ticketSalesAmount !== 0 ||
+            row.ticketOrdersCount !== 0 ||
+            row.ticketsSold !== 0 ||
             row.contasReceberPaid !== 0 ||
             row.contasPagarPaid !== 0 ||
             row.projectedReceber !== 0 ||
@@ -7448,6 +7490,9 @@ server.get('/financeiro/fluxo-caixa', { preHandler: [authenticateToken, requireA
     const totals = filteredRows.reduce(
       (acc, row) => {
         acc.realizedInflow += row.salesInflow + row.contasReceberPaid;
+        acc.ticketSalesAmount += row.ticketSalesAmount;
+        acc.ticketOrdersCount += row.ticketOrdersCount;
+        acc.ticketsSold += row.ticketsSold;
         acc.realizedOutflow += row.contasPagarPaid;
         acc.realizedNet += row.realizedNet;
         acc.projectedReceber += row.projectedReceber;
@@ -7457,6 +7502,9 @@ server.get('/financeiro/fluxo-caixa', { preHandler: [authenticateToken, requireA
       },
       {
         realizedInflow: 0,
+        ticketSalesAmount: 0,
+        ticketOrdersCount: 0,
+        ticketsSold: 0,
         realizedOutflow: 0,
         realizedNet: 0,
         projectedReceber: 0,
@@ -7467,11 +7515,14 @@ server.get('/financeiro/fluxo-caixa', { preHandler: [authenticateToken, requireA
 
     return reply.status(200).send({
       period: {
-        start: start.toISOString().slice(0, 10),
-        end: end.toISOString().slice(0, 10),
+        start: toLocalDateKey(start),
+        end: toLocalDateKey(end),
       },
       totals: {
         realizedInflow: Number(totals.realizedInflow.toFixed(2)),
+        ticketSalesAmount: Number(totals.ticketSalesAmount.toFixed(2)),
+        ticketOrdersCount: totals.ticketOrdersCount,
+        ticketsSold: totals.ticketsSold,
         realizedOutflow: Number(totals.realizedOutflow.toFixed(2)),
         realizedNet: Number(totals.realizedNet.toFixed(2)),
         projectedReceber: Number(totals.projectedReceber.toFixed(2)),

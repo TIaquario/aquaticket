@@ -24,6 +24,11 @@ echo.
 echo Encerrando instancias anteriores...
 call "%ROOT%\scripts\stop-homolog.cmd" >nul 2>&1
 
+echo.
+echo Liberando portas %BACKEND_PORT%, %PDV_PORT% e %SITE_PORT%...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ports=@(%BACKEND_PORT%,%PDV_PORT%,%SITE_PORT%); foreach($port in $ports){ $owners=Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique; foreach($owner in $owners){ if($owner){ $proc=Get-Process -Id $owner -ErrorAction SilentlyContinue; if($proc){ Write-Host ('Porta {0}: encerrando PID {1} ({2})' -f $port,$owner,$proc.ProcessName); Stop-Process -Id $owner -Force -ErrorAction SilentlyContinue } } } }"
+timeout /t 2 /nobreak >nul
+
 start "AquaTicket Backend" cmd /k "cd /d "%ROOT%" && set HOST=%BIND_HOST% && set PORT=%BACKEND_PORT% && npm run dev"
 start "AquaTicket PDV Frontend" cmd /k "cd /d "%ROOT%\pdv-frontend" && npm run start:https:stable"
 start "AquaTicket Site Publico" cmd /k "cd /d "%ROOT%\site-publico" && npm run start:stable"
