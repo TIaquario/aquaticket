@@ -23,7 +23,7 @@ const enviarParaSefaz = async (
 
 const worker = new Worker(
   'fiscalQueue',
-  async (job) => {
+  async (job: any) => {
     const { orderId } = job.data as { orderId: string };
     console.log(`--- [Fiscal] Processando Job ${job.id} para o Pedido ${orderId} ---`);
 
@@ -206,11 +206,11 @@ const worker = new Worker(
   { connection }
 );
 
-worker.on('completed', (job) => {
+worker.on('completed', (job: any) => {
   console.log(`[Fiscal] Job ${job.id} (Pedido ${job.data.orderId}) concluido com sucesso!`);
 });
 
-worker.on('failed', (job, err) => {
+worker.on('failed', (job: any, err: any) => {
   if (job) {
     console.error(`[Fiscal] Job ${job.id} (Pedido ${job.data.orderId}) falhou: ${err.message}`);
   }

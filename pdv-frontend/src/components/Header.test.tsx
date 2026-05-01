@@ -1,6 +1,7 @@
 // src/components/Header.test.tsx
-import { render, screen, fireEvent } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Header } from './Header';
 import { useAuth } from '../contexts/AuthContext';
 import { useNavigate } from 'react-router-dom';
@@ -26,11 +27,11 @@ describe('<Header />', () => {
   it('should render the title and user information for a logged-in ADMIN user', () => {
     mockedUseAuth.mockReturnValue({
       user: { name: 'Test Admin', role: 'ADMIN' },
-      logout: () => {},
+      logoutWithWarning: vi.fn(async () => true),
       loading: false,
       login: vi.fn(),
       setUser: vi.fn()
-    });
+    } as any);
 
     render(<Header title="Painel Principal" />);
 
@@ -41,32 +42,34 @@ describe('<Header />', () => {
   });
 
   it('should call logout and navigate to /login when logout button is clicked', () => {
-    const mockLogout = vi.fn();
+    const mockLogout = vi.fn(async () => true);
     mockedUseAuth.mockReturnValue({
       user: { name: 'Test User', role: 'CASHIER' },
-      logout: mockLogout,
+      logoutWithWarning: mockLogout,
       loading: false,
       login: vi.fn(),
       setUser: vi.fn()
-    });
+    } as any);
 
     render(<Header title="PDV" />);
     
     const logoutButton = screen.getByRole('button', { name: /sair/i });
     fireEvent.click(logoutButton);
 
-    expect(mockLogout).toHaveBeenCalledTimes(1);
-    expect(mockNavigate).toHaveBeenCalledWith('/login');
+    return waitFor(() => {
+      expect(mockLogout).toHaveBeenCalledTimes(1);
+      expect(mockNavigate).toHaveBeenCalledWith('/login');
+    });
   });
 
   it('should render and handle the back button when showBackButton is true', () => {
     mockedUseAuth.mockReturnValue({
       user: { name: 'Test User', role: 'CASHIER' },
-      logout: () => {},
+      logoutWithWarning: vi.fn(async () => true),
       loading: false,
       login: vi.fn(),
       setUser: vi.fn()
-    });
+    } as any);
 
     render(<Header title="Relatórios" showBackButton backTo="/dashboard" />);
 
@@ -80,11 +83,11 @@ describe('<Header />', () => {
   it('should not render user info or logout button when user is null', () => {
     mockedUseAuth.mockReturnValue({
       user: null,
-      logout: () => {},
+      logoutWithWarning: vi.fn(async () => true),
       loading: false,
       login: vi.fn(),
       setUser: vi.fn()
-    });
+    } as any);
 
     render(<Header title="Bem-vindo" />);
 

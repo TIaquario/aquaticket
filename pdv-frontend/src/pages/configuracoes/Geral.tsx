@@ -1717,7 +1717,7 @@ export function Geral() {
       xhr.onerror = () => reject(new Error('Falha de rede no upload do video.'));
       xhr.onabort = () => reject(new Error('Upload cancelado.'));
       xhr.onload = () => {
-        let payload: any = null;
+        let payload: { error?: string; url?: string } | null = null;
         try {
           payload = xhr.responseText ? JSON.parse(xhr.responseText) : null;
         } catch {
@@ -2016,10 +2016,13 @@ export function Geral() {
             visitSteps:
               Array.isArray(data.visitSteps) && data.visitSteps.length > 0
                 ? data.visitSteps
-                    .map((step: any) => ({
-                      title: String(step?.title || '').trim(),
-                      description: String(step?.description || '').trim(),
-                    }))
+                    .map((step: unknown) => {
+                      const normalized = step && typeof step === 'object' ? (step as Record<string, unknown>) : {};
+                      return {
+                        title: String(normalized.title || '').trim(),
+                        description: String(normalized.description || '').trim(),
+                      };
+                    })
                     .slice(0, 3)
                 : prev.visitSteps,
             quickPurchaseTitle:
@@ -2048,14 +2051,17 @@ export function Geral() {
               mediaItems:
                 Array.isArray(data.buyerScreen?.mediaItems) && data.buyerScreen.mediaItems.length > 0
                   ? data.buyerScreen.mediaItems
-                      .map((item: any) => ({
-                        type: item?.type === 'image' ? 'image' : 'video',
-                        url: String(item?.url || '').trim(),
-                        posterUrl: String(item?.posterUrl || '').trim(),
-                        title: String(item?.title || '').trim(),
-                        caption: String(item?.caption || '').trim(),
-                      }))
-                      .filter((item: any) => item.url)
+                      .map((item: unknown) => {
+                        const normalized = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+                        return {
+                          type: normalized.type === 'image' ? 'image' : 'video',
+                          url: String(normalized.url || '').trim(),
+                          posterUrl: String(normalized.posterUrl || '').trim(),
+                          title: String(normalized.title || '').trim(),
+                          caption: String(normalized.caption || '').trim(),
+                        };
+                      })
+                      .filter((item: { url: string }) => item.url)
                       .slice(0, 8)
                   : prev.buyerScreen.mediaItems,
             },
@@ -2088,40 +2094,52 @@ export function Geral() {
             premiumHighlights:
               Array.isArray(data.premiumHighlights) && data.premiumHighlights.length > 0
                 ? data.premiumHighlights
-                    .map((item: any) => ({
-                      label: String(item?.label || '').trim(),
-                      value: String(item?.value || '').trim(),
-                      detail: String(item?.detail || '').trim(),
-                    }))
+                    .map((item: unknown) => {
+                      const normalized = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+                      return {
+                        label: String(normalized.label || '').trim(),
+                        value: String(normalized.value || '').trim(),
+                        detail: String(normalized.detail || '').trim(),
+                      };
+                    })
                     .slice(0, 4)
                 : prev.premiumHighlights,
             purchaseJourney:
               Array.isArray(data.purchaseJourney) && data.purchaseJourney.length > 0
                 ? data.purchaseJourney
-                    .map((item: any, index: number) => ({
-                      step: String(item?.step || `${index + 1}`.padStart(2, '0')).trim(),
-                      title: String(item?.title || '').trim(),
-                      description: String(item?.description || '').trim(),
-                    }))
+                    .map((item: unknown, index: number) => {
+                      const normalized = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+                      return {
+                        step: String(normalized.step || `${index + 1}`.padStart(2, '0')).trim(),
+                        title: String(normalized.title || '').trim(),
+                        description: String(normalized.description || '').trim(),
+                      };
+                    })
                     .slice(0, 3)
                 : prev.purchaseJourney,
             ticketComparator:
               Array.isArray(data.ticketComparator) && data.ticketComparator.length > 0
                 ? data.ticketComparator
-                    .map((item: any) => ({
-                      profile: String(item?.profile || '').trim(),
-                      benefit: String(item?.benefit || '').trim(),
-                    }))
+                    .map((item: unknown) => {
+                      const normalized = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+                      return {
+                        profile: String(normalized.profile || '').trim(),
+                        benefit: String(normalized.benefit || '').trim(),
+                      };
+                    })
                     .slice(0, 3)
                 : prev.ticketComparator,
             visitorReviews:
               Array.isArray(data.visitorReviews) && data.visitorReviews.length > 0
                 ? data.visitorReviews
-                    .map((item: any) => ({
-                      name: String(item?.name || '').trim(),
-                      text: String(item?.text || '').trim(),
-                      rating: String(item?.rating || '').trim(),
-                    }))
+                    .map((item: unknown) => {
+                      const normalized = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+                      return {
+                        name: String(normalized.name || '').trim(),
+                        text: String(normalized.text || '').trim(),
+                        rating: String(normalized.rating || '').trim(),
+                      };
+                    })
                     .slice(0, 3)
                 : prev.visitorReviews,
             faqItems:

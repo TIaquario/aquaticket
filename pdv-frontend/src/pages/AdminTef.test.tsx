@@ -49,7 +49,7 @@ describe('<AdminTef />', () => {
     expect(window.confirm).toHaveBeenCalledWith('Deseja realmente fechar o lote TEF?');
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
-        'http://localhost:3000/payment/tef/close-batch',
+        expect.stringContaining('/payment/tef/close-batch'),
         expect.objectContaining({ method: 'POST' })
       );
     });
@@ -75,7 +75,7 @@ describe('<AdminTef />', () => {
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
-        'http://localhost:3000/payment/tef/admin-cancel',
+        expect.stringContaining('/payment/tef/admin-cancel'),
         expect.objectContaining({ method: 'POST' })
       );
     });

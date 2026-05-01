@@ -1,0 +1,201 @@
+Versão do documento: 1.0 
+Data: 29/08/2017 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+Instruções de funcionamento 4Access – Opener Controle de Acesso  
+  
+
+
+ 
+ 
+2 
+ 
+Índice 
+ 
+1. Funcionamento da placa controladora 4Access ................................ ........................  3 
+2. Funcionamento da placa controladora 4Access Online ................................ ............ 5 
+ 
+  
+
+ 
+ 
+3 
+ 
+1. Funcionamento da placa controladora 4Access 
+ 
+No Servidor  (Software) utiliza 2 canais de comunicação com as placas sendo eles, TCP ClientTCP e 
+ServerTCP.  
+ 
+No ClientTCP do Servidor conectamos em todas as placas, sendo elas Mestre ou escravas (online), para 
+conexão utilizamos o IP da placa e a Porta 9760 (Como é um ClientTCP podemos ter quantas conexões quiser 
+nessa mesma porta, pois o IP será diferente).  
+Esse canal de comunicação entre o Servidor e qualquer placa é utilizado para envio de configurações, 
+cartão, verificar status, polling (saber se a placa está na rede) ou seja, quem manda nessa conexão é o Servidor. 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+
+
+ 
+ 
+4 
+ 
+Podemos usar o Modo Escravo/Mestre, nesse modo o ServerTCP do Servidor a Placa mestre que conecta 
+no Servidor para enviar eventos de todas as placas, inclusive das placas escravas, as placas escrava s enviam o 
+evento para a Mestre e a mestre retransmite esses eventos para o Servidor, por esse canal de comunicação. Esse 
+canal é configurado com a porta que está nas configurações TCP da Placa, por padr ão deixamos 20+ (o Final do 
+IP), quem manda nessa conexão é as placas, o Servidor só recebe informações. 
+ 
+ 
+ 
+ 
+. 
+ 
+ 
+ 
+ 
+ 
+ 
+
+
+ 
+ 
+5 
+ 
+2. Funcionamento da placa controladora 4Access Online 
+ 
+ 
+Nesse modo, todas as Placas vão conectar em um SocketTC P e qualquer ação ela irá perguntar para o 
+Servidor, ou seja, ao passar um cartão na placa ela irá enviar uma solicitação de abertura na Leitora 1, o Servidor 
+deverá responder com um evento de Bloqueio ou Liberação. 
+ 
+ 
+ 
+Para a Placa ter esse comportamento é necessário configurar ela como online (Escrava) Colocando o IP 
+do Servidor que receberá as comunicações. 
+Pelo Software SiriusConfig, após conectar na placa, acesse o menu ferramentas, configurações, e deixa 
+checado a opção online, e clique no botão, enviar Configurações para 4Access, conforme imagem abaixo: 
+
+
+ 
+ 
+6 
+ 
+ 
+ 
+Agora vá no menu Ferramentas -> TCP/IP e coloque o IP do Servidor com o mesmo IP do Servidor, é 
+necessário que o Servidor esteja na mesma faixa de IP 
+ 
+O Fluxo de Funcionamento é o seguinte. 
+ 
+
+
+ 
+ 
+7 
+ 
+• Placa Envia o Comando de Solicitação de abertura  
+• Servidor responde com o Comando EX: Libera Entrada, ou Entrada Boqueada. 
+• Se a placa recebeu uma resposta de Entrada ou Saída Liberada, após o término da passagem 
+ela enviará um novo evento informando o status daquela passagem (entrada não concluída 
+ou Entrada Concluída) 
+ 
+No Servidor, você terá que ter um SocketTCP configurado para ouvir a porta 9760, todas os eventos 
+serão enviados pela placa de forma de Bytes, será necessário converter esses dados para String. 
+OBS: para essa tela aparecer no SiriusConfig, basta checar o campo Receber dados da 4Access Antes 
+de conectar na placa, ou pelo Menu Opções -> Eventos. 
+ 
+
+ 
+ 
+8 
+ 
+ 
+ 
+ 
+Nos fontes do SiriusConfig  todas as principais funções estão no frmPrincipal.pas, mas para a recepção 
+dos eventos online, está em um socketTCP no formulário frmEventos.pas  
+No formulário frmEventos.pas existe o método “ ServerOnlineExecute” que recebe toda comunicação 
+que chega da Placa. 
+ 
+ 
+
+
+ 
+ 
+9 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+
+
+ 
+ 
+10 
+ 
+Formato do Protocolo 
+ 
+ 
+Principais Funções E Tipos de Variáveis que serão usadas no sistema. 
+ 
+ 
+Strunct TRxTx que será utilizado para todas as manipulações de comunicação entre a placa/Servidor ou 
+Servidor/Placa 
+ 
+
+
+ 
+ 
+11 
+ 
+ 
+Método strToRxTx que recebe como parâmetro um HEX string e transforma para uma Struct do Tipo 
+TRxTx 
+
+
+ 
+ 
+12 
+ 
+ 
+Função RxTxtoStr que recebe como parâmetro uma variável do tipo TRxTx e transforma para HEX String. 
+ 
+ 
+ 
+ 
+ 
+
+
+ 
+ 
+13 
+ 
+Método trataComandoPlaca que recebe como parâmetro uma variável do Tipo TRxTx e retorna uma 
+variável do tipo TRxTx. Em sua aplicação esse método deverá ser adaptado para suas necessidades. 
+ 
+ 

@@ -1,5 +1,3 @@
-import MercadoPagoConfig, { Payment, PaymentRefund } from 'mercadopago';
-
 interface PaymentRequest {
   amount: number;
   description: string;
@@ -29,8 +27,8 @@ interface CardPaymentRequest extends PaymentRequest {
 
 export class MercadoPagoService {
   private initialized = false;
-  private paymentClient: Payment | null = null;
-  private refundClient: PaymentRefund | null = null;
+  private accessToken: string | null = null;
+  private readonly apiBase = 'https://api.mercadopago.com';
 
   constructor() {
     const accessToken = process.env.MERCADO_PAGO_ACCESS_TOKEN;
@@ -41,9 +39,7 @@ export class MercadoPagoService {
     }
 
     try {
-      const client = new MercadoPagoConfig({ accessToken });
-      this.paymentClient = new Payment(client);
-      this.refundClient = new PaymentRefund(client);
+      this.accessToken = accessToken;
       this.initialized = true;
       console.log('[MercadoPago] Inicializado com sucesso');
     } catch (error) {
@@ -51,14 +47,34 @@ export class MercadoPagoService {
     }
   }
 
+  private async mpRequest<T>(path: string, init?: RequestInit): Promise<T> {
+    if (!this.accessToken) {
+      throw new Error('Mercado Pago sem token configurado');
+    }
+    const response = await fetch(`${this.apiBase}${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${this.accessToken}`,
+        'Content-Type': 'application/json',
+        ...(init?.headers || {}),
+      },
+    });
+    if (!response.ok) {
+      const body = await response.text();
+      throw new Error(`Mercado Pago HTTP ${response.status}: ${body.slice(0, 500)}`);
+    }
+    return (await response.json()) as T;
+  }
+
   async createPixPayment(request: PaymentRequest): Promise<PixPaymentResponse> {
-    if (!this.initialized || !this.paymentClient) {
+    if (!this.initialized) {
       return this.mockPixPayment(request);
     }
 
     try {
-      const payment = await this.paymentClient.create({
-        body: {
+      const payment = await this.mpRequest<any>('/v1/payments', {
+        method: 'POST',
+        body: JSON.stringify({
           transaction_amount: request.amount,
           description: request.description,
           payment_method_id: 'pix',
@@ -75,7 +91,7 @@ export class MercadoPagoService {
           },
           external_reference: request.orderId,
           notification_url: `${process.env.BASE_URL}/api/webhooks/mercadopago`,
-        },
+        }),
       });
 
       const qrCodeData = payment.point_of_interaction?.transaction_data;
@@ -96,7 +112,7 @@ export class MercadoPagoService {
   }
 
   async createCardPayment(request: CardPaymentRequest): Promise<{ id: string; status: string }> {
-    if (!this.initialized || !this.paymentClient) {
+    if (!this.initialized) {
       return {
         id: `mock_${Date.now()}`,
         status: 'approved',
@@ -104,8 +120,9 @@ export class MercadoPagoService {
     }
 
     try {
-      const payment = await this.paymentClient.create({
-        body: {
+      const payment = await this.mpRequest<any>('/v1/payments', {
+        method: 'POST',
+        body: JSON.stringify({
           transaction_amount: request.amount,
           token: request.token,
           description: request.description,
@@ -122,7 +139,7 @@ export class MercadoPagoService {
           },
           external_reference: request.orderId,
           notification_url: `${process.env.BASE_URL}/api/webhooks/mercadopago`,
-        },
+        }),
       });
 
       return {
@@ -136,12 +153,14 @@ export class MercadoPagoService {
   }
 
   async getPaymentStatus(paymentId: string): Promise<{ status: string; details: any }> {
-    if (!this.initialized || !this.paymentClient) {
+    if (!this.initialized) {
       return { status: 'approved', details: { mock: true } };
     }
 
     try {
-      const payment = await this.paymentClient.get({ id: Number(paymentId) });
+      const payment = await this.mpRequest<any>(`/v1/payments/${Number(paymentId)}`, {
+        method: 'GET',
+      });
       return {
         status: payment.status ?? 'unknown',
         details: {
@@ -160,14 +179,14 @@ export class MercadoPagoService {
   }
 
   async refundPayment(paymentId: string): Promise<{ success: boolean; refundId?: string }> {
-    if (!this.initialized || !this.refundClient) {
+    if (!this.initialized) {
       return { success: true, refundId: `mock_refund_${Date.now()}` };
     }
 
     try {
-      const refund = await this.refundClient.create({
-        payment_id: Number(paymentId),
-        body: {},
+      const refund = await this.mpRequest<any>(`/v1/payments/${Number(paymentId)}/refunds`, {
+        method: 'POST',
+        body: JSON.stringify({}),
       });
 
       return {

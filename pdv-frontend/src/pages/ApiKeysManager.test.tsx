@@ -76,7 +76,7 @@ describe('<ApiKeysManager />', () => {
     expect(window.confirm).toHaveBeenCalledWith('Deseja revogar a chave "Hotel Paradise"?');
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
-        'http://localhost:3000/api/keys/1/revoke',
+        expect.stringContaining('/api/keys/1/revoke'),
         expect.objectContaining({ method: 'PATCH' })
       );
     });

@@ -209,6 +209,13 @@ export class EcommerceService {
       },
     });
 
+    const paymentReference =
+      typeof request.transactionId === 'string' && request.transactionId.trim()
+        ? request.transactionId.trim()
+        : request.paymentMethod === 'PIX'
+        ? `pix_ecommerce_${order.id}`
+        : `ecommerce_${request.paymentMethod.toLowerCase()}_${order.id}`;
+
     await prisma.transaction.create({
       data: {
         orderId: order.id,
@@ -220,9 +227,14 @@ export class EcommerceService {
           customerEmail: request.customerEmail,
           customerPhone: request.customerPhone,
           customerDocument: request.customerDocument,
-          transactionId: request.transactionId,
+          transactionId: paymentReference,
+          paymentTransactionId: paymentReference,
           source: 'external_api',
-          metadata: request.metadata,
+          channel: 'site_publico',
+          metadata: {
+            ...(request.metadata || {}),
+            channel: 'site_publico',
+          },
           pricingBatches: ticketsData.map((t) => ({
             ticketId: t.ticket!.id,
             ticketName: t.ticket!.name,

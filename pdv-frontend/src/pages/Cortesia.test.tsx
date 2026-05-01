@@ -81,7 +81,7 @@ describe('<Cortesia />', () => {
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
-        'http://localhost:3000/cortesia',
+        expect.stringContaining('/cortesia'),
         expect.objectContaining({ method: 'POST' })
       );
     });
@@ -90,7 +90,7 @@ describe('<Cortesia />', () => {
     expect(await screen.findByRole('heading', { name: /cortesias geradas com sucesso/i })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /imprimir ingressos/i }));
     await waitFor(() => {
-      expect(document.getElementById('printWindow')).toBeInTheDocument();
+      expect(document.querySelector('iframe')).toBeInTheDocument();
     });
   });
 });

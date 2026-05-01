@@ -1,0 +1,8 @@
+                         DJEUTEC    Alianza Controladores de Acesso.    
+DJEUTEC Alianza – Depto. Comercial – Rogério Martins– Fone (11) 4473 1676 - 4421 9973      e-mail: alianza@alianzacatracas.com.br  Pág. 1   
+DESCRITIVO	DO	MÓDULO	MPCA	O	Módulo	MPCA	utiliza	um	micro	–	controlador	de	última	geração,	que	gerência	todas	as	saídas	de	uma	catraca	eletrônica.	É	alimentado	por	uma	fonte	chaveada	com	tensão	de	entrada	de	90	à	240	AC	e	saídas	de	12V	–	3A	e	5V	–	500mA.	CONSUMO	O	consumo	máximo	em	operação	de	uma	catraca	eletrônica	é	de	1,3A,	e	de	um	torniquete	é	de	2,2A	.	FUNCIONAMENTO		O	micro	–	controlador	ao	receber	uma	autorização	de	giro	para	entrar	ou	sair,	comuta	o	pictograma,	de	vermelho	para	verde	indicando	o	acesso,	a	liberação	pode	ser	através	de	um	contato	seco	momentâneo	ou	permanente,	opção	selecionada	através	do	Jumper	1.	(VER	ESQUEMA	ELÉTRICO)		Contato	Momentâneo:	Enquanto	o	acesso	não	for	concretizado	o	micro	–	controlador	fica	aguardando	a	passagem	ser	efetivada.	(AD	Eterno)		Contato	Permanente:	Mantém	liberado	enquanto	o	sistema	de	controle	de	acesso	permanecer	com	o	sinal	de	liberação,	assim	que	o	sinal	é	retirado	o	micro	–	controlador	volta	ao	estado	de	repouso	aguardando	novo	sinal	de	acesso.	(Timeout)		A	leitura	de	movimento	é	feita	através	de	dois	sensores	ópticos,	caso	o	acesso	não	seja	autorizado	o	solenoide	de	travamento	é	acionado	bloqueando	o	acesso.		A	confirmação	de	giro	de	entrada	ou	saída	é	feita	através	de	contato	seco	(relês),	que	poderá	ser	NF	ou	NA.	(VER	ESQUEMA	ELÉTRICO)											
+
+                         DJEUTEC    Alianza Controladores de Acesso.    
+DJEUTEC Alianza – Depto. Comercial – Rogério Martins– Fone (11) 4473 1676 - 4421 9973      e-mail: alianza@alianzacatracas.com.br  Pág. 2   
+	
+			

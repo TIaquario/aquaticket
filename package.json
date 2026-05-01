@@ -4,7 +4,7 @@
     "description": "",
     "main": "index.js",
     "scripts": {
-        "test": "echo \"Error: no test specified\" && exit 1",
+        "test": "npm run typecheck && npm --prefix pdv-frontend run test",
         "dev": "ts-node src/server.ts",
         "dev:homolog": "scripts\\dev-homolog.cmd",
         "dev:homolog:full": "scripts\\dev-homolog-full.cmd",
@@ -60,11 +60,9 @@
         "bullmq": "^5.69.1",
         "csv-writer": "^1.6.0",
         "dotenv": "^17.3.1",
-        "exceljs": "^4.4.0",
         "fastify": "^5.7.4",
         "jsonwebtoken": "^9.0.3",
         "koffi": "^2.15.1",
-        "mercadopago": "^2.12.0",
         "node-forge": "^1.3.3",
         "nodemailer": "^8.0.1",
         "pdfkit": "^0.17.2",
@@ -73,7 +71,7 @@
         "qrcode": "^1.5.4",
         "serialport": "^13.0.0",
         "socket.io": "^4.8.3",
-        "xlsx": "^0.18.5",
+        "write-excel-file": "^4.0.4",
         "xmlbuilder2": "^4.0.3"
     }
 }

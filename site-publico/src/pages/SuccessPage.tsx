@@ -170,67 +170,67 @@ export function SuccessPage() {
         }
       />
 
-      <div className="container mx-auto px-4 py-8 print:p-0">
-        <section className="mx-auto mb-8 max-w-6xl overflow-hidden rounded-[32px] border border-cyan-300/25 bg-[linear-gradient(135deg,rgba(8,33,59,0.94),rgba(7,18,34,0.94))] text-white shadow-[0_30px_100px_rgba(8,33,59,0.28)] print:hidden">
+      <div className="container mx-auto px-3 py-7 sm:px-4 sm:py-8 print:p-0">
+        <section className="mx-auto mb-8 max-w-6xl overflow-hidden rounded-[1.8rem] border border-cyan-300/25 bg-[linear-gradient(135deg,rgba(8,33,59,0.94),rgba(7,18,34,0.94))] text-white shadow-[0_30px_100px_rgba(8,33,59,0.28)] sm:rounded-[32px] print:hidden">
           <div className="grid gap-0 lg:grid-cols-[1.12fr_0.88fr]">
-            <div className="relative p-8 lg:p-10">
+            <div className="relative p-5 sm:p-8 lg:p-10">
               <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_left,rgba(34,211,238,0.18),transparent_30%),radial-gradient(circle_at_bottom_right,rgba(16,185,129,0.12),transparent_26%)]" />
               <div className="relative">
-                <p className="inline-flex rounded-full border border-cyan-300/20 bg-white/10 px-4 py-2 text-xs font-semibold uppercase tracking-[0.28em] text-cyan-100">
+                <p className="inline-flex max-w-full rounded-full border border-cyan-100 bg-white px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-cyan-900 shadow-sm sm:px-4 sm:text-xs sm:tracking-[0.28em]">
                   Compra concluída com sucesso
                 </p>
-                <h2 className="mt-5 text-4xl font-black leading-[0.92] text-white lg:text-6xl">
+                <h2 className="mt-4 max-w-full pb-1 text-[1.82rem] font-black leading-[1.12] text-white sm:mt-5 sm:text-4xl sm:leading-[1.05] lg:text-6xl lg:leading-[0.98]">
                   Seus ingressos
-                  <span className="block bg-gradient-to-r from-cyan-200 via-sky-100 to-white bg-clip-text text-transparent">
+                  <span className="block pb-1 bg-gradient-to-r from-cyan-200 via-sky-100 to-white bg-clip-text text-transparent">
                     já estão prontos.
                   </span>
                 </h2>
-                <p className="mt-5 max-w-2xl text-lg leading-relaxed text-slate-200 lg:text-xl">
+                <p className="mt-5 max-w-2xl text-base leading-relaxed text-slate-200 sm:text-lg lg:text-xl">
                   Alguns dos momentos mais bonitos da infância nascem em passeios assim. Guarde estes ingressos com carinho: eles abrem a porta para uma memória especial em família.
                 </p>
-                <p className="mt-4 text-xs font-semibold uppercase tracking-[0.18em] text-cyan-100/90">
+                <p className="mt-4 text-[10px] font-semibold uppercase leading-relaxed tracking-[0.14em] text-cyan-100/90 sm:text-xs sm:tracking-[0.18em]">
                   {BRAND_MEMORY_SHORT}
                 </p>
 
                 <div className="mt-8 grid gap-3 sm:grid-cols-3">
-                  <div className="rounded-2xl border border-white/10 bg-white/10 p-4">
-                    <p className="text-xs font-semibold uppercase tracking-[0.22em] text-cyan-100">Pedido</p>
-                    <p className="mt-2 text-2xl font-black text-white">#{order.id.slice(0, 8)}</p>
+                  <div className="rounded-2xl border border-slate-200 bg-white/95 p-4 text-slate-950 shadow-sm">
+                    <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-cyan-800 sm:text-xs sm:tracking-[0.22em]">Pedido</p>
+                    <p className="mt-2 text-2xl font-black text-slate-950">#{order.id.slice(0, 8)}</p>
                   </div>
-                  <div className="rounded-2xl border border-white/10 bg-white/10 p-4">
-                    <p className="text-xs font-semibold uppercase tracking-[0.22em] text-cyan-100">Valor</p>
-                    <p className="mt-2 text-2xl font-black text-white">R$ {order.total.toFixed(2)}</p>
+                  <div className="rounded-2xl border border-slate-200 bg-white/95 p-4 text-slate-950 shadow-sm">
+                    <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-cyan-800 sm:text-xs sm:tracking-[0.22em]">Valor</p>
+                    <p className="mt-2 text-2xl font-black text-slate-950">R$ {order.total.toFixed(2)}</p>
                   </div>
-                  <div className="rounded-2xl border border-white/10 bg-white/10 p-4">
-                    <p className="text-xs font-semibold uppercase tracking-[0.22em] text-cyan-100">Entradas</p>
-                    <p className="mt-2 text-2xl font-black text-white">{totalEntradas}</p>
+                  <div className="rounded-2xl border border-slate-200 bg-white/95 p-4 text-slate-950 shadow-sm">
+                    <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-cyan-800 sm:text-xs sm:tracking-[0.22em]">Entradas</p>
+                    <p className="mt-2 text-2xl font-black text-slate-950">{totalEntradas}</p>
                   </div>
                 </div>
               </div>
             </div>
 
-            <div className="relative flex items-center justify-center overflow-hidden border-t border-white/10 p-8 lg:border-l lg:border-t-0">
+            <div className="relative flex items-center justify-center overflow-hidden border-t border-white/10 p-5 sm:p-8 lg:border-l lg:border-t-0">
               <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(34,211,238,0.12),transparent_38%)]" />
-              <div className="relative w-full max-w-md rounded-[28px] border border-white/10 bg-white/10 p-5 shadow-[0_24px_80px_rgba(2,6,23,0.32)] backdrop-blur-xl">
+              <div className="relative w-full max-w-md rounded-[28px] border border-cyan-200/70 bg-white/95 p-5 text-slate-950 shadow-2xl shadow-cyan-950/10">
                 <div className="flex items-center justify-between gap-4">
-                  <span className="rounded-full border border-cyan-300/20 bg-cyan-400/10 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.24em] text-cyan-100">
+                  <span className="rounded-full border border-cyan-200 bg-cyan-50 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-cyan-900 sm:tracking-[0.24em]">
                     Visitante
                   </span>
-                  <span className="text-xs font-semibold uppercase tracking-[0.22em] text-slate-200">
+                  <span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-600 sm:text-xs sm:tracking-[0.22em]">
                     {allTickets.length} QR Code(s)
                   </span>
                 </div>
-                <p className="mt-4 text-3xl font-black text-white">
+                <p className="mt-4 text-2xl font-black text-slate-950 sm:text-3xl">
                   {customer?.name || 'Ingresso em nome do titular'}
                 </p>
-                <p className="mt-2 text-sm leading-relaxed text-slate-200">
+                <p className="mt-2 text-sm leading-relaxed text-slate-700">
                   Apresente o QR Code na portaria. Se preferir, imprima agora e leve uma via física.
                 </p>
-                <div className="mt-5 rounded-2xl border border-white/10 bg-slate-950/35 p-4">
-                  <p className="text-sm font-semibold text-cyan-100">
+                <div className="mt-5 rounded-2xl border border-cyan-200 bg-cyan-50 p-4">
+                  <p className="text-sm font-semibold text-cyan-950">
                     {allTickets.length} ingresso(s) digitais prontos para uso
                   </p>
-                  <p className="mt-2 text-sm text-slate-300">
+                  <p className="mt-2 text-sm text-slate-700">
                     Hoje é dia de viver uma lembrança que pode acompanhar sua família por muitos anos.
                   </p>
                 </div>

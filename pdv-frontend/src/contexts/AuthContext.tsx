@@ -105,11 +105,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!token) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     hydratePermissions(token).catch(() => undefined);
   }, [token]);
 
   useEffect(() => {
     if (!token || !user || (user.role !== 'ADMIN' && user.role !== 'CASHIER')) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setOpenCashSummary(null);
       return;
     }

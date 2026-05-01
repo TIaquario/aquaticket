@@ -212,44 +212,44 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
         operationalNotice={operationalStatus}
       />
 
-      <section className="container mx-auto px-4 pt-8">
-        <div className="overflow-hidden rounded-[2.4rem] border border-cyan-300/30 bg-[linear-gradient(135deg,rgba(8,33,59,0.94),rgba(7,18,34,0.94))] text-white shadow-[0_30px_100px_rgba(8,33,59,0.2)]">
+      <section className="container mx-auto px-3 pt-7 sm:px-4 sm:pt-8">
+        <div className="overflow-hidden rounded-[1.8rem] border border-cyan-300/30 bg-[linear-gradient(135deg,rgba(8,33,59,0.94),rgba(7,18,34,0.94))] text-white shadow-[0_30px_100px_rgba(8,33,59,0.2)] sm:rounded-[2.4rem]">
           <div className="grid gap-0 lg:grid-cols-[1.1fr_0.9fr]">
-            <div className="relative p-7 lg:p-10">
+            <div className="relative p-5 sm:p-7 lg:p-10">
               <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_top_left,rgba(34,211,238,0.16),transparent_34%),radial-gradient(circle_at_bottom_right,rgba(16,185,129,0.12),transparent_26%)]" />
               <div className="relative">
-                <p className="inline-flex rounded-full border border-cyan-300/20 bg-white/10 px-4 py-2 text-xs font-semibold uppercase tracking-[0.28em] text-cyan-100">
+                <p className="inline-flex max-w-full rounded-full border border-cyan-100 bg-white px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-cyan-900 shadow-sm sm:px-4 sm:text-xs sm:tracking-[0.28em]">
                   Checkout oficial
                 </p>
-                <h2 className="mt-5 text-4xl font-black leading-[0.92] text-white lg:text-6xl">
+                <h2 className="mt-4 max-w-full pb-1 text-[1.82rem] font-black leading-[1.12] text-white sm:mt-5 sm:text-4xl sm:leading-[1.05] lg:text-6xl lg:leading-[0.98]">
                   Quase tudo pronto
-                  <span className="block bg-gradient-to-r from-cyan-200 via-sky-100 to-white bg-clip-text text-transparent">
+                  <span className="block pb-1 bg-gradient-to-r from-cyan-200 via-sky-100 to-white bg-clip-text text-transparent">
                     para um dia inesquecível.
                   </span>
                 </h2>
-                <p className="mt-5 max-w-2xl text-lg leading-relaxed text-slate-200">
+                <p className="mt-5 max-w-2xl text-base leading-relaxed text-slate-200 sm:text-lg">
                   Estamos a um passo de confirmar um passeio que pode virar uma das lembranças mais bonitas da infância em família.
                 </p>
-                <p className="mt-4 text-xs font-semibold uppercase tracking-[0.18em] text-cyan-100/90">
+                <p className="mt-4 text-[10px] font-semibold uppercase leading-relaxed tracking-[0.14em] text-cyan-100/90 sm:text-xs sm:tracking-[0.18em]">
                   {BRAND_MEMORY_CHECKOUT}
                 </p>
               </div>
             </div>
-            <div className="border-t border-white/10 p-7 lg:border-l lg:border-t-0 lg:p-10">
-              <div className="rounded-[1.8rem] border border-white/10 bg-white/10 p-5 backdrop-blur-xl">
-                <p className="text-xs font-semibold uppercase tracking-[0.22em] text-cyan-100">Resumo emocional</p>
+            <div className="border-t border-white/10 p-5 sm:p-7 lg:border-l lg:border-t-0 lg:p-10">
+              <div className="rounded-[1.8rem] border border-cyan-200/70 bg-white/95 p-5 text-slate-950 shadow-2xl shadow-cyan-950/10">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-cyan-900 sm:text-xs sm:tracking-[0.22em]">Resumo emocional</p>
                 <div className="mt-4 grid gap-3 sm:grid-cols-3 lg:grid-cols-1">
-                  <div className="rounded-2xl border border-white/10 bg-slate-950/25 p-4">
-                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-cyan-100/80">Itens</p>
-                    <p className="mt-2 text-3xl font-black text-white">{cart.length}</p>
+                  <div className="rounded-2xl border border-slate-200 bg-slate-100 p-4">
+                    <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-cyan-800 sm:text-xs sm:tracking-[0.2em]">Itens</p>
+                    <p className="mt-2 text-3xl font-black text-slate-950">{cart.length}</p>
                   </div>
-                  <div className="rounded-2xl border border-white/10 bg-slate-950/25 p-4">
-                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-cyan-100/80">Valor</p>
-                    <p className="mt-2 text-3xl font-black text-white">R$ {total.toFixed(2)}</p>
+                  <div className="rounded-2xl border border-slate-200 bg-slate-100 p-4">
+                    <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-cyan-800 sm:text-xs sm:tracking-[0.2em]">Valor</p>
+                    <p className="mt-2 text-3xl font-black text-slate-950">R$ {total.toFixed(2)}</p>
                   </div>
-                  <div className="rounded-2xl border border-white/10 bg-slate-950/25 p-4">
-                    <p className="text-xs font-semibold uppercase tracking-[0.2em] text-cyan-100/80">Visita</p>
-                    <p className="mt-2 text-xl font-black text-white">{visitDate.split('-').reverse().join('/')}</p>
+                  <div className="rounded-2xl border border-slate-200 bg-slate-100 p-4">
+                    <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-cyan-800 sm:text-xs sm:tracking-[0.2em]">Visita</p>
+                    <p className="mt-2 text-xl font-black text-slate-950">{visitDate.split('-').reverse().join('/')}</p>
                   </div>
                 </div>
               </div>

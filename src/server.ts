@@ -7,7 +7,7 @@ import fastifyMultipart from '@fastify/multipart';
 import path from 'path';
 import fs from 'fs';
 import * as crypto from 'crypto';
-import ExcelJS from 'exceljs';
+import writeExcelFile from 'write-excel-file/node';
 import { Server } from 'socket.io';
 import { prisma } from './lib/prisma';
 import { AccessControlEngine } from './services/access/AccessControlEngine';
@@ -138,6 +138,13 @@ const parseNonNegativeEnvNumber = (value: string | undefined, fallback: number):
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 };
 
+const parseAllowedOrigins = (raw: string | undefined): string[] => {
+  return String(raw || '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+};
+
 const parseTimeToMinutes = (time: string): number => {
   const [h, m] = String(time || '').split(':').map((v) => Number(v));
   if (!Number.isFinite(h) || !Number.isFinite(m)) return -1;
@@ -233,10 +240,29 @@ const isDateInRange = (date: Date, start?: Date | null, end?: Date | null): bool
 
 const extractPaymentTransactionId = (fiscalData: unknown): string | null => {
   if (!fiscalData || typeof fiscalData !== 'object' || Array.isArray(fiscalData)) return null;
-  const raw = (fiscalData as Record<string, unknown>).paymentTransactionId;
-  if (typeof raw !== 'string') return null;
-  const value = raw.trim();
-  return value || null;
+  const data = fiscalData as Record<string, unknown>;
+  const candidates = [
+    data.paymentTransactionId,
+    data.transactionId,
+    data.providerTransactionId,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw !== 'string') continue;
+    const value = raw.trim();
+    if (value) return value;
+  }
+  return null;
+};
+
+const isEcommercePixFiscalData = (paymentMethod: string, fiscalData: Record<string, unknown>): boolean => {
+  if (paymentMethod !== 'PIX') return false;
+  const source = String(fiscalData.source || '').trim().toLowerCase();
+  const metadata =
+    fiscalData.metadata && typeof fiscalData.metadata === 'object' && !Array.isArray(fiscalData.metadata)
+      ? (fiscalData.metadata as Record<string, unknown>)
+      : {};
+  const channel = String(fiscalData.channel || metadata.channel || '').trim().toLowerCase();
+  return source === 'external_api' || source === 'site_publico' || channel === 'site_publico' || channel === 'ecommerce';
 };
 
 const buildCapturedPaymentFiscalData = (
@@ -451,185 +477,63 @@ const flattenRowForXlsx = (row: Record<string, unknown>): Record<string, unknown
   return flat;
 };
 
-const toXlsxBufferFromRows = async (input: unknown, sheetName = 'Relatorio'): Promise<Buffer> => {
-  const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'AquaTicket';
-  workbook.lastModifiedBy = 'AquaTicket';
-  workbook.created = new Date();
-  workbook.modified = new Date();
-
-  const rowsRaw = Array.isArray(input) ? input : [input];
-  const normalizedRows: Record<string, unknown>[] = rowsRaw.map((row) => {
+const normalizeRowsForXlsx = (input: unknown): Record<string, unknown>[] => {
+  const rows = Array.isArray(input) ? input : [input];
+  return rows.map((row) => {
     if (!row || typeof row !== 'object' || Array.isArray(row)) {
       return { valor: row };
     }
     return flattenRowForXlsx(row as Record<string, unknown>);
   });
+};
 
-  const onlyObj = input && typeof input === 'object' && !Array.isArray(input)
-    ? (input as Record<string, unknown>)
-    : null;
-  const hasResumoShape = !!onlyObj && onlyObj.kpis && Array.isArray(onlyObj.serie);
+const toExcelCellValue = (raw: unknown): string | number | boolean | Date => {
+  if (raw === null || raw === undefined) return '';
+  if (raw instanceof Date) return raw;
+  if (typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean') return raw;
+  return JSON.stringify(raw);
+};
 
-  if (hasResumoShape) {
-    const ws = workbook.addWorksheet((sheetName || 'Resumo de vendas').slice(0, 31));
-    ws.views = [{ state: 'frozen', ySplit: 8 }];
-
-    const kpis = onlyObj!.kpis as Record<string, unknown>;
-    const serie = (onlyObj!.serie as Array<Record<string, unknown>>).map((row) => flattenRowForXlsx(row));
-    const periodoObj = (onlyObj!.periodo && typeof onlyObj!.periodo === 'object')
-      ? (onlyObj!.periodo as Record<string, unknown>)
-      : null;
-
-    const titleRow = ws.addRow(['Resumo de vendas']);
-    ws.mergeCells(`A${titleRow.number}:H${titleRow.number}`);
-    titleRow.font = { bold: true, size: 16, color: { argb: 'FF0F172A' } };
-
-    const periodoTexto = periodoObj
-      ? `Período: ${String(periodoObj.inicio || '-') } até ${String(periodoObj.fim || '-')}`
-      : '';
-    if (periodoTexto) {
-      const pRow = ws.addRow([periodoTexto]);
-      ws.mergeCells(`A${pRow.number}:H${pRow.number}`);
-      pRow.font = { size: 11, color: { argb: 'FF334155' } };
-    } else {
-      ws.addRow([]);
-    }
-
-    ws.addRow([]);
-    const kpiHeader = ws.addRow(['KPI', 'Valor']);
-    kpiHeader.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    kpiHeader.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
-
-    Object.entries(kpis).forEach(([key, value]) => {
-      ws.addRow([prettifyHeader(key), value]);
-    });
-
-    ws.addRow([]);
-    const serieHeaders = Array.from(new Set(serie.flatMap((row) => Object.keys(row))));
-    if (serieHeaders.length > 0) {
-      const headerRow = ws.addRow(serieHeaders.map(prettifyHeader));
-      headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-      headerRow.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FF0F172A' },
-      };
-
-      serie.forEach((row) => {
-        const values = serieHeaders.map((header) => {
-          const raw = row[header];
-          if (raw === null || raw === undefined) return '';
-          if (raw instanceof Date) return raw;
-          return raw;
-        });
-        ws.addRow(values);
-      });
-
-      ws.autoFilter = {
-        from: { row: headerRow.number, column: 1 },
-        to: { row: headerRow.number, column: serieHeaders.length },
-      };
-    }
-
-    ws.columns.forEach((col, index) => {
-      let maxLength = 12;
-      if (typeof col.eachCell === 'function') {
-        col.eachCell({ includeEmpty: true }, (cell) => {
-          const text = cell.value == null ? '' : String(cell.value);
-          maxLength = Math.max(maxLength, text.length);
-        });
-      }
-      col.width = Math.min(Math.max(maxLength + 2, 12), 48);
-
-      const header = String(ws.getRow(1).getCell(index + 1).value || '').toLowerCase();
-      if (
-        header.includes('total') ||
-        header.includes('valor') ||
-        header.includes('ticket') ||
-        header.includes('receita')
-      ) {
-        col.numFmt = '"R$" #,##0.00';
-      }
-    });
-
-    const buffer = await workbook.xlsx.writeBuffer();
-    return Buffer.from(buffer);
-  }
-
-  const dataRows = hasResumoShape
-    ? (onlyObj!.serie as Array<Record<string, unknown>>).map((row) => flattenRowForXlsx(row))
-    : normalizedRows;
-  const headers = Array.from(new Set(dataRows.flatMap((row) => Object.keys(row))));
-  const worksheet = workbook.addWorksheet((sheetName || 'Relatorio').slice(0, 31));
-  worksheet.views = [{ state: 'frozen', ySplit: 1 }];
-
+const buildXlsxSheetData = (
+  rows: Record<string, unknown>[]
+): { sheetData: Array<Array<string | number | boolean | Date>>; columnWidths: Array<{ width?: number }> } => {
+  const headers = Array.from(new Set(rows.flatMap((row) => Object.keys(row))));
   if (headers.length === 0) {
-    worksheet.addRow(['Sem dados']);
-  } else {
-    worksheet.addRow(headers.map(prettifyHeader));
-    const headerRow = worksheet.getRow(1);
-    headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    headerRow.fill = {
-      type: 'pattern',
-      pattern: 'solid',
-      fgColor: { argb: 'FF0F172A' },
-    };
-    headerRow.alignment = { vertical: 'middle', horizontal: 'center' };
-    headerRow.height = 24;
-
-    dataRows.forEach((row) => {
-      const values = headers.map((header) => {
-        const raw = row[header];
-        if (raw === null || raw === undefined) return '';
-        if (raw instanceof Date) return raw;
-        if (typeof raw === 'object') return JSON.stringify(raw);
-        return raw;
-      });
-      worksheet.addRow(values);
-    });
-
-    worksheet.autoFilter = {
-      from: { row: 1, column: 1 },
-      to: { row: 1, column: headers.length },
-    };
-
-    headers.forEach((header, index) => {
-      const col = worksheet.getColumn(index + 1);
-      const lower = header.toLowerCase();
-      let maxLength = prettifyHeader(header).length;
-      col.eachCell({ includeEmpty: true }, (cell) => {
-        const text = cell.value == null ? '' : String(cell.value);
-        maxLength = Math.max(maxLength, text.length);
-      });
-      col.width = Math.min(Math.max(maxLength + 2, 12), 46);
-
-      if (lower.includes('total') || lower.includes('valor') || lower.includes('ticket') || lower.includes('receita')) {
-        col.numFmt = '"R$" #,##0.00';
-        col.alignment = { horizontal: 'right' };
-      } else if (lower.includes('percent') || lower.includes('pct')) {
-        col.numFmt = '0.00%';
-        col.alignment = { horizontal: 'right' };
-      } else if (lower.includes('data') || lower.includes('periodo') || lower.includes('period')) {
-        col.alignment = { horizontal: 'center' };
-      } else if (lower.includes('quantidade') || lower.includes('qtd') || lower.includes('count')) {
-        col.alignment = { horizontal: 'center' };
-      }
-    });
-
-    for (let i = 2; i <= worksheet.rowCount; i++) {
-      if (i % 2 === 0) {
-        worksheet.getRow(i).fill = {
-          type: 'pattern',
-          pattern: 'solid',
-          fgColor: { argb: 'FFF8FAFC' },
-        };
-      }
-    }
+    return { sheetData: [['Sem dados']], columnWidths: [{ width: 16 }] };
   }
 
-  const buffer = await workbook.xlsx.writeBuffer();
-  return Buffer.from(buffer);
+  const sheetData: Array<Array<string | number | boolean | Date>> = [];
+  sheetData.push(headers.map((header) => prettifyHeader(header)));
+
+  rows.forEach((row) => {
+    sheetData.push(
+      headers.map((header) => toExcelCellValue(row[header]))
+    );
+  });
+
+  const columnWidths = headers.map((header, index) => {
+    let maxLength = prettifyHeader(header).length;
+    sheetData.forEach((line, rowIndex) => {
+      if (rowIndex === 0) return;
+      const value = line[index];
+      const text = value instanceof Date ? value.toISOString() : String(value ?? '');
+      if (text.length > maxLength) maxLength = text.length;
+    });
+    return { width: Math.min(Math.max(maxLength + 2, 12), 60) };
+  });
+
+  return { sheetData, columnWidths };
+};
+
+const toXlsxBufferFromRows = async (input: unknown, sheetName = 'Relatorio'): Promise<Buffer> => {
+  const rows = normalizeRowsForXlsx(input);
+  const { sheetData, columnWidths } = buildXlsxSheetData(rows);
+  const xlsx = await writeExcelFile(sheetData, {
+    sheet: String(sheetName || 'Relatorio').slice(0, 31),
+    columns: columnWidths,
+    stickyRowsCount: 1,
+  });
+  return await xlsx.toBuffer();
 };
 
 const ensureGroupSchedulingTable = async () => {
@@ -698,162 +602,18 @@ const ensureGroupSchedulingTable = async () => {
 const toXlsxBufferFromSheets = async (
   sheets: Array<{ sheetName?: string; data: unknown }>
 ): Promise<Buffer> => {
-  const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'AquaTicket';
-  workbook.lastModifiedBy = 'AquaTicket';
-  workbook.created = new Date();
-  workbook.modified = new Date();
-
-  const usedNames = new Set<string>();
-  const uniqueSheetName = (raw: string): string => {
-    const base = (raw || 'Relatorio').slice(0, 31) || 'Relatorio';
-    let candidate = base;
-    let index = 1;
-    while (usedNames.has(candidate)) {
-      const suffix = `_${index}`;
-      candidate = `${base.slice(0, Math.max(1, 31 - suffix.length))}${suffix}`;
-      index += 1;
-    }
-    usedNames.add(candidate);
-    return candidate;
-  };
-
-  for (const sheet of sheets) {
-    const rowsRaw = Array.isArray(sheet.data) ? sheet.data : [sheet.data];
-    const normalizedRows: Record<string, unknown>[] = rowsRaw.map((row) => {
-      if (!row || typeof row !== 'object' || Array.isArray(row)) {
-        return { valor: row };
-      }
-      return flattenRowForXlsx(row as Record<string, unknown>);
-    });
-
-    const ws = workbook.addWorksheet(uniqueSheetName(sheet.sheetName || 'Relatorio'));
-    const allKeys = Array.from(
-      normalizedRows.reduce((acc, row) => {
-        Object.keys(row).forEach((key) => acc.add(key));
-        return acc;
-      }, new Set<string>())
-    );
-
-    if (allKeys.length === 0) {
-      ws.addRow(['Sem dados']);
-      continue;
-    }
-
-    const headers = allKeys.map((key) => prettifyHeader(key));
-    ws.addRow(headers);
-    const headerRow = ws.getRow(1);
-    headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    headerRow.fill = {
-      type: 'pattern',
-      pattern: 'solid',
-      fgColor: { argb: 'FF1E293B' },
+  const workbookSheets = sheets.map((sheet) => {
+    const rows = normalizeRowsForXlsx(sheet.data);
+    const { sheetData, columnWidths } = buildXlsxSheetData(rows);
+    return {
+      data: sheetData,
+      sheet: String(sheet.sheetName || 'Relatorio').slice(0, 31),
+      columns: columnWidths,
+      stickyRowsCount: 1,
     };
-
-    normalizedRows.forEach((row) => {
-      ws.addRow(allKeys.map((key) => row[key] ?? ''));
-    });
-
-    ws.autoFilter = {
-      from: { row: 1, column: 1 },
-      to: { row: 1, column: headers.length },
-    };
-
-    const parseNumericCell = (value: unknown): number | null => {
-      if (typeof value === 'number' && Number.isFinite(value)) return value;
-      if (typeof value !== 'string') return null;
-      const normalized = value.replace(/[^\d,.-]+/g, '').replace(',', '.');
-      const parsed = Number(normalized);
-      return Number.isFinite(parsed) ? parsed : null;
-    };
-
-    const deltaColumnIndexes: number[] = [];
-    ws.columns.forEach((column) => {
-      if (!column) return;
-      const index = Number(column.number ?? 0);
-      if (!Number.isFinite(index) || index <= 0) return;
-      const key = allKeys[index - 1] || '';
-      const lower = key.toLowerCase();
-      let maxLength = 12;
-      column.eachCell?.({ includeEmpty: true }, (cell) => {
-        const len = String(cell.value ?? '').length;
-        if (len > maxLength) maxLength = len;
-      });
-      column.width = Math.min(Math.max(maxLength + 2, 12), 60);
-
-      if (
-        lower.includes('total') ||
-        lower.includes('valor') ||
-        lower.includes('faturamento') ||
-        lower.includes('ticket')
-      ) {
-        column.numFmt = '"R$" #,##0.00';
-        column.alignment = { horizontal: 'right' };
-      } else if (lower.includes('delta') && lower.includes('vendas')) {
-        column.alignment = { horizontal: 'right' };
-      } else if (
-        lower.includes('quantidade') ||
-        lower.includes('qtd') ||
-        lower.includes('posicao') ||
-        lower.includes('vendas') ||
-        lower.includes('ingressos')
-      ) {
-        column.alignment = { horizontal: 'right' };
-      } else if (lower.includes('periodo') || lower.includes('perfil') || lower.includes('operador')) {
-        column.alignment = { horizontal: 'left' };
-      }
-
-      if (lower.includes('delta')) {
-        deltaColumnIndexes.push(index);
-      }
-    });
-
-    for (let rowIndex = 2; rowIndex <= ws.rowCount; rowIndex += 1) {
-      if (rowIndex % 2 === 0) {
-        ws.getRow(rowIndex).fill = {
-          type: 'pattern',
-          pattern: 'solid',
-          fgColor: { argb: 'FFF8FAFC' },
-        };
-      }
-      for (const colIndex of deltaColumnIndexes) {
-        const cell = ws.getRow(rowIndex).getCell(colIndex);
-        const num = parseNumericCell(cell.value);
-        if (num === null) continue;
-        if (num > 0) {
-          cell.font = { ...(cell.font || {}), color: { argb: 'FF047857' }, bold: true };
-        } else if (num < 0) {
-          cell.font = { ...(cell.font || {}), color: { argb: 'FFBE123C' }, bold: true };
-        } else {
-          cell.font = { ...(cell.font || {}), color: { argb: 'FF64748B' } };
-        }
-      }
-    }
-
-    if ((sheet.sheetName || '').toLowerCase().includes('resumoexecutivo')) {
-      const indicadorIndex = allKeys.indexOf('indicador') + 1;
-      const valorIndex = allKeys.indexOf('valor') + 1;
-      if (indicadorIndex > 0 && valorIndex > 0) {
-        for (let rowIndex = 2; rowIndex <= ws.rowCount; rowIndex += 1) {
-          const indicador = String(ws.getRow(rowIndex).getCell(indicadorIndex).value || '').toLowerCase();
-          if (!indicador.includes('delta')) continue;
-          const valueCell = ws.getRow(rowIndex).getCell(valorIndex);
-          const num = parseNumericCell(valueCell.value);
-          if (num === null) continue;
-          if (num > 0) {
-            valueCell.font = { ...(valueCell.font || {}), color: { argb: 'FF047857' }, bold: true };
-          } else if (num < 0) {
-            valueCell.font = { ...(valueCell.font || {}), color: { argb: 'FFBE123C' }, bold: true };
-          } else {
-            valueCell.font = { ...(valueCell.font || {}), color: { argb: 'FF64748B' } };
-          }
-        }
-      }
-    }
-  }
-
-  const buffer = await workbook.xlsx.writeBuffer();
-  return Buffer.from(buffer);
+  });
+  const xlsx = await writeExcelFile(workbookSheets);
+  return await xlsx.toBuffer();
 };
 
 type PaymentMethodCanonical = 'PIX' | 'CREDITO' | 'DEBITO' | 'DINHEIRO' | 'OUTROS';
@@ -943,10 +703,23 @@ const auditRequest = async (
 // Filas BullMQ
 const dbUpdateQueue = new Queue('dbUpdateQueue', { connection: { host: 'localhost', port: 6379 } });
 const fiscalQueue = new Queue('fiscalQueue', { connection: { host: 'localhost', port: 6379 } });
+const allowedOrigins = parseAllowedOrigins(process.env.ALLOWED_ORIGINS);
+const isAnyOriginAllowed = allowedOrigins.length === 0 || allowedOrigins.includes('*');
+const corsOriginHandler = (origin: string | undefined, callback: (err: Error | null, allow: boolean) => void): void => {
+  if (isAnyOriginAllowed) {
+    callback(null, true);
+    return;
+  }
+  if (!origin) {
+    callback(null, true);
+    return;
+  }
+  callback(null, allowedOrigins.includes(origin));
+};
 
 // Registrar o plugin de CORS
 server.register(cors, {
-  origin: '*', // Em produção, restrinja para o domínio do seu frontend
+  origin: corsOriginHandler,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key', 'x-idempotency-key'],
   credentials: true,
@@ -1019,7 +792,7 @@ server.register(settingsRoutes);
 server.ready().then(() => {
   io = new Server(server.server, {
     cors: {
-      origin: '*',
+      origin: isAnyOriginAllowed ? true : allowedOrigins,
       methods: ['GET', 'POST']
     }
   });
@@ -1031,6 +804,39 @@ server.ready().then(() => {
       server.log.info(`Cliente desconectado: ${socket.id}`);
     });
   });
+});
+
+server.get('/health', async (_request, reply) => {
+  return reply.status(200).send({ ok: true, ts: new Date().toISOString() });
+});
+
+server.get('/ready', async (_request, reply) => {
+  try {
+    await prisma.$queryRawUnsafe('SELECT 1');
+    await redis.ping();
+    const queuesHealth = await queuesMonitorService.getAllQueuesHealth();
+    const hasCriticalQueue = queuesHealth.some((queue) => queue.status === 'critical');
+
+    if (hasCriticalQueue) {
+      return reply.status(503).send({
+        ok: false,
+        reason: 'queue_critical',
+        queues: queuesHealth,
+      });
+    }
+
+    return reply.status(200).send({
+      ok: true,
+      ts: new Date().toISOString(),
+      queues: queuesHealth,
+    });
+  } catch (error) {
+    return reply.status(503).send({
+      ok: false,
+      reason: 'dependency_unavailable',
+      error: (error as Error).message,
+    });
+  }
 });
 
 // Tipagens para as requisições
@@ -3148,7 +2954,18 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
         continue;
       }
 
+      const isEcommercePix = isEcommercePixFiscalData(paymentMethod, fiscalData);
       if (!paymentTransactionId) {
+        if (isEcommercePix) {
+          financialSync.push({
+            transactionId: tx.id,
+            paymentMethod,
+            paymentTransactionId: null,
+            status: 'CANCELED',
+            message: 'PIX e-commerce sem referencia de gateway registrado como estorno administrativo.',
+          });
+          continue;
+        }
         return reply.status(409).send({
           error: `Nao foi possivel cancelar: transacao ${paymentMethod} sem referencia financeira.`,
         });
@@ -3183,14 +3000,24 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
             (cancelMessage.includes('ja aprovado') ||
               cancelMessage.includes('já aprovado') ||
               cancelMessage.includes('estorno'));
+          const isEcommercePixWithoutProvider =
+            isEcommercePix &&
+            paymentMethod === 'PIX' &&
+            (cancelMessage.includes('transacao nao encontrada') ||
+              cancelMessage.includes('transação não encontrada') ||
+              cancelMessage.includes('transacao não encontrada') ||
+              cancelMessage.includes('transação nao encontrada'));
 
-          if (!isPixApprovedPendingRefund) {
+          if (!isPixApprovedPendingRefund && !isEcommercePixWithoutProvider) {
             return reply.status(409).send({
               error: `Cancelamento financeiro recusado para ${paymentMethod}: ${String(cancelResponse.message || 'sem mensagem')}`,
             });
           }
 
-          nextStatus = 'REFUND_PENDING';
+          nextStatus = isEcommercePixWithoutProvider ? 'CANCELED' : 'REFUND_PENDING';
+          if (isEcommercePixWithoutProvider) {
+            cancelResponse.message = 'PIX e-commerce sem transacao ativa no gateway registrado como estorno administrativo.';
+          }
         }
         financialSync.push({
           transactionId: tx.id,

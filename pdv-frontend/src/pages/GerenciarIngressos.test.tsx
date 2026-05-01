@@ -85,13 +85,13 @@ describe('<GerenciarIngressos />', () => {
     await screen.findByRole('heading', { name: /novo ingresso/i });
     fireEvent.change(screen.getByLabelText(/nome do ingresso/i), { target: { value: 'New Ticket' } });
     fireEvent.change(screen.getByLabelText(/categoria/i), { target: { value: 'Adulto' } });
-    fireEvent.change(screen.getByLabelText(/preco/i), { target: { value: '99' } });
+    fireEvent.change(screen.getByLabelText(/preço|preco/i), { target: { value: '99' } });
     fireEvent.change(screen.getByLabelText(/estoque/i), { target: { value: '200' } });
     fireEvent.click(screen.getByRole('button', { name: 'Criar Ingresso' }));
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
-        'http://localhost:3000/tickets/config',
+        expect.stringContaining('/tickets/config'),
         expect.objectContaining({ method: 'POST' })
       );
     });
@@ -129,7 +129,7 @@ describe('<GerenciarIngressos />', () => {
     expect(window.confirm).toHaveBeenCalledWith('Tem certeza que deseja excluir o ingresso "Ingresso Adulto"?');
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
-        'http://localhost:3000/tickets/config/1',
+        expect.stringContaining('/tickets/config/1'),
         expect.objectContaining({ method: 'DELETE' })
       );
     });

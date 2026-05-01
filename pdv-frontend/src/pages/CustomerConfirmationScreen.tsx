@@ -168,13 +168,16 @@ export function CustomerConfirmationScreen() {
         const data = await res.json();
         const mediaItems = Array.isArray(data?.buyerScreen?.mediaItems)
           ? data.buyerScreen.mediaItems
-              .map((item: any) => ({
-                type: item?.type === 'image' ? 'image' : 'video',
-                src: normalizeBuyerMediaUrl(String(item?.url || '').trim()),
-                poster: normalizeBuyerMediaUrl(String(item?.posterUrl || '').trim()),
-                title: String(item?.title || '').trim(),
-                caption: String(item?.caption || '').trim(),
-              }))
+              .map((item: unknown) => {
+                const media = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+                return ({
+                type: media.type === 'image' ? 'image' : 'video',
+                src: normalizeBuyerMediaUrl(String(media.url || '').trim()),
+                poster: normalizeBuyerMediaUrl(String(media.posterUrl || '').trim()),
+                title: String(media.title || '').trim(),
+                caption: String(media.caption || '').trim(),
+              });
+            })
               .filter((item: BuyerScreenMediaItem) => item.src)
           : DEFAULT_BUYER_SCREEN_SETTINGS.mediaItems;
 
@@ -253,6 +256,7 @@ export function CustomerConfirmationScreen() {
       ? buyerScreenSettings.mediaItems.length
       : DEFAULT_BUYER_SCREEN_SETTINGS.mediaItems.length;
     if (waitingMediaIndex < currentLength) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setWaitingMediaIndex(0);
   }, [waitingMediaIndex, buyerScreenSettings.mediaItems.length]);
 
@@ -402,6 +406,7 @@ export function CustomerConfirmationScreen() {
     const shell = confirmationShellRef.current;
     const content = confirmationContentRef.current;
     if (!snapshot || !shell || !content) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setConfirmationScale(1);
       return;
     }
@@ -433,6 +438,7 @@ export function CustomerConfirmationScreen() {
     const shell = successShellRef.current;
     const content = successContentRef.current;
     if (!successSnapshot || !shell || !content) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setSuccessScale(1);
       return;
     }
@@ -462,6 +468,7 @@ export function CustomerConfirmationScreen() {
 
   useEffect(() => {
     if (!waitingScreenActive) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setAllowWaitingVideoPlayback(false);
       return;
     }

@@ -50,6 +50,12 @@ interface CliSitefSessionSnapshot {
   history: CliSitefInteractionSnapshot[];
 }
 
+interface AquaTicketNativeBridge {
+  setAuth: (payload: string) => void;
+  startPayment: (payload: string) => void;
+  postDeviceResult: (payload: string) => void;
+}
+
 export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }: PaymentTefModalProps) {
   const { token, user } = useAuth();
   const [transactionId, setTransactionId] = useState('');
@@ -123,7 +129,7 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
 
   const callNative = (methodName: 'setAuth' | 'startPayment' | 'postDeviceResult', payload: unknown) => {
     try {
-      const native = (window as any)?.AquaTicketNative;
+      const native = (window as Window & { AquaTicketNative?: AquaTicketNativeBridge }).AquaTicketNative;
       if (!native || typeof native[methodName] !== 'function') return false;
       native[methodName](JSON.stringify(payload ?? {}));
       return true;

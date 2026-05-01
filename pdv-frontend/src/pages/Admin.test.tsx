@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import React from 'react';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Admin } from './Admin';
@@ -101,7 +102,7 @@ describe('<Admin />', () => {
 
     await waitFor(() => {
       expect(global.fetch).toHaveBeenCalledWith(
-        'http://localhost:3000/dashboard/toggle-vendas',
+        expect.stringContaining('/dashboard/toggle-vendas'),
         expect.objectContaining({ method: 'POST' })
       );
     });

@@ -20,7 +20,7 @@ export interface QueueHealth {
 
 export class QueuesMonitorService {
   private redis: Redis;
-  private queues: Map<string, Queue>;
+  private queues: Map<string, any>;
 
   constructor() {
     this.redis = new Redis({ host: 'localhost', port: 6379 });
@@ -124,7 +124,7 @@ export class QueuesMonitorService {
 
     const failedJobs = await queue.getFailed(0, limit - 1);
     
-    return failedJobs.map((job) => ({
+    return failedJobs.map((job: any) => ({
       id: job.id,
       name: job.name,
       data: job.data,

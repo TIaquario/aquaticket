@@ -7,7 +7,7 @@ const connection = {
   port: 6379,
 };
 
-const worker = new Worker('dbUpdateQueue', async job => {
+const worker = new Worker('dbUpdateQueue', async (job: any) => {
   console.log(`--- [DB Worker] Processando Job ${job.id} ---`);
 
   try {
@@ -44,11 +44,11 @@ const worker = new Worker('dbUpdateQueue', async job => {
   }
 }, { connection });
 
-worker.on('completed', job => {
+worker.on('completed', (job: any) => {
   console.log(`--- [DB Worker] Job ${job.id} concluído com sucesso.`);
 });
 
-worker.on('failed', (job, err) => {
+worker.on('failed', (job: any, err: any) => {
   if (job) {
     console.error(`--- [DB Worker] Job ${job.id} falhou: ${err.message}`);
   }

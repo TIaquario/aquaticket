@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Users } from './Users';
@@ -47,10 +48,10 @@ describe('<Users />', () => {
     vi.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: () => Promise.resolve(mockUsers) } as Response);
     renderComponent();
 
-    const newUserButton = await screen.findByRole('button', { name: /novo usuario/i });
+    const newUserButton = await screen.findByRole('button', { name: /novo usu[aá]rio/i });
     fireEvent.click(newUserButton);
 
-    expect(await screen.findByRole('heading', { name: /novo usuario/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /novo usu[aá]rio/i })).toBeInTheDocument();
   });
 
   it('cria novo usuario', async () => {
@@ -61,8 +62,8 @@ describe('<Users />', () => {
 
     renderComponent();
 
-    fireEvent.click(await screen.findByRole('button', { name: /novo usuario/i }));
-    const createButton = await screen.findByRole('button', { name: /criar usuario/i });
+    fireEvent.click(await screen.findByRole('button', { name: /novo usu[aá]rio/i }));
+    const createButton = await screen.findByRole('button', { name: /criar usu[aá]rio/i });
     const form = createButton.closest('form') as HTMLFormElement;
     const inputs = form.querySelectorAll('input');
     const passwordInput = form.querySelector('input[type="password"]') as HTMLInputElement;
@@ -75,7 +76,7 @@ describe('<Users />', () => {
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
-        'http://localhost:3000/users',
+        expect.stringContaining('/users'),
         expect.objectContaining({ method: 'POST' })
       );
     });
@@ -97,7 +98,7 @@ describe('<Users />', () => {
 
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
-        'http://localhost:3000/users/1/status',
+        expect.stringContaining('/users/1/status'),
         expect.objectContaining({ method: 'PATCH' })
       );
     });

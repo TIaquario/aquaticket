@@ -11,6 +11,7 @@
                     "start:https":  "set VITE_HTTPS=true\u0026\u0026 set VITE_API_URL=/api\u0026\u0026 set VITE_HTTPS_PFX=./certs/aquaticket-dev.pfx\u0026\u0026 set VITE_HTTPS_PFX_PASSPHRASE=aquaticket-dev\u0026\u0026 vite --host 0.0.0.0 --port 5173",
                     "start:https:stable":  "set VITE_HTTPS=true\u0026\u0026 set VITE_API_URL=/api\u0026\u0026 set VITE_HTTPS_PFX=./certs/aquaticket-dev.pfx\u0026\u0026 set VITE_HTTPS_PFX_PASSPHRASE=aquaticket-dev\u0026\u0026 vite build \u0026\u0026 vite preview --host 0.0.0.0 --port 5173 --strictPort",
                     "build":  "tsc -b \u0026\u0026 vite build",
+                    "test":  "vitest run",
                     "lint":  "eslint .",
                     "preview":  "vite preview",
                     "fix:encoding": "cd /d .. && npm run fix:encoding",
