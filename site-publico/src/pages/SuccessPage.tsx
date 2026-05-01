@@ -12,6 +12,7 @@ import { BRAND_MEMORY_SHORT } from '../lib/brandNarrative';
 interface TicketInstance {
   id: string;
   qrCode: string;
+  status?: string;
   maxUses?: number;
   usedCount?: number;
 }
@@ -89,7 +90,9 @@ export function SuccessPage() {
       const orderData = response.data.Order || response.data;
       setOrder(orderData);
 
-      const allInstances = (orderData.OrderItem || []).flatMap((item: OrderItem) => item.TicketInstance || []);
+      const allInstances = (orderData.OrderItem || []).flatMap((item: OrderItem) =>
+        (item.TicketInstance || []).filter((instance) => String(instance.status || '').toUpperCase() !== 'INVALID')
+      );
       const images: Record<string, string> = {};
 
       for (const ticket of allInstances) {
@@ -140,7 +143,9 @@ export function SuccessPage() {
   }
 
   const allTickets = (order.OrderItem || []).flatMap((item) =>
-    (item.TicketInstance || []).map((instance) => ({
+    (item.TicketInstance || [])
+      .filter((instance) => String(instance.status || '').toUpperCase() !== 'INVALID')
+      .map((instance) => ({
       ...instance,
       ticketType: item.Ticket?.name || 'Ingresso',
       ticketCategory: (item.Ticket?.category || 'Sem categoria').trim() || 'Sem categoria',

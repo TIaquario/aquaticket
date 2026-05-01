@@ -29,6 +29,32 @@ interface CustomerOrder {
   };
 }
 
+const isTicketInstanceUsed = (instance: { status?: string; usedCount?: number }) =>
+  String(instance.status || '').toUpperCase() === 'USED' || Number(instance.usedCount || 0) > 0;
+
+const isTicketInstanceActive = (instance: { status?: string; usedCount?: number }) =>
+  String(instance.status || '').toUpperCase() !== 'INVALID';
+
+const getOrderDisplayTotal = (order: CustomerOrder) =>
+  Number(order?.Order?.total ?? order?.total ?? 0);
+
+const getOrderActiveQuantity = (order: CustomerOrder) =>
+  (order.Order?.OrderItem || []).reduce((sum, item) => {
+    const instances = item.TicketInstance || [];
+    if (instances.length > 0) {
+      return sum + instances.filter(isTicketInstanceActive).length;
+    }
+    return sum + Math.max(0, Number(item.quantity || 0));
+  }, 0);
+
+const getOrderDisplayStatus = (order: CustomerOrder) => {
+  const total = getOrderDisplayTotal(order);
+  const activeQty = getOrderActiveQuantity(order);
+  if (order.Order?.status === 'CANCELED') return 'CANCELED';
+  if (total <= 0 && activeQty <= 0) return 'CANCELED';
+  return order.Order?.status || 'PENDING';
+};
+
 export function MyAccountPage() {
   const navigate = useNavigate();
   const { customer, isAuthenticated, logout, updateProfile } = useAuth();
@@ -51,14 +77,13 @@ export function MyAccountPage() {
     return orderDate >= threshold;
   });
 
-  const paidOrders = filteredOrders.filter((o) => o.Order?.status === 'PAID').length;
-  const pendingOrders = filteredOrders.filter((o) => o.Order?.status === 'PENDING').length;
-  const totalTickets = filteredOrders.reduce(
-    (acc, o) => acc + (o.Order?.OrderItem || []).reduce((sum, i) => sum + i.quantity, 0),
-    0
-  );
+  const paidOrders = filteredOrders.filter((o) => getOrderDisplayStatus(o) === 'PAID').length;
+  const pendingOrders = filteredOrders.filter((o) => getOrderDisplayStatus(o) === 'PENDING').length;
+  const totalTickets = filteredOrders.reduce((acc, o) => acc + getOrderActiveQuantity(o), 0);
   const avgTicket =
-    filteredOrders.length > 0 ? filteredOrders.reduce((acc, o) => acc + o.total, 0) / filteredOrders.length : 0;
+    filteredOrders.length > 0
+      ? filteredOrders.reduce((acc, o) => acc + getOrderDisplayTotal(o), 0) / filteredOrders.length
+      : 0;
 
   const getStepClass = (active: boolean) =>
     active
@@ -84,13 +109,11 @@ export function MyAccountPage() {
   };
 
   const getUsageSummary = (order: CustomerOrder['Order']) => {
-    const instances = (order?.OrderItem || []).flatMap((item) => item.TicketInstance || []);
+    const instances = (order?.OrderItem || [])
+      .flatMap((item) => item.TicketInstance || [])
+      .filter(isTicketInstanceActive);
     const total = instances.length;
-    const used = instances.filter(
-      (instance) =>
-        String(instance.status || '').toUpperCase() === 'USED' ||
-        Number(instance.usedCount || 0) > 0
-    ).length;
+    const used = instances.filter(isTicketInstanceUsed).length;
     return { used, total };
   };
 
@@ -374,6 +397,21 @@ export function MyAccountPage() {
                 <div className="space-y-4">
                   {filteredOrders.map((customerOrder) => (
                     <article key={customerOrder.id} className="rounded-xl border border-cyan-300/40 bg-cyan-50/80 p-4">
+                      {(() => {
+                        const displayStatus = getOrderDisplayStatus(customerOrder);
+                        const displayTotal = getOrderDisplayTotal(customerOrder);
+                        const visibleItems = customerOrder.Order.OrderItem
+                          .map((item) => {
+                            const instances = item.TicketInstance || [];
+                            const quantity =
+                              instances.length > 0
+                                ? instances.filter(isTicketInstanceActive).length
+                                : Math.max(0, Number(item.quantity || 0));
+                            return { item, quantity };
+                          })
+                          .filter((entry) => entry.quantity > 0);
+                        return (
+                          <>
                       <div className="mb-3 flex items-start justify-between gap-3">
                         <div>
                           <p className="font-black text-cyan-900">Pedido #{customerOrder.orderId.slice(0, 8)}</p>
@@ -388,12 +426,12 @@ export function MyAccountPage() {
                           </p>
                         </div>
                         <div className="text-right">
-                          {getStatusBadge(customerOrder.Order.status)}
-                          <p className="mt-2 text-xl font-black text-cyan-700">R$ {customerOrder.total.toFixed(2)}</p>
+                          {getStatusBadge(displayStatus)}
+                          <p className="mt-2 text-xl font-black text-cyan-700">R$ {displayTotal.toFixed(2)}</p>
                         </div>
                       </div>
 
-                      {customerOrder.Order.status !== 'CANCELED' ? (
+                      {displayStatus !== 'CANCELED' ? (
                         <div className="mb-3 flex flex-wrap items-center gap-2 text-[11px] font-semibold uppercase tracking-wide">
                           {(() => {
                             const state = getTimelineState(customerOrder.Order);
@@ -415,9 +453,13 @@ export function MyAccountPage() {
                       )}
 
                       <div className="space-y-1 text-sm text-slate-700">
-                        {customerOrder.Order.OrderItem.map((item, index) => (
-                          <p key={`${customerOrder.id}-${index}`}>{item.quantity}x {item.Ticket.name}</p>
-                        ))}
+                        {visibleItems.length > 0 ? (
+                          visibleItems.map((entry, index) => (
+                            <p key={`${customerOrder.id}-${index}`}>{entry.quantity}x {entry.item.Ticket.name}</p>
+                          ))
+                        ) : (
+                          <p>Nenhum ingresso ativo neste pedido.</p>
+                        )}
                       </div>
 
                       {(() => {
@@ -430,7 +472,7 @@ export function MyAccountPage() {
                         );
                       })()}
 
-                      {customerOrder.Order.status === 'PAID' && (
+                      {displayStatus === 'PAID' && (
                         <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-cyan-300/40 pt-3">
                           <Link to={`/pedido/${customerOrder.orderId}`} className="text-sm font-bold text-cyan-700 hover:text-cyan-900">
                             Ver ingressos
@@ -445,6 +487,9 @@ export function MyAccountPage() {
                           </Link>
                         </div>
                       )}
+                          </>
+                        );
+                      })()}
                     </article>
                   ))}
                 </div>

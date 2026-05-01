@@ -39,6 +39,7 @@ interface Order {
       TicketInstance: Array<{
         id: string;
         qrCode: string;
+        status?: string;
         maxUses?: number;
         usedCount?: number;
       }>;
@@ -87,8 +88,8 @@ export function OrderTicketsPage() {
       setOrder(orderData);
 
       const tickets = (orderData.Order?.OrderItem || []).flatMap(
-        (item: { TicketInstance?: Array<{ id: string; qrCode: string; maxUses?: number; usedCount?: number }> }) =>
-          item.TicketInstance || []
+        (item: { TicketInstance?: Array<{ id: string; qrCode: string; status?: string; maxUses?: number; usedCount?: number }> }) =>
+          (item.TicketInstance || []).filter((instance) => String(instance.status || '').toUpperCase() !== 'INVALID')
       );
       const images: Record<string, string> = {};
 
@@ -138,7 +139,9 @@ export function OrderTicketsPage() {
   }
 
   const allTickets: Ticket[] = (order.Order?.OrderItem || []).flatMap((item) =>
-    (item.TicketInstance || []).map((instance) => ({
+    (item.TicketInstance || [])
+      .filter((instance) => String(instance.status || '').toUpperCase() !== 'INVALID')
+      .map((instance) => ({
       id: instance.id,
       qrCode: instance.qrCode,
       ticketType: item.Ticket?.name || 'Ingresso',

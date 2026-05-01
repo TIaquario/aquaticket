@@ -357,7 +357,7 @@ export class OrderCancellationService {
     endDate?: Date,
     limit: number = 50
   ) {
-    return prisma.order.findMany({
+    const rows = await prisma.order.findMany({
       where: {
         status: 'CANCELED',
         ...(startDate && endDate
@@ -378,6 +378,27 @@ export class OrderCancellationService {
       },
       orderBy: { canceledAt: 'desc' },
       take: limit,
+    });
+
+    return rows.map((order) => {
+      const partialCanceledAmount = (order.Transaction || []).reduce((sum, tx) => {
+        const fiscalData =
+          tx?.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+            ? (tx.fiscalData as Record<string, unknown>)
+            : {};
+        const raw = Number(fiscalData.partialCanceledAmount || 0);
+        return sum + (Number.isFinite(raw) ? raw : 0);
+      }, 0);
+
+      const totalResidual = Number(order.total || 0);
+      const totalCanceled = Number((totalResidual + partialCanceledAmount).toFixed(2));
+
+      return {
+        ...order,
+        totalResidual,
+        totalCanceled,
+        originalTotal: totalCanceled,
+      };
     });
   }
 

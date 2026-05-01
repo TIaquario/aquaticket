@@ -4,6 +4,7 @@ import { PrintModal } from './PrintModal';
 import type { PrintModalRef } from './PrintModal';
 import { hasPdvPermission, pdvPermissionDeniedMessage } from '../security/pdvPermissions';
 import { printPixReceipt, type PixReceiptPayload } from '../utils/pixReceiptPrint';
+import { printThermalReceipt } from '../utils/thermalReceiptPrint';
 import { API_BASE_URL } from '../lib/apiBase';
 import '../styles/UltimasVendas.css';
 
@@ -343,56 +344,15 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
   };
 
   const printTefReceipt = (content: string, title: string) => {
-    const printWindow = window.open('', '', 'width=300,height=700');
-    if (!printWindow) {
-      alert('Permita pop-up para imprimir comprovante TEF.');
-      return;
-    }
-    printWindow.document.write(`
-      <html>
-        <head>
-          <meta charset="utf-8" />
-          <title>${title}</title>
-          <style>
-            @page { size: 80mm auto; margin: 0; }
-            html, body {
-              margin: 0;
-              padding: 0;
-              width: 80mm;
-              max-width: 80mm;
-              background: #fff;
-              color: #000;
-              font-family: "Courier New", monospace;
-              font-size: 14px;
-              font-weight: 800;
-              line-height: 1.3;
-              -webkit-print-color-adjust: exact;
-              print-color-adjust: exact;
-            }
-            .receipt-wrap { box-sizing: border-box; width: 80mm; max-width: 80mm; padding: 2mm; }
-            .title { text-align: center; font-size: 16px; font-weight: 900; margin: 0 0 6px 0; }
-            .sep { border-top: 2px dashed #000; margin: 6px 0; }
-            pre {
-              margin: 0;
-              white-space: pre-wrap;
-              word-break: break-word;
-              color: #000;
-              font-size: 14px;
-              font-weight: 800;
-            }
-          </style>
-        </head>
-        <body>
-          <div class="receipt-wrap">
-            <div class="title">${title}</div>
-            <div class="sep"></div>
-            <pre>${String(content || '').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</pre>
-          </div>
-        </body>
-      </html>
-    `);
-    printWindow.document.close();
-    printWindow.print();
+    printThermalReceipt({
+      title,
+      text: String(content || ''),
+      copies: 1,
+      mode: 'POPUP',
+      fontSize: 14,
+      lineHeight: 1.3,
+      labelFontSize: 14,
+    });
   };
 
   const handleComprovanteTef = async (order: Order) => {

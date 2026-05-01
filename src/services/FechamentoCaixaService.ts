@@ -45,17 +45,17 @@ export interface CaixaConferenciaValores {
   creditoContado: number;
 }
 
-type ClimaAbertura = 'SOL' | 'CHUVA';
+type ClimaAbertura = 'SOL' | 'CHUVA' | 'NUBLADO';
 
 export class FechamentoCaixaService {
   private static operationalTablesChecked = false;
 
   private static extractClimaAbertura(observacoes?: string | null): ClimaAbertura | null {
     const text = String(observacoes || '');
-    const match = text.match(/clima abertura:\s*(sol|chuva)/i);
+    const match = text.match(/clima abertura:\s*(sol|chuva|nublado)/i);
     if (!match?.[1]) return null;
     const clima = match[1].toUpperCase();
-    return clima === 'SOL' || clima === 'CHUVA' ? (clima as ClimaAbertura) : null;
+    return clima === 'SOL' || clima === 'CHUVA' || clima === 'NUBLADO' ? (clima as ClimaAbertura) : null;
   }
 
   private static mergeObservacoesFechamento(

@@ -14,6 +14,7 @@ import { PaymentTefModal } from './components/PaymentTefModal';
 import { hasPdvPermission, pdvPermissionDeniedMessage } from './security/pdvPermissions';
 import { API_BASE_URL, apiUrl } from './lib/apiBase';
 import { promptPassword } from './utils/passwordPrompt';
+import { printThermalReceipt } from './utils/thermalReceiptPrint';
 import {
   createPdvCustomerBridgeChannel,
   parsePdvCustomerBridgeEnvelope,
@@ -193,92 +194,16 @@ function App() {
   }, [pdvReceiptFontSize]);
 
   const printReceiptText = useCallback((title: string, text: string, copyLabel?: string) => {
-    const iframe = document.createElement('iframe');
-    iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '0';
-    iframe.style.height = '0';
-    iframe.style.border = '0';
-    iframe.setAttribute('aria-hidden', 'true');
-    document.body.appendChild(iframe);
-
-    const safeTitle = String(title || 'Comprovante')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-    const headerLabel = String(copyLabel || 'VIA LOJA').trim().toUpperCase();
-    const printableText = [
-      '************************',
-      `*** ${headerLabel} ***`,
-      '*** COMPROVANTE ***',
-      '************************',
-      '--------------------------------',
-      String(text || ''),
-      '',
-      '--------------------------------',
-      'PICOTE AQUI',
-    ].join('\n');
-    const safeText = printableText
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-
-    const html = `
-      <html>
-        <head>
-          <title>${safeTitle}</title>
-          <style>
-            @page { size: 80mm auto; margin: 0; }
-            body {
-              margin: 0;
-              padding: 2mm;
-              width: 80mm;
-              max-width: 80mm;
-              background: #fff;
-              color: #000;
-              font-family: "Courier New", monospace;
-              font-size: ${receiptTypography.bodyFontSize}px;
-              line-height: ${receiptTypography.bodyLineHeight};
-              font-weight: 700;
-              -webkit-print-color-adjust: exact;
-              print-color-adjust: exact;
-            }
-            .copy-label {
-              margin-bottom: 4px;
-              font-weight: 900;
-              font-size: ${receiptTypography.labelFontSize}px;
-              text-align: center;
-            }
-            pre { white-space: pre-wrap; margin: 0; font: inherit; }
-          </style>
-        </head>
-        <body>
-          <pre>${safeText}</pre>
-        </body>
-      </html>
-    `;
-
-    const doc = iframe.contentWindow?.document;
-    if (!doc || !iframe.contentWindow) {
-      document.body.removeChild(iframe);
-      return;
-    }
-
-    doc.open();
-    doc.write(html);
-    doc.close();
-
-    window.setTimeout(() => {
-      try {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
-      } finally {
-        window.setTimeout(() => {
-          if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-        }, 700);
-      }
-    }, 60);
+    printThermalReceipt({
+      title: title || 'Comprovante',
+      text: String(text || ''),
+      copyLabel,
+      copies: 1,
+      mode: 'IFRAME',
+      fontSize: receiptTypography.bodyFontSize,
+      lineHeight: receiptTypography.bodyLineHeight,
+      labelFontSize: receiptTypography.labelFontSize,
+    });
   }, [receiptTypography]);
 
   const printReceiptCopies = useCallback((

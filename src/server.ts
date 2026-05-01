@@ -3468,8 +3468,8 @@ server.post('/caixa/abrir', { preHandler: [authenticateToken, requireCashier] },
     climaAbertura?: string;
   };
   const climaNormalizado = String(climaAbertura || '').trim().toUpperCase();
-  if (!['SOL', 'CHUVA'].includes(climaNormalizado)) {
-    return reply.status(400).send({ error: 'Informe o clima atual na abertura (SOL ou CHUVA).' });
+  if (!['SOL', 'CHUVA', 'NUBLADO'].includes(climaNormalizado)) {
+    return reply.status(400).send({ error: 'Informe o clima atual na abertura (SOL, CHUVA ou NUBLADO).' });
   }
   const suprimentoInicial = Number(suprimentoAbertura ?? 0);
   if (!Number.isFinite(suprimentoInicial) || suprimentoInicial < 0) {
@@ -3636,8 +3636,8 @@ server.get('/caixa/historico', { preHandler: [authenticateToken, requireCashier]
     const endDate = query.endDate ? new Date(query.endDate) : undefined;
     const limit = query.limit ? parseInt(query.limit) : 50;
     const clima = String(query.clima || '').trim().toUpperCase();
-    if (clima && !['SOL', 'CHUVA'].includes(clima)) {
-      return reply.status(400).send({ error: 'Parametro clima invalido. Use SOL ou CHUVA.' });
+    if (clima && !['SOL', 'CHUVA', 'NUBLADO'].includes(clima)) {
+      return reply.status(400).send({ error: 'Parametro clima invalido. Use SOL, CHUVA ou NUBLADO.' });
     }
     
     // Se o usuário for ADMIN e passar ?all=true, lista todos os fechamentos
@@ -3650,7 +3650,7 @@ server.get('/caixa/historico', { preHandler: [authenticateToken, requireCashier]
       startDate,
       endDate,
       limit,
-      (clima || undefined) as 'SOL' | 'CHUVA' | undefined
+      (clima || undefined) as 'SOL' | 'CHUVA' | 'NUBLADO' | undefined
     );
     return reply.status(200).send(result);
   } catch (error) {

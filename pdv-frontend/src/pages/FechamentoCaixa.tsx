@@ -112,7 +112,7 @@ export default function FechamentoCaixa() {
   const [sessionExpired, setSessionExpired] = useState(false);
   const [observacoes, setObservacoes] = useState('');
   const [suprimentoAbertura, setSuprimentoAbertura] = useState('');
-  const [climaAbertura, setClimaAbertura] = useState<'SOL' | 'CHUVA'>('SOL');
+  const [climaAbertura, setClimaAbertura] = useState<'SOL' | 'CHUVA' | 'NUBLADO'>('SOL');
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [showSuccess, setShowSuccess] = useState(false);
   const [showCloseConfirmModal, setShowCloseConfirmModal] = useState(false);
@@ -335,7 +335,7 @@ export default function FechamentoCaixa() {
       notify('error', 'Informe um suprimento inicial válido (igual ou maior que zero).');
       return;
     }
-    if (!['SOL', 'CHUVA'].includes(climaAbertura)) {
+    if (!['SOL', 'CHUVA', 'NUBLADO'].includes(climaAbertura)) {
       notify('error', 'Selecione o clima na abertura do caixa.');
       return;
     }
@@ -705,10 +705,11 @@ export default function FechamentoCaixa() {
             <select
               className={input}
               value={climaAbertura}
-              onChange={(e) => setClimaAbertura(e.target.value as 'SOL' | 'CHUVA')}
+              onChange={(e) => setClimaAbertura(e.target.value as 'SOL' | 'CHUVA' | 'NUBLADO')}
             >
               <option value="SOL">Sol</option>
               <option value="CHUVA">Chuva</option>
+              <option value="NUBLADO">Nublado</option>
             </select>
           </div>
           <div className="mt-4">

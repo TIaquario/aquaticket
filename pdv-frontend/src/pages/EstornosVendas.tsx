@@ -34,6 +34,7 @@ interface Order {
   id: string;
   status: 'PAID' | 'CANCELED' | string;
   total: number;
+  totalCanceled?: number;
   createdAt: string;
   canceledAt?: string | null;
   cancelReason?: string | null;
@@ -103,6 +104,7 @@ export function EstornosVendas() {
       status,
       createdAt,
       total: toNumber(src.total),
+      totalCanceled: src.totalCanceled !== undefined ? toNumber(src.totalCanceled) : toNumber(src.total),
       items: (src.OrderItem as OrderItem[]) || (src.items as OrderItem[]) || [],
       transactions: (src.Transaction as Transaction[]) || (src.transactions as Transaction[]) || [],
       user: (src.User as Order['user']) || (src.user as Order['user']) || null,
@@ -344,7 +346,7 @@ export function EstornosVendas() {
         createdAt: order.createdAt,
         canceledAt: order.canceledAt || order.createdAt,
         reason: order.cancelReason || '-',
-        amount: toNumber(order.total),
+        amount: toNumber(order.totalCanceled ?? order.total),
         operator: order.user?.name || '-',
         paymentMethods: getOrderPaymentMethods(order),
         protocol: cancelProtocols[order.id] || '-',
@@ -403,7 +405,7 @@ export function EstornosVendas() {
 
   const kpis = useMemo(() => {
     const vendido = filteredPaidOrders.reduce((sum, o) => sum + toNumber(o.total), 0);
-    const cancelado = filteredCanceledOrders.reduce((sum, o) => sum + toNumber(o.total), 0);
+    const cancelado = filteredCanceledOrders.reduce((sum, o) => sum + toNumber(o.totalCanceled ?? o.total), 0);
     return {
       paidCount: filteredPaidOrders.length,
       canceledCount: filteredCanceledOrders.length,
@@ -500,7 +502,7 @@ export function EstornosVendas() {
           operador: order.user?.name || '',
           emailOperador: order.user?.email || '',
           formaPagamento: getOrderPaymentMethods(order).map((method) => PAYMENT_METHOD_LABEL[method]).join(' | '),
-          valorTotal: toNumber(order.total),
+          valorTotal: toNumber(order.totalCanceled ?? order.total),
           motivoCancelamento: order.cancelReason || '',
           protocoloCancelamento: cancelProtocols[order.id] || '',
         });
@@ -542,15 +544,19 @@ export function EstornosVendas() {
     return instances.filter((instance) => instance.status === 'VALID').length;
   }
 
-  function getUsedQty(item: OrderItem) {
-    const instances = item.TicketInstance || item.ticketInstances || [];
-    return instances.reduce((sum, instance) => sum + Number(instance.usedCount || 0), 0);
-  }
+function getUsedQty(item: OrderItem) {
+  const instances = item.TicketInstance || item.ticketInstances || [];
+  return instances
+    .filter((instance) => String(instance.status || '').toUpperCase() !== 'INVALID')
+    .reduce((sum, instance) => sum + Number(instance.usedCount || 0), 0);
+}
 
-  function getTotalEntries(item: OrderItem) {
-    const instances = item.TicketInstance || item.ticketInstances || [];
-    return instances.reduce((sum, instance) => sum + Math.max(1, Number(instance.maxUses || 1)), 0);
-  }
+function getTotalEntries(item: OrderItem) {
+  const instances = item.TicketInstance || item.ticketInstances || [];
+  return instances
+    .filter((instance) => String(instance.status || '').toUpperCase() !== 'INVALID')
+    .reduce((sum, instance) => sum + Math.max(1, Number(instance.maxUses || 1)), 0);
+}
 
   function getOrderUsageSummary(order: Order) {
     const used = (order.items || []).reduce((sum, item) => sum + getUsedQty(item), 0);
