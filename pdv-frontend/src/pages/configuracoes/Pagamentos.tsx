@@ -260,6 +260,7 @@ export function Pagamentos() {
   const [smartTefMonitor, setSmartTefMonitor] = useState<SmartTefRuntimeMonitor | null>(null);
   const [smartTefHistoryLoading, setSmartTefHistoryLoading] = useState(false);
   const [pixTesting, setPixTesting] = useState(false);
+  const [pixUploading, setPixUploading] = useState<'pfx' | 'cert' | 'key' | null>(null);
   const [smartTefHistoryClearing, setSmartTefHistoryClearing] = useState(false);
   const [smartTefHistory, setSmartTefHistory] = useState<SmartTefHistoryItem[]>([]);
   const [smartTefHistoryFilters, setSmartTefHistoryFilters] = useState<SmartTefHistoryFilters>({
@@ -751,6 +752,46 @@ export function Pagamentos() {
       notify('error', `Erro no teste PIX: ${getErrorMessage(error)}`);
     } finally {
       setPixTesting(false);
+    }
+  };
+
+  const uploadPixCertificate = async (kind: 'pfx' | 'cert' | 'key', file: File | null) => {
+    if (!file) return;
+    if (!token) {
+      notify('error', 'Sessão expirada. Faça login novamente.');
+      return;
+    }
+
+    setPixUploading(kind);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await fetch(settingsApiUrl(`/settings/operational/pix/certificate/upload?kind=${kind}`), {
+        method: 'POST',
+        headers: headers ?? undefined,
+        body: formData,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.message || data?.error || 'Falha no upload do certificado PIX');
+      }
+
+      const uploadedPath = String(data?.path || '').trim();
+      if (!uploadedPath) {
+        throw new Error('Upload concluído sem caminho de arquivo retornado.');
+      }
+
+      setChannelSettings((prev) => ({
+        ...prev,
+        ...(kind === 'pfx' ? { bradescoPixPfxPath: uploadedPath } : {}),
+        ...(kind === 'cert' ? { bradescoPixCertPath: uploadedPath } : {}),
+        ...(kind === 'key' ? { bradescoPixKeyPath: uploadedPath } : {}),
+      }));
+      notify('success', `Arquivo ${kind.toUpperCase()} enviado com sucesso.`);
+    } catch (error: unknown) {
+      notify('error', `Erro no upload do certificado PIX: ${getErrorMessage(error)}`);
+    } finally {
+      setPixUploading(null);
     }
   };
 
@@ -1698,14 +1739,53 @@ export function Pagamentos() {
             <div>
               <label className={label}>Cert Path (opcional)</label>
               <input className={input} value={channelSettings.bradescoPixCertPath} onChange={(e) => setChannelSettings((prev) => ({ ...prev, bradescoPixCertPath: e.target.value }))} />
+              <label className="mt-2 inline-flex cursor-pointer rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                {pixUploading === 'cert' ? 'Enviando CRT...' : 'Selecionar CRT/PEM'}
+                <input
+                  type="file"
+                  className="hidden"
+                  accept=".crt,.cer,.pem"
+                  onChange={(e) => {
+                    void uploadPixCertificate('cert', e.target.files?.[0] || null);
+                    e.currentTarget.value = '';
+                  }}
+                  disabled={pixUploading !== null}
+                />
+              </label>
             </div>
             <div>
               <label className={label}>Key Path (opcional)</label>
               <input className={input} value={channelSettings.bradescoPixKeyPath} onChange={(e) => setChannelSettings((prev) => ({ ...prev, bradescoPixKeyPath: e.target.value }))} />
+              <label className="mt-2 inline-flex cursor-pointer rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                {pixUploading === 'key' ? 'Enviando KEY...' : 'Selecionar KEY/PEM'}
+                <input
+                  type="file"
+                  className="hidden"
+                  accept=".key,.pem"
+                  onChange={(e) => {
+                    void uploadPixCertificate('key', e.target.files?.[0] || null);
+                    e.currentTarget.value = '';
+                  }}
+                  disabled={pixUploading !== null}
+                />
+              </label>
             </div>
             <div>
               <label className={label}>PFX Path (opcional)</label>
               <input className={input} value={channelSettings.bradescoPixPfxPath} onChange={(e) => setChannelSettings((prev) => ({ ...prev, bradescoPixPfxPath: e.target.value }))} />
+              <label className="mt-2 inline-flex cursor-pointer rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                {pixUploading === 'pfx' ? 'Enviando PFX...' : 'Selecionar PFX/P12'}
+                <input
+                  type="file"
+                  className="hidden"
+                  accept=".pfx,.p12"
+                  onChange={(e) => {
+                    void uploadPixCertificate('pfx', e.target.files?.[0] || null);
+                    e.currentTarget.value = '';
+                  }}
+                  disabled={pixUploading !== null}
+                />
+              </label>
             </div>
             <div>
               <label className={label}>PFX Passphrase (opcional)</label>
