@@ -78,25 +78,33 @@ export class PaymentService {
     }
 
     // PIX: suporta mock e provedor real (Bradesco)
-    const pixMode = (process.env.PIX_MODE || 'mock').trim().toLowerCase();
-    const pixProvider = (process.env.PIX_PROVIDER || 'mock').trim().toLowerCase();
-    if (pixMode === 'real' && pixProvider === 'bradesco') {
-      this.pixProvider = new BradescoPixProvider();
-      console.log('[PaymentService] PIX REAL - Bradesco habilitado');
-    } else {
-      this.pixProvider = new MockPixProvider();
-      console.log('[PaymentService] PIX MOCK - QR Code simulado (5s auto-aprovacao)');
-    }
+    this.pixProvider = this.buildPixProviderFromEnv();
     this.orchestrator = new PaymentOrchestrator();
     this.redis = this.createRedisClient();
 
-    console.log(`[PaymentService] PIX_MODE configurado: "${pixMode}" | PIX_PROVIDER: "${pixProvider}"`);
     console.log('[PaymentService] PaymentOrchestrator habilitado (estado unico + idempotencia)');
     if (this.redis) {
       console.log('[PaymentService] Persistencia do orquestrador em Redis habilitada');
     } else {
       console.log('[PaymentService] Persistencia Redis indisponivel, operando somente em memoria');
     }
+  }
+
+  refreshPixProviderFromEnv(): void {
+    this.pixProvider = this.buildPixProviderFromEnv();
+  }
+
+  private buildPixProviderFromEnv(): IPixProvider {
+    const pixMode = (process.env.PIX_MODE || 'mock').trim().toLowerCase();
+    const pixProvider = (process.env.PIX_PROVIDER || 'mock').trim().toLowerCase();
+    if (pixMode === 'real' && pixProvider === 'bradesco') {
+      console.log('[PaymentService] PIX REAL - Bradesco habilitado');
+      console.log(`[PaymentService] PIX_MODE configurado: "${pixMode}" | PIX_PROVIDER: "${pixProvider}"`);
+      return new BradescoPixProvider();
+    }
+    console.log('[PaymentService] PIX MOCK - QR Code simulado (5s auto-aprovacao)');
+    console.log(`[PaymentService] PIX_MODE configurado: "${pixMode}" | PIX_PROVIDER: "${pixProvider}"`);
+    return new MockPixProvider();
   }
 
   /**
@@ -979,4 +987,26 @@ export class PaymentService {
         : record.lastMessage,
     };
   }
+}
+
+export function applyPixOperationalSettings(settings: Record<string, unknown> | null | undefined): void {
+  if (!settings) return;
+  process.env.PIX_MODE = String(settings.pixMode || process.env.PIX_MODE || 'mock').trim().toLowerCase();
+  process.env.PIX_PROVIDER = String(settings.pixProvider || process.env.PIX_PROVIDER || 'mock').trim().toLowerCase();
+  process.env.PIX_WEBHOOK_SECRET = String(settings.pixWebhookSecret || process.env.PIX_WEBHOOK_SECRET || '').trim();
+  process.env.BRADESCO_PIX_BASE_URL = String(settings.bradescoPixBaseUrl || process.env.BRADESCO_PIX_BASE_URL || '').trim();
+  process.env.BRADESCO_PIX_OAUTH_URL = String(settings.bradescoPixOauthUrl || process.env.BRADESCO_PIX_OAUTH_URL || '').trim();
+  process.env.BRADESCO_PIX_CLIENT_ID = String(settings.bradescoPixClientId || process.env.BRADESCO_PIX_CLIENT_ID || '').trim();
+  process.env.BRADESCO_PIX_CLIENT_SECRET = String(settings.bradescoPixClientSecret || process.env.BRADESCO_PIX_CLIENT_SECRET || '').trim();
+  process.env.BRADESCO_PIX_KEY = String(settings.bradescoPixKey || process.env.BRADESCO_PIX_KEY || '').trim();
+  process.env.BRADESCO_PIX_SCOPE = String(settings.bradescoPixScope || process.env.BRADESCO_PIX_SCOPE || 'cob.write cob.read').trim();
+  process.env.BRADESCO_PIX_CERT_PATH = String(settings.bradescoPixCertPath || process.env.BRADESCO_PIX_CERT_PATH || '').trim();
+  process.env.BRADESCO_PIX_KEY_PATH = String(settings.bradescoPixKeyPath || process.env.BRADESCO_PIX_KEY_PATH || '').trim();
+  process.env.BRADESCO_PIX_PFX_PATH = String(settings.bradescoPixPfxPath || process.env.BRADESCO_PIX_PFX_PATH || '').trim();
+  process.env.BRADESCO_PIX_PFX_PASSPHRASE = String(
+    settings.bradescoPixPfxPassphrase || process.env.BRADESCO_PIX_PFX_PASSPHRASE || ''
+  ).trim();
+  process.env.BRADESCO_PIX_TIMEOUT_MS = String(
+    settings.bradescoPixTimeoutMs || process.env.BRADESCO_PIX_TIMEOUT_MS || 15000
+  ).trim();
 }

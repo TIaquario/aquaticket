@@ -83,6 +83,20 @@ interface OperationalSettingsInput {
     smartTefTargetValue?: string;
     plugpagBridgeBaseUrl?: string;
     plugpagBridgeTimeoutMs?: number;
+    pixMode?: 'mock' | 'real';
+    pixProvider?: string;
+    pixWebhookSecret?: string;
+    bradescoPixBaseUrl?: string;
+    bradescoPixOauthUrl?: string;
+    bradescoPixClientId?: string;
+    bradescoPixClientSecret?: string;
+    bradescoPixKey?: string;
+    bradescoPixScope?: string;
+    bradescoPixCertPath?: string;
+    bradescoPixKeyPath?: string;
+    bradescoPixPfxPath?: string;
+    bradescoPixPfxPassphrase?: string;
+    bradescoPixTimeoutMs?: number;
     enableTimeSlots?: boolean;
     slotDurationMinutes?: number;
     slotCapacity?: number;
@@ -341,6 +355,65 @@ export class SettingsService {
       ADD COLUMN IF NOT EXISTS plugpag_bridge_timeout_ms INTEGER NOT NULL DEFAULT 15000
     `);
   }
+
+  private static async ensureOperationalPixColumns() {
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS pix_mode TEXT NOT NULL DEFAULT 'mock'
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS pix_provider TEXT NOT NULL DEFAULT 'mock'
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS pix_webhook_secret TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS bradesco_pix_base_url TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS bradesco_pix_oauth_url TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS bradesco_pix_client_id TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS bradesco_pix_client_secret TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS bradesco_pix_key TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS bradesco_pix_scope TEXT NOT NULL DEFAULT 'cob.write cob.read'
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS bradesco_pix_cert_path TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS bradesco_pix_key_path TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS bradesco_pix_pfx_path TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS bradesco_pix_pfx_passphrase TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS bradesco_pix_timeout_ms INTEGER NOT NULL DEFAULT 15000
+    `);
+  }
   /**
    * Buscar configurações da empresa
    */
@@ -469,6 +542,7 @@ export class SettingsService {
     await SettingsService.ensureOperationalTefConfigColumns();
     await SettingsService.ensureOperationalSmartTefColumns();
     await SettingsService.ensureOperationalPlugPagBridgeColumns();
+    await SettingsService.ensureOperationalPixColumns();
     let settings = await prisma.operationalSettings.findFirst();
 
     if (!settings) {
@@ -519,8 +593,22 @@ export class SettingsService {
       smart_tef_target_value: unknown;
       plugpag_bridge_base_url: unknown;
       plugpag_bridge_timeout_ms: unknown;
+      pix_mode: unknown;
+      pix_provider: unknown;
+      pix_webhook_secret: unknown;
+      bradesco_pix_base_url: unknown;
+      bradesco_pix_oauth_url: unknown;
+      bradesco_pix_client_id: unknown;
+      bradesco_pix_client_secret: unknown;
+      bradesco_pix_key: unknown;
+      bradesco_pix_scope: unknown;
+      bradesco_pix_cert_path: unknown;
+      bradesco_pix_key_path: unknown;
+      bradesco_pix_pfx_path: unknown;
+      bradesco_pix_pfx_passphrase: unknown;
+      bradesco_pix_timeout_ms: unknown;
     }>>(
-      `SELECT blocked_dates_pdv, blocked_dates_site, pdv_payment_methods_enabled, site_payment_methods_enabled, pdv_print_mode, pdv_receipt_copies, pdv_ticket_copies, pdv_pix_receipt_copies, pdv_tef_receipt_copies, pdv_allow_single_electronic_copy, pdv_receipt_font_size, pdv_tef_receipt_compact, pdv_ticket_separate_jobs, tef_sitef_ip, tef_sitef_codigo_loja, tef_sitef_terminal, tef_sitef_parametros_adicionais, tef_clisitef_dll_path, smart_tef_api_base_url, smart_tef_api_token, smart_tef_timeout_ms, smart_tef_target_mode, smart_tef_target_value, plugpag_bridge_base_url, plugpag_bridge_timeout_ms
+      `SELECT blocked_dates_pdv, blocked_dates_site, pdv_payment_methods_enabled, site_payment_methods_enabled, pdv_print_mode, pdv_receipt_copies, pdv_ticket_copies, pdv_pix_receipt_copies, pdv_tef_receipt_copies, pdv_allow_single_electronic_copy, pdv_receipt_font_size, pdv_tef_receipt_compact, pdv_ticket_separate_jobs, tef_sitef_ip, tef_sitef_codigo_loja, tef_sitef_terminal, tef_sitef_parametros_adicionais, tef_clisitef_dll_path, smart_tef_api_base_url, smart_tef_api_token, smart_tef_timeout_ms, smart_tef_target_mode, smart_tef_target_value, plugpag_bridge_base_url, plugpag_bridge_timeout_ms, pix_mode, pix_provider, pix_webhook_secret, bradesco_pix_base_url, bradesco_pix_oauth_url, bradesco_pix_client_id, bradesco_pix_client_secret, bradesco_pix_key, bradesco_pix_scope, bradesco_pix_cert_path, bradesco_pix_key_path, bradesco_pix_pfx_path, bradesco_pix_pfx_passphrase, bradesco_pix_timeout_ms
        FROM "OperationalSettings" WHERE id = $1 LIMIT 1`,
       settings.id
     );
@@ -550,6 +638,20 @@ export class SettingsService {
       smart_tef_target_value: '',
       plugpag_bridge_base_url: 'http://127.0.0.1:3051',
       plugpag_bridge_timeout_ms: 15000,
+      pix_mode: 'mock',
+      pix_provider: 'mock',
+      pix_webhook_secret: '',
+      bradesco_pix_base_url: '',
+      bradesco_pix_oauth_url: '',
+      bradesco_pix_client_id: '',
+      bradesco_pix_client_secret: '',
+      bradesco_pix_key: '',
+      bradesco_pix_scope: 'cob.write cob.read',
+      bradesco_pix_cert_path: '',
+      bradesco_pix_key_path: '',
+      bradesco_pix_pfx_path: '',
+      bradesco_pix_pfx_passphrase: '',
+      bradesco_pix_timeout_ms: 15000,
     };
 
     return {
@@ -581,6 +683,20 @@ export class SettingsService {
       smartTefTargetValue: String(blocked.smart_tef_target_value || ''),
       plugpagBridgeBaseUrl: String(blocked.plugpag_bridge_base_url || 'http://127.0.0.1:3051'),
       plugpagBridgeTimeoutMs: Number(blocked.plugpag_bridge_timeout_ms || 15000),
+      pixMode: String(blocked.pix_mode || 'mock').toLowerCase() === 'real' ? 'real' : 'mock',
+      pixProvider: String(blocked.pix_provider || 'mock').trim().toLowerCase() || 'mock',
+      pixWebhookSecret: String(blocked.pix_webhook_secret || ''),
+      bradescoPixBaseUrl: String(blocked.bradesco_pix_base_url || ''),
+      bradescoPixOauthUrl: String(blocked.bradesco_pix_oauth_url || ''),
+      bradescoPixClientId: String(blocked.bradesco_pix_client_id || ''),
+      bradescoPixClientSecret: String(blocked.bradesco_pix_client_secret || ''),
+      bradescoPixKey: String(blocked.bradesco_pix_key || ''),
+      bradescoPixScope: String(blocked.bradesco_pix_scope || 'cob.write cob.read'),
+      bradescoPixCertPath: String(blocked.bradesco_pix_cert_path || ''),
+      bradescoPixKeyPath: String(blocked.bradesco_pix_key_path || ''),
+      bradescoPixPfxPath: String(blocked.bradesco_pix_pfx_path || ''),
+      bradescoPixPfxPassphrase: String(blocked.bradesco_pix_pfx_passphrase || ''),
+      bradescoPixTimeoutMs: Number(blocked.bradesco_pix_timeout_ms || 15000),
     };
   }
 
@@ -594,6 +710,7 @@ export class SettingsService {
     await SettingsService.ensureOperationalTefConfigColumns();
     await SettingsService.ensureOperationalSmartTefColumns();
     await SettingsService.ensureOperationalPlugPagBridgeColumns();
+    await SettingsService.ensureOperationalPixColumns();
     const existing = await prisma.operationalSettings.findFirst();
     const {
       blockedDatesPdv: _blockedDatesPdv,
@@ -619,6 +736,22 @@ export class SettingsService {
       smartTefTimeoutMs: _smartTefTimeoutMs,
       smartTefTargetMode: _smartTefTargetMode,
       smartTefTargetValue: _smartTefTargetValue,
+      plugpagBridgeBaseUrl: _plugpagBridgeBaseUrl,
+      plugpagBridgeTimeoutMs: _plugpagBridgeTimeoutMs,
+      pixMode: _pixMode,
+      pixProvider: _pixProvider,
+      pixWebhookSecret: _pixWebhookSecret,
+      bradescoPixBaseUrl: _bradescoPixBaseUrl,
+      bradescoPixOauthUrl: _bradescoPixOauthUrl,
+      bradescoPixClientId: _bradescoPixClientId,
+      bradescoPixClientSecret: _bradescoPixClientSecret,
+      bradescoPixKey: _bradescoPixKey,
+      bradescoPixScope: _bradescoPixScope,
+      bradescoPixCertPath: _bradescoPixCertPath,
+      bradescoPixKeyPath: _bradescoPixKeyPath,
+      bradescoPixPfxPath: _bradescoPixPfxPath,
+      bradescoPixPfxPassphrase: _bradescoPixPfxPassphrase,
+      bradescoPixTimeoutMs: _bradescoPixTimeoutMs,
       ...operationalBaseData
     } = data;
     const normalizedOpenDays = SettingsService.normalizeWeekDays(data.openWeekDays);
@@ -662,6 +795,29 @@ export class SettingsService {
       1024
     );
     const normalizedPlugPagBridgeTimeoutMs = SettingsService.normalizeSmartTefTimeout(data.plugpagBridgeTimeoutMs);
+    const normalizedPixMode = String(data.pixMode || '').trim().toLowerCase() === 'real' ? 'real' : 'mock';
+    const normalizedPixProvider = SettingsService.normalizeOptionalText(
+      String(data.pixProvider || '').trim().toLowerCase() || 'mock',
+      64
+    );
+    const normalizedPixWebhookSecret = SettingsService.normalizeOptionalText(data.pixWebhookSecret, 1024);
+    const normalizedBradescoPixBaseUrl = SettingsService.normalizeOptionalText(data.bradescoPixBaseUrl, 1024);
+    const normalizedBradescoPixOauthUrl = SettingsService.normalizeOptionalText(data.bradescoPixOauthUrl, 1024);
+    const normalizedBradescoPixClientId = SettingsService.normalizeOptionalText(data.bradescoPixClientId, 512);
+    const normalizedBradescoPixClientSecret = SettingsService.normalizeOptionalText(
+      data.bradescoPixClientSecret,
+      1024
+    );
+    const normalizedBradescoPixKey = SettingsService.normalizeOptionalText(data.bradescoPixKey, 512);
+    const normalizedBradescoPixScope = SettingsService.normalizeOptionalText(data.bradescoPixScope, 512);
+    const normalizedBradescoPixCertPath = SettingsService.normalizeOptionalText(data.bradescoPixCertPath, 1024);
+    const normalizedBradescoPixKeyPath = SettingsService.normalizeOptionalText(data.bradescoPixKeyPath, 1024);
+    const normalizedBradescoPixPfxPath = SettingsService.normalizeOptionalText(data.bradescoPixPfxPath, 1024);
+    const normalizedBradescoPixPfxPassphrase = SettingsService.normalizeOptionalText(
+      data.bradescoPixPfxPassphrase,
+      1024
+    );
+    const normalizedBradescoPixTimeoutMs = SettingsService.normalizeSmartTefTimeout(data.bradescoPixTimeoutMs);
     
     const saved = await prisma.operationalSettings.upsert({
       where: { id: existing?.id || '' },
@@ -779,6 +935,40 @@ export class SettingsService {
         saved.id
       );
     }
+
+    await prisma.$executeRawUnsafe(
+      `UPDATE "OperationalSettings"
+       SET pix_mode = $1::text,
+           pix_provider = $2::text,
+           pix_webhook_secret = $3::text,
+           bradesco_pix_base_url = $4::text,
+           bradesco_pix_oauth_url = $5::text,
+           bradesco_pix_client_id = $6::text,
+           bradesco_pix_client_secret = $7::text,
+           bradesco_pix_key = $8::text,
+           bradesco_pix_scope = $9::text,
+           bradesco_pix_cert_path = $10::text,
+           bradesco_pix_key_path = $11::text,
+           bradesco_pix_pfx_path = $12::text,
+           bradesco_pix_pfx_passphrase = $13::text,
+           bradesco_pix_timeout_ms = $14::integer
+       WHERE id = $15`,
+      normalizedPixMode,
+      normalizedPixProvider || 'mock',
+      normalizedPixWebhookSecret ?? '',
+      normalizedBradescoPixBaseUrl ?? '',
+      normalizedBradescoPixOauthUrl ?? '',
+      normalizedBradescoPixClientId ?? '',
+      normalizedBradescoPixClientSecret ?? '',
+      normalizedBradescoPixKey ?? '',
+      normalizedBradescoPixScope ?? 'cob.write cob.read',
+      normalizedBradescoPixCertPath ?? '',
+      normalizedBradescoPixKeyPath ?? '',
+      normalizedBradescoPixPfxPath ?? '',
+      normalizedBradescoPixPfxPassphrase ?? '',
+      normalizedBradescoPixTimeoutMs ?? 15000,
+      saved.id
+    );
 
     return await SettingsService.getOperationalSettings();
   }

@@ -22,6 +22,8 @@ import {
   applyPlugPagBridgeOperationalSettings,
   getPlugPagBridgeRuntimeInfo,
 } from '../services/payment/PlugPagBridgeTefProvider';
+import { applyPixOperationalSettings } from '../services/payment/PaymentService';
+import { BradescoPixProvider } from '../services/payment/BradescoPixProvider';
 
 export async function settingsRoutes(server: FastifyInstance) {
   const getUserAgent = (request: any): string | null => {
@@ -157,12 +159,16 @@ export async function settingsRoutes(server: FastifyInstance) {
       applyCliSitefOperationalSettings(settings as Record<string, unknown>);
       applySmartTefOperationalSettings(settings as Record<string, unknown>);
       applyPlugPagBridgeOperationalSettings(settings as Record<string, unknown>);
+      applyPixOperationalSettings(settings as Record<string, unknown>);
       await audit(request, 'SETTINGS_OPERATIONAL_SAVE', 'SUCCESS');
       return reply.send(settings);
     } catch (error) {
       await audit(request, 'SETTINGS_OPERATIONAL_SAVE', 'FAILURE', { error: (error as Error).message });
       server.log.error(error);
-      return reply.status(500).send({ error: 'Erro ao salvar configuracoes operacionais' });
+      return reply.status(500).send({
+        error: 'Erro ao salvar configuracoes operacionais',
+        message: (error as Error).message || 'Erro interno sem detalhes',
+      });
     }
   });
 
@@ -361,6 +367,90 @@ export async function settingsRoutes(server: FastifyInstance) {
       return reply.status(500).send({
         success: false,
         error: 'Falha ao executar diagnóstico da bridge PlugPag',
+        message: (error as Error).message,
+      });
+    }
+  });
+
+  server.post('/api/settings/operational/pix/test', {
+    preHandler: [authenticateToken, requireAdmin],
+  }, async (_request, reply) => {
+    try {
+      const settings = await SettingsService.getOperationalSettings() as Record<string, unknown>;
+      const pixMode = String(settings.pixMode || 'mock').trim().toLowerCase();
+      const pixProvider = String(settings.pixProvider || 'mock').trim().toLowerCase();
+
+      if (pixMode !== 'real') {
+        return reply.send({
+          success: true,
+          mode: pixMode,
+          provider: pixProvider,
+          message: 'PIX em modo mock. Ajuste para modo real para validar conexão com banco.',
+        });
+      }
+
+      if (pixProvider !== 'bradesco') {
+        return reply.status(400).send({
+          success: false,
+          error: 'Provedor PIX real não suportado neste teste automático.',
+          message: `Provedor atual: ${pixProvider}.`,
+        });
+      }
+
+      const required = [
+        ['bradescoPixBaseUrl', 'BRADESCO_PIX_BASE_URL'],
+        ['bradescoPixOauthUrl', 'BRADESCO_PIX_OAUTH_URL'],
+        ['bradescoPixClientId', 'BRADESCO_PIX_CLIENT_ID'],
+        ['bradescoPixClientSecret', 'BRADESCO_PIX_CLIENT_SECRET'],
+        ['bradescoPixKey', 'BRADESCO_PIX_KEY'],
+      ] as const;
+      const missing = required
+        .filter(([key]) => !String(settings[key] || '').trim())
+        .map(([, envName]) => envName);
+
+      if (missing.length) {
+        return reply.status(400).send({
+          success: false,
+          error: 'Configuração PIX incompleta.',
+          message: `Campos obrigatórios ausentes: ${missing.join(', ')}`,
+        });
+      }
+
+      process.env.PIX_MODE = 'real';
+      process.env.PIX_PROVIDER = 'bradesco';
+      process.env.BRADESCO_PIX_BASE_URL = String(settings.bradescoPixBaseUrl || '').trim();
+      process.env.BRADESCO_PIX_OAUTH_URL = String(settings.bradescoPixOauthUrl || '').trim();
+      process.env.BRADESCO_PIX_CLIENT_ID = String(settings.bradescoPixClientId || '').trim();
+      process.env.BRADESCO_PIX_CLIENT_SECRET = String(settings.bradescoPixClientSecret || '').trim();
+      process.env.BRADESCO_PIX_KEY = String(settings.bradescoPixKey || '').trim();
+      process.env.BRADESCO_PIX_SCOPE = String(settings.bradescoPixScope || 'cob.write cob.read').trim();
+      process.env.BRADESCO_PIX_CERT_PATH = String(settings.bradescoPixCertPath || '').trim();
+      process.env.BRADESCO_PIX_KEY_PATH = String(settings.bradescoPixKeyPath || '').trim();
+      process.env.BRADESCO_PIX_PFX_PATH = String(settings.bradescoPixPfxPath || '').trim();
+      process.env.BRADESCO_PIX_PFX_PASSPHRASE = String(settings.bradescoPixPfxPassphrase || '').trim();
+      process.env.BRADESCO_PIX_TIMEOUT_MS = String(settings.bradescoPixTimeoutMs || 15000).trim();
+      process.env.PIX_WEBHOOK_SECRET = String(settings.pixWebhookSecret || '').trim();
+
+      // Validação estrutural de configuração (constructor lança erro se incompleto)
+      // Não executa transação financeira real neste teste.
+      const provider = new BradescoPixProvider();
+      if (!provider) {
+        throw new Error('Falha ao inicializar provider PIX.');
+      }
+
+      return reply.send({
+        success: true,
+        mode: pixMode,
+        provider: pixProvider,
+        message:
+          'Configuração PIX validada. Reinicie o backend para aplicar no fluxo principal de pagamentos.',
+        requiresRestart: true,
+      });
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({
+        success: false,
+        error: 'Falha ao validar configuração PIX',
         message: (error as Error).message,
       });
     }

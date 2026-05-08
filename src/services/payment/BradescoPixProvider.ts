@@ -296,9 +296,14 @@ export class BradescoPixProvider implements IPixProvider {
   }
 
   private buildProviderTransactionId(orderId: string): string {
+    const configuredPrefix = (process.env.PIX_TXID_PREFIX || '').trim();
+    const prefix = configuredPrefix
+      .replace(/[^a-zA-Z0-9]/g, '')
+      .toLowerCase()
+      .slice(0, 10);
     const cleanedOrder = orderId.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
     const random = crypto.randomBytes(8).toString('hex');
-    const raw = `${cleanedOrder}${random}`.slice(0, 35);
+    const raw = `${prefix}${cleanedOrder}${random}`.slice(0, 35);
     return raw || crypto.randomBytes(16).toString('hex').slice(0, 35);
   }
 

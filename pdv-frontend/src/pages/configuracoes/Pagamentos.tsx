@@ -1,7 +1,7 @@
 ﻿import { useEffect, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { getPaymentMethodLabel } from '../../utils/paymentMethod';
-import { API_BASE_URL } from '../../lib/apiBase';
+import { API_BASE_URL, apiUrl } from '../../lib/apiBase';
 import { CenteredNotice } from '../../components/CenteredNotice';
 
 interface PinpadStatus {
@@ -140,7 +140,7 @@ interface PlugPagDiagnostics {
 }
 
 type Notice = { type: 'success' | 'error'; text: string } | null;
-type PagamentosTab = 'monitoramento' | 'sitefConfig' | 'plugpagConfig' | 'smartTefConfig' | 'tefAdmin' | 'conciliacao' | 'metodos';
+type PagamentosTab = 'monitoramento' | 'sitefConfig' | 'plugpagConfig' | 'smartTefConfig' | 'pixConfig' | 'tefAdmin' | 'conciliacao' | 'metodos';
 
 interface PaymentChannelSettings {
   pdvPaymentMethodsEnabled: string[];
@@ -166,6 +166,20 @@ interface PaymentChannelSettings {
   smartTefTargetValue: string;
   plugpagBridgeBaseUrl: string;
   plugpagBridgeTimeoutMs: number;
+  pixMode: 'mock' | 'real';
+  pixProvider: string;
+  pixWebhookSecret: string;
+  bradescoPixBaseUrl: string;
+  bradescoPixOauthUrl: string;
+  bradescoPixClientId: string;
+  bradescoPixClientSecret: string;
+  bradescoPixKey: string;
+  bradescoPixScope: string;
+  bradescoPixCertPath: string;
+  bradescoPixKeyPath: string;
+  bradescoPixPfxPath: string;
+  bradescoPixPfxPassphrase: string;
+  bradescoPixTimeoutMs: number;
 }
 
 const paymentMethodOptions = [
@@ -199,6 +213,20 @@ const defaultChannelSettings: PaymentChannelSettings = {
   smartTefTargetValue: '',
   plugpagBridgeBaseUrl: 'http://127.0.0.1:3051',
   plugpagBridgeTimeoutMs: 15000,
+  pixMode: 'mock',
+  pixProvider: 'mock',
+  pixWebhookSecret: '',
+  bradescoPixBaseUrl: '',
+  bradescoPixOauthUrl: '',
+  bradescoPixClientId: '',
+  bradescoPixClientSecret: '',
+  bradescoPixKey: '',
+  bradescoPixScope: 'cob.write cob.read',
+  bradescoPixCertPath: '',
+  bradescoPixKeyPath: '',
+  bradescoPixPfxPath: '',
+  bradescoPixPfxPassphrase: '',
+  bradescoPixTimeoutMs: 15000,
 };
 
 const card =
@@ -231,6 +259,7 @@ export function Pagamentos() {
   const [smartTefMonitorLoading, setSmartTefMonitorLoading] = useState(false);
   const [smartTefMonitor, setSmartTefMonitor] = useState<SmartTefRuntimeMonitor | null>(null);
   const [smartTefHistoryLoading, setSmartTefHistoryLoading] = useState(false);
+  const [pixTesting, setPixTesting] = useState(false);
   const [smartTefHistoryClearing, setSmartTefHistoryClearing] = useState(false);
   const [smartTefHistory, setSmartTefHistory] = useState<SmartTefHistoryItem[]>([]);
   const [smartTefHistoryFilters, setSmartTefHistoryFilters] = useState<SmartTefHistoryFilters>({
@@ -252,6 +281,7 @@ export function Pagamentos() {
     limit: '300',
   });
 
+  const settingsApiUrl = (path: string): string => apiUrl(`/api${path.startsWith('/') ? path : `/${path}`}`);
   const api = API_BASE_URL;
   const getErrorMessage = (error: unknown) =>
     error instanceof Error ? error.message : 'Erro inesperado';
@@ -309,7 +339,7 @@ export function Pagamentos() {
     if (!token) return;
     setMethodsLoading(true);
     try {
-      const res = await fetch(`${api}/api/settings/operational`, { headers: headers ?? undefined });
+      const res = await fetch(settingsApiUrl('/settings/operational'), { headers: headers ?? undefined });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Falha ao carregar métodos por canal');
       setChannelSettings({
@@ -361,6 +391,22 @@ export function Pagamentos() {
         plugpagBridgeTimeoutMs: Number.isFinite(Number(data?.plugpagBridgeTimeoutMs))
           ? Math.min(300000, Math.max(1000, Math.floor(Number(data?.plugpagBridgeTimeoutMs))))
           : 15000,
+        pixMode: String(data?.pixMode || 'mock').toLowerCase() === 'real' ? 'real' : 'mock',
+        pixProvider: String(data?.pixProvider || 'mock'),
+        pixWebhookSecret: String(data?.pixWebhookSecret || ''),
+        bradescoPixBaseUrl: String(data?.bradescoPixBaseUrl || ''),
+        bradescoPixOauthUrl: String(data?.bradescoPixOauthUrl || ''),
+        bradescoPixClientId: String(data?.bradescoPixClientId || ''),
+        bradescoPixClientSecret: String(data?.bradescoPixClientSecret || ''),
+        bradescoPixKey: String(data?.bradescoPixKey || ''),
+        bradescoPixScope: String(data?.bradescoPixScope || 'cob.write cob.read'),
+        bradescoPixCertPath: String(data?.bradescoPixCertPath || ''),
+        bradescoPixKeyPath: String(data?.bradescoPixKeyPath || ''),
+        bradescoPixPfxPath: String(data?.bradescoPixPfxPath || ''),
+        bradescoPixPfxPassphrase: String(data?.bradescoPixPfxPassphrase || ''),
+        bradescoPixTimeoutMs: Number.isFinite(Number(data?.bradescoPixTimeoutMs))
+          ? Math.min(300000, Math.max(1000, Math.floor(Number(data?.bradescoPixTimeoutMs))))
+          : 15000,
       });
     } catch (error: unknown) {
       notify('error', `Erro ao carregar métodos de pagamento: ${getErrorMessage(error)}`);
@@ -390,10 +436,27 @@ export function Pagamentos() {
       notify('error', 'Selecione pelo menos um metodo para o site publico.');
       return;
     }
+    const missingPixFields: string[] = [];
+    if (channelSettings.pixMode === 'real' && channelSettings.pixProvider.trim().toLowerCase() === 'bradesco') {
+      if (!channelSettings.bradescoPixBaseUrl.trim()) missingPixFields.push('Base URL');
+      if (!channelSettings.bradescoPixOauthUrl.trim()) missingPixFields.push('OAuth URL');
+      if (!channelSettings.bradescoPixClientId.trim()) missingPixFields.push('Client ID');
+      if (!channelSettings.bradescoPixClientSecret.trim()) missingPixFields.push('Client Secret');
+      if (!channelSettings.bradescoPixKey.trim()) missingPixFields.push('Chave PIX');
+      const hasCertKey = Boolean(channelSettings.bradescoPixCertPath.trim() && channelSettings.bradescoPixKeyPath.trim());
+      const hasPfx = Boolean(channelSettings.bradescoPixPfxPath.trim());
+      if (!hasCertKey && !hasPfx) {
+        missingPixFields.push('Certificados (CRT+KEY ou PFX)');
+      }
+    }
+    if (missingPixFields.length > 0) {
+      notify('error', `Preencha os campos PIX obrigatórios: ${missingPixFields.join(', ')}`);
+      return;
+    }
 
     setMethodsSaving(true);
     try {
-      const res = await fetch(`${api}/api/settings/operational`, {
+      const res = await fetch(settingsApiUrl('/settings/operational'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -423,6 +486,20 @@ export function Pagamentos() {
           smartTefTargetValue: channelSettings.smartTefTargetValue.trim(),
           plugpagBridgeBaseUrl: channelSettings.plugpagBridgeBaseUrl.trim(),
           plugpagBridgeTimeoutMs: channelSettings.plugpagBridgeTimeoutMs,
+          pixMode: channelSettings.pixMode,
+          pixProvider: channelSettings.pixProvider.trim(),
+          pixWebhookSecret: channelSettings.pixWebhookSecret.trim(),
+          bradescoPixBaseUrl: channelSettings.bradescoPixBaseUrl.trim(),
+          bradescoPixOauthUrl: channelSettings.bradescoPixOauthUrl.trim(),
+          bradescoPixClientId: channelSettings.bradescoPixClientId.trim(),
+          bradescoPixClientSecret: channelSettings.bradescoPixClientSecret.trim(),
+          bradescoPixKey: channelSettings.bradescoPixKey.trim(),
+          bradescoPixScope: channelSettings.bradescoPixScope.trim(),
+          bradescoPixCertPath: channelSettings.bradescoPixCertPath.trim(),
+          bradescoPixKeyPath: channelSettings.bradescoPixKeyPath.trim(),
+          bradescoPixPfxPath: channelSettings.bradescoPixPfxPath.trim(),
+          bradescoPixPfxPassphrase: channelSettings.bradescoPixPfxPassphrase.trim(),
+          bradescoPixTimeoutMs: channelSettings.bradescoPixTimeoutMs,
         }),
       });
       const data = await res.json().catch(() => null);
@@ -440,7 +517,8 @@ export function Pagamentos() {
 
   const applyMethodPreset = (preset: 'pix_only' | 'pix_cards' | 'recommended' | 'high_season') => {
     if (preset === 'pix_only') {
-      setChannelSettings({
+      setChannelSettings((prev) => ({
+        ...prev,
         pdvPaymentMethodsEnabled: ['PIX'],
         sitePaymentMethodsEnabled: ['PIX'],
         pdvPrintMode: 'BOTH',
@@ -452,24 +530,13 @@ export function Pagamentos() {
         pdvReceiptFontSize: 'LARGE',
         pdvTefReceiptCompact: true,
         pdvTicketSeparateJobs: true,
-        tefSitefIp: channelSettings.tefSitefIp,
-        tefSitefCodigoLoja: channelSettings.tefSitefCodigoLoja,
-        tefSitefTerminal: channelSettings.tefSitefTerminal,
-        tefSitefParametrosAdicionais: channelSettings.tefSitefParametrosAdicionais,
-        tefCliSitefDllPath: channelSettings.tefCliSitefDllPath,
-        smartTefApiBaseUrl: channelSettings.smartTefApiBaseUrl,
-        smartTefApiToken: channelSettings.smartTefApiToken,
-        smartTefTimeoutMs: channelSettings.smartTefTimeoutMs,
-        smartTefTargetMode: channelSettings.smartTefTargetMode,
-        smartTefTargetValue: channelSettings.smartTefTargetValue,
-        plugpagBridgeBaseUrl: channelSettings.plugpagBridgeBaseUrl,
-        plugpagBridgeTimeoutMs: channelSettings.plugpagBridgeTimeoutMs,
-      });
+      }));
       return;
     }
 
     if (preset === 'pix_cards') {
-      setChannelSettings({
+      setChannelSettings((prev) => ({
+        ...prev,
         pdvPaymentMethodsEnabled: ['PIX', 'CREDITO', 'DEBITO'],
         sitePaymentMethodsEnabled: ['PIX', 'CREDITO', 'DEBITO'],
         pdvPrintMode: 'BOTH',
@@ -481,24 +548,13 @@ export function Pagamentos() {
         pdvReceiptFontSize: 'LARGE',
         pdvTefReceiptCompact: true,
         pdvTicketSeparateJobs: true,
-        tefSitefIp: channelSettings.tefSitefIp,
-        tefSitefCodigoLoja: channelSettings.tefSitefCodigoLoja,
-        tefSitefTerminal: channelSettings.tefSitefTerminal,
-        tefSitefParametrosAdicionais: channelSettings.tefSitefParametrosAdicionais,
-        tefCliSitefDllPath: channelSettings.tefCliSitefDllPath,
-        smartTefApiBaseUrl: channelSettings.smartTefApiBaseUrl,
-        smartTefApiToken: channelSettings.smartTefApiToken,
-        smartTefTimeoutMs: channelSettings.smartTefTimeoutMs,
-        smartTefTargetMode: channelSettings.smartTefTargetMode,
-        smartTefTargetValue: channelSettings.smartTefTargetValue,
-        plugpagBridgeBaseUrl: channelSettings.plugpagBridgeBaseUrl,
-        plugpagBridgeTimeoutMs: channelSettings.plugpagBridgeTimeoutMs,
-      });
+      }));
       return;
     }
 
     if (preset === 'high_season') {
-      setChannelSettings({
+      setChannelSettings((prev) => ({
+        ...prev,
         pdvPaymentMethodsEnabled: ['PIX', 'DINHEIRO', 'CREDITO', 'DEBITO'],
         sitePaymentMethodsEnabled: ['PIX', 'CREDITO', 'DEBITO'],
         pdvPrintMode: 'BOTH',
@@ -510,19 +566,7 @@ export function Pagamentos() {
         pdvReceiptFontSize: 'LARGE',
         pdvTefReceiptCompact: true,
         pdvTicketSeparateJobs: true,
-        tefSitefIp: channelSettings.tefSitefIp,
-        tefSitefCodigoLoja: channelSettings.tefSitefCodigoLoja,
-        tefSitefTerminal: channelSettings.tefSitefTerminal,
-        tefSitefParametrosAdicionais: channelSettings.tefSitefParametrosAdicionais,
-        tefCliSitefDllPath: channelSettings.tefCliSitefDllPath,
-        smartTefApiBaseUrl: channelSettings.smartTefApiBaseUrl,
-        smartTefApiToken: channelSettings.smartTefApiToken,
-        smartTefTimeoutMs: channelSettings.smartTefTimeoutMs,
-        smartTefTargetMode: channelSettings.smartTefTargetMode,
-        smartTefTargetValue: channelSettings.smartTefTargetValue,
-        plugpagBridgeBaseUrl: channelSettings.plugpagBridgeBaseUrl,
-        plugpagBridgeTimeoutMs: channelSettings.plugpagBridgeTimeoutMs,
-      });
+      }));
       return;
     }
 
@@ -603,7 +647,7 @@ export function Pagamentos() {
 
     setSitefTesting(true);
     try {
-      const res = await fetch(`${api}/api/settings/operational/tef/sitef/test`, {
+      const res = await fetch(settingsApiUrl('/settings/operational/tef/sitef/test'), {
         method: 'POST',
         headers: headers ?? undefined,
       });
@@ -627,7 +671,7 @@ export function Pagamentos() {
 
     setSmartTefTesting(true);
     try {
-      const res = await fetch(`${api}/api/settings/operational/tef/smarttef/test`, {
+      const res = await fetch(settingsApiUrl('/settings/operational/tef/smarttef/test'), {
         method: 'POST',
         headers: headers ?? undefined,
       });
@@ -653,7 +697,7 @@ export function Pagamentos() {
 
     setPlugPagTesting(true);
     try {
-      const res = await fetch(`${api}/api/settings/operational/tef/plugpag/test`, {
+      const res = await fetch(settingsApiUrl('/settings/operational/tef/plugpag/test'), {
         method: 'POST',
         headers: headers ?? undefined,
       });
@@ -669,6 +713,47 @@ export function Pagamentos() {
     }
   };
 
+  const testPixConfiguration = async () => {
+    if (!token) {
+      notify('error', 'Sessão expirada. Faça login novamente.');
+      return;
+    }
+    const missingPixFields: string[] = [];
+    if (channelSettings.pixMode === 'real' && channelSettings.pixProvider.trim().toLowerCase() === 'bradesco') {
+      if (!channelSettings.bradescoPixBaseUrl.trim()) missingPixFields.push('Base URL');
+      if (!channelSettings.bradescoPixOauthUrl.trim()) missingPixFields.push('OAuth URL');
+      if (!channelSettings.bradescoPixClientId.trim()) missingPixFields.push('Client ID');
+      if (!channelSettings.bradescoPixClientSecret.trim()) missingPixFields.push('Client Secret');
+      if (!channelSettings.bradescoPixKey.trim()) missingPixFields.push('Chave PIX');
+      const hasCertKey = Boolean(channelSettings.bradescoPixCertPath.trim() && channelSettings.bradescoPixKeyPath.trim());
+      const hasPfx = Boolean(channelSettings.bradescoPixPfxPath.trim());
+      if (!hasCertKey && !hasPfx) {
+        missingPixFields.push('Certificados (CRT+KEY ou PFX)');
+      }
+    }
+    if (missingPixFields.length > 0) {
+      notify('error', `Preencha os campos PIX obrigatórios: ${missingPixFields.join(', ')}`);
+      return;
+    }
+
+    setPixTesting(true);
+    try {
+      const res = await fetch(settingsApiUrl('/settings/operational/pix/test'), {
+        method: 'POST',
+        headers: headers ?? undefined,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.message || data?.error || 'Falha ao validar configuração PIX');
+      }
+      notify('success', data?.message || 'Configuração PIX validada.');
+    } catch (error: unknown) {
+      notify('error', `Erro no teste PIX: ${getErrorMessage(error)}`);
+    } finally {
+      setPixTesting(false);
+    }
+  };
+
   const runPlugPagDiagnostics = async () => {
     if (!token) {
       notify('error', 'Sessão expirada. Faça login novamente.');
@@ -677,7 +762,7 @@ export function Pagamentos() {
 
     setPlugPagDiagnosticsLoading(true);
     try {
-      const res = await fetch(`${api}/api/settings/operational/tef/plugpag/diagnostics`, {
+      const res = await fetch(settingsApiUrl('/settings/operational/tef/plugpag/diagnostics'), {
         method: 'POST',
         headers: headers ?? undefined,
       });
@@ -702,7 +787,7 @@ export function Pagamentos() {
 
     setSmartTefMonitorLoading(true);
     try {
-      const res = await fetch(`${api}/api/settings/operational/tef/smarttef/runtime`, {
+      const res = await fetch(settingsApiUrl('/settings/operational/tef/smarttef/runtime'), {
         headers: headers ?? undefined,
       });
       const data = await res.json().catch(() => null);
@@ -752,7 +837,7 @@ export function Pagamentos() {
 
     setSmartTefHistoryLoading(true);
     try {
-      const res = await fetch(`${api}/api/settings/operational/tef/smarttef/logs`, {
+      const res = await fetch(settingsApiUrl('/settings/operational/tef/smarttef/logs'), {
         headers: headers ?? undefined,
       });
       const data = await res.json().catch(() => null);
@@ -778,7 +863,7 @@ export function Pagamentos() {
 
     setSmartTefHistoryClearing(true);
     try {
-      const res = await fetch(`${api}/api/settings/operational/tef/smarttef/logs`, {
+      const res = await fetch(settingsApiUrl('/settings/operational/tef/smarttef/logs'), {
         method: 'DELETE',
         headers: headers ?? undefined,
       });
@@ -978,6 +1063,7 @@ export function Pagamentos() {
             { id: 'sitefConfig', label: 'SiTef / CliSiTef' },
             { id: 'plugpagConfig', label: 'PlugPag Windows' },
             { id: 'smartTefConfig', label: 'Smart TEF' },
+            { id: 'pixConfig', label: 'PIX (API)' },
             { id: 'tefAdmin', label: 'A\u00e7\u00f5es TEF' },
             { id: 'conciliacao', label: 'Concilia\u00e7\u00e3o' },
             { id: 'metodos', label: 'Esp\u00e9cies por Canal' },
@@ -1527,6 +1613,143 @@ export function Pagamentos() {
           )}
         </div>
       </section>
+      )}
+
+      {activeTab === 'pixConfig' && (
+        <section className={card}>
+          <h2 className="text-lg font-semibold text-gray-800">Configuração PIX (API)</h2>
+          <p className="text-sm text-gray-600">
+            Configure o provedor PIX real para cobrança, confirmação e estorno financeiro no banco.
+          </p>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className={label}>Modo PIX</label>
+              <select
+                className={input}
+                value={channelSettings.pixMode}
+                onChange={(e) =>
+                  setChannelSettings((prev) => ({
+                    ...prev,
+                    pixMode: e.target.value === 'real' ? 'real' : 'mock',
+                  }))
+                }
+              >
+                <option value="mock">Mock (simulado)</option>
+                <option value="real">Real (banco)</option>
+              </select>
+            </div>
+            <div>
+              <label className={label}>Provedor PIX</label>
+              <select
+                className={input}
+                value={channelSettings.pixProvider}
+                onChange={(e) =>
+                  setChannelSettings((prev) => ({
+                    ...prev,
+                    pixProvider: e.target.value,
+                  }))
+                }
+              >
+                <option value="mock">Mock</option>
+                <option value="bradesco">Bradesco</option>
+              </select>
+            </div>
+            <div className="md:col-span-2">
+              <label className={label}>Segredo do webhook PIX</label>
+              <input
+                className={input}
+                type="password"
+                value={channelSettings.pixWebhookSecret}
+                onChange={(e) =>
+                  setChannelSettings((prev) => ({ ...prev, pixWebhookSecret: e.target.value }))
+                }
+                placeholder="x-pix-signature secret"
+              />
+            </div>
+          </div>
+
+          <h3 className="text-base font-semibold text-gray-800 mt-2">Credenciais Bradesco</h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className={label}>Base URL</label>
+              <input className={input} value={channelSettings.bradescoPixBaseUrl} onChange={(e) => setChannelSettings((prev) => ({ ...prev, bradescoPixBaseUrl: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>OAuth URL</label>
+              <input className={input} value={channelSettings.bradescoPixOauthUrl} onChange={(e) => setChannelSettings((prev) => ({ ...prev, bradescoPixOauthUrl: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>Client ID</label>
+              <input className={input} value={channelSettings.bradescoPixClientId} onChange={(e) => setChannelSettings((prev) => ({ ...prev, bradescoPixClientId: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>Client Secret</label>
+              <input type="password" className={input} value={channelSettings.bradescoPixClientSecret} onChange={(e) => setChannelSettings((prev) => ({ ...prev, bradescoPixClientSecret: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>Chave PIX</label>
+              <input className={input} value={channelSettings.bradescoPixKey} onChange={(e) => setChannelSettings((prev) => ({ ...prev, bradescoPixKey: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>Scope</label>
+              <input className={input} value={channelSettings.bradescoPixScope} onChange={(e) => setChannelSettings((prev) => ({ ...prev, bradescoPixScope: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>Cert Path (opcional)</label>
+              <input className={input} value={channelSettings.bradescoPixCertPath} onChange={(e) => setChannelSettings((prev) => ({ ...prev, bradescoPixCertPath: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>Key Path (opcional)</label>
+              <input className={input} value={channelSettings.bradescoPixKeyPath} onChange={(e) => setChannelSettings((prev) => ({ ...prev, bradescoPixKeyPath: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>PFX Path (opcional)</label>
+              <input className={input} value={channelSettings.bradescoPixPfxPath} onChange={(e) => setChannelSettings((prev) => ({ ...prev, bradescoPixPfxPath: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>PFX Passphrase (opcional)</label>
+              <input type="password" className={input} value={channelSettings.bradescoPixPfxPassphrase} onChange={(e) => setChannelSettings((prev) => ({ ...prev, bradescoPixPfxPassphrase: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>Timeout (ms)</label>
+              <input
+                type="number"
+                min={1000}
+                max={300000}
+                className={input}
+                value={channelSettings.bradescoPixTimeoutMs}
+                onChange={(e) =>
+                  setChannelSettings((prev) => ({
+                    ...prev,
+                    bradescoPixTimeoutMs: Math.min(300000, Math.max(1000, Number(e.target.value) || 15000)),
+                  }))
+                }
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-3">
+            <button
+              onClick={savePaymentChannelSettings}
+              disabled={methodsSaving}
+              className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 disabled:opacity-60"
+            >
+              {methodsSaving ? 'Salvando...' : 'Salvar configuração PIX'}
+            </button>
+            <button
+              onClick={testPixConfiguration}
+              disabled={pixTesting}
+              className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 text-sm font-semibold hover:bg-slate-50 disabled:opacity-60"
+            >
+              {pixTesting ? 'Validando...' : 'Testar configuração PIX'}
+            </button>
+          </div>
+
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+            Após salvar e validar em modo real, reinicie o backend para aplicar o provider PIX no fluxo principal.
+          </div>
+        </section>
       )}
 
       {activeTab === 'sitefConfig' && (

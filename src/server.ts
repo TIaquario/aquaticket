@@ -25,7 +25,7 @@ import { reportsAdvancedService } from './services/ReportsAdvancedService';
 import { ticketConfigService } from './services/TicketConfigService';
 import { queuesMonitorService } from './services/QueuesMonitorService';
 import { ecommerceService } from './services/EcommerceService';
-import { PaymentService } from './services/payment/PaymentService';
+import { applyPixOperationalSettings, PaymentService } from './services/payment/PaymentService';
 import { PaymentMethod, PaymentStatus } from './services/payment/PaymentGateway';
 import { pinpadService } from './services/hardware/PinpadService';
 import { catracaService } from './services/hardware/CatracaService';
@@ -51,7 +51,7 @@ const accessControl = new AccessControlEngine();
 const redis = new Redis({ host: 'localhost', port: 6379 });
 const paymentService = new PaymentService();
 const catracaStatus = catracaService.getStatus();
-const pixWebhookSecret = process.env.PIX_WEBHOOK_SECRET?.trim() || '';
+const getPixWebhookSecret = (): string => process.env.PIX_WEBHOOK_SECRET?.trim() || '';
 
 server.log.info(
   {
@@ -394,6 +394,7 @@ const ensureTicketCategoriesTable = async () => {
 };
 
 const verifyPixWebhookSignature = (body: unknown, signature?: string): boolean => {
+  const pixWebhookSecret = getPixWebhookSecret();
   if (!pixWebhookSecret) return true;
   if (!signature) return false;
   const expected = crypto
@@ -3096,6 +3097,148 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
       },
     });
     server.log.error({ error, orderId: id }, 'Erro ao cancelar pedido');
+    return reply.status(400).send({ error: (error as Error).message });
+  }
+});
+
+// POST /orders/:id/refund/retry - Reprocessar estornos financeiros pendentes (PIX/Cartão)
+server.post('/orders/:id/refund/retry', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const { id } = request.params as { id: string };
+  const { adminPassword } = request.body as { adminPassword?: string };
+
+  const canCancelOrder = await hasOperationalPermission(
+    request.user!.userId,
+    request.user!.role as 'ADMIN' | 'CASHIER' | 'GATE',
+    'pdv.cancel.order'
+  );
+  if (!canCancelOrder) {
+    return reply.status(403).send({ error: 'Perfil sem permissao para reprocessar estorno.' });
+  }
+
+  if (!adminPassword || !adminPassword.trim()) {
+    return reply.status(400).send({ error: 'Senha gerencial obrigatoria para reprocessar estorno' });
+  }
+
+  const admin = await AuthService.verifyActiveAdminPassword(adminPassword.trim());
+  if (!admin) {
+    return reply.status(422).send({ error: 'Senha gerencial invalida' });
+  }
+
+  try {
+    const order = await prisma.order.findUnique({
+      where: { id },
+      include: {
+        Transaction: true,
+      },
+    });
+
+    if (!order) {
+      return reply.status(404).send({ error: 'Pedido nao encontrado' });
+    }
+
+    const pendingTx = (order.Transaction || []).filter((tx) => {
+      const fiscalData =
+        tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>)
+          : {};
+      const refundStatus = String(fiscalData.refundStatus || '').toUpperCase();
+      return refundStatus === 'REFUND_PENDING';
+    });
+
+    if (!pendingTx.length) {
+      return reply.status(200).send({
+        message: 'Nao ha estorno pendente para este pedido.',
+        financialSync: [],
+      });
+    }
+
+    const financialSync: Array<{
+      transactionId: string;
+      paymentMethod: string;
+      paymentTransactionId: string | null;
+      status: 'CANCELED' | 'REFUND_PENDING';
+      message: string;
+    }> = [];
+
+    for (const tx of pendingTx) {
+      const paymentMethod = String(tx.paymentMethod || '').toUpperCase();
+      const paymentTransactionId = extractPaymentTransactionId(tx.fiscalData);
+      const isTefMethod =
+        paymentMethod === 'CREDITO' ||
+        paymentMethod === 'CREDIT' ||
+        paymentMethod === 'DEBITO' ||
+        paymentMethod === 'DEBIT';
+
+      if (!paymentTransactionId) {
+        financialSync.push({
+          transactionId: tx.id,
+          paymentMethod,
+          paymentTransactionId: null,
+          status: 'REFUND_PENDING',
+          message: 'Sem referencia financeira para reprocessar estorno.',
+        });
+        continue;
+      }
+
+      try {
+        let cancelResponse;
+        if (isTefMethod && paymentTransactionId.startsWith('tef_')) {
+          cancelResponse = await paymentService.administrativeCancel(paymentTransactionId, adminPassword.trim());
+        } else {
+          cancelResponse = await paymentService.cancelPayment({
+            transactionId: paymentTransactionId,
+            orderId: id,
+            reason: `Reprocessamento de estorno | aprovado_por_admin:${admin.id}`,
+          });
+        }
+
+        const nextStatus: 'CANCELED' | 'REFUND_PENDING' = cancelResponse.success ? 'CANCELED' : 'REFUND_PENDING';
+        financialSync.push({
+          transactionId: tx.id,
+          paymentMethod,
+          paymentTransactionId,
+          status: nextStatus,
+          message: String(cancelResponse.message || '').trim() || 'Reprocessamento executado.',
+        });
+      } catch (error) {
+        financialSync.push({
+          transactionId: tx.id,
+          paymentMethod,
+          paymentTransactionId,
+          status: 'REFUND_PENDING',
+          message: `Falha ao reprocessar: ${(error as Error).message}`,
+        });
+      }
+    }
+
+    for (const tx of pendingTx) {
+      const fiscalData =
+        tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>)
+          : {};
+      const sync = financialSync.find((entry) => entry.transactionId === tx.id);
+      if (!sync) continue;
+      await prisma.transaction.update({
+        where: { id: tx.id },
+        data: {
+          status: sync.status,
+          fiscalData: {
+            ...fiscalData,
+            refundStatus: sync.status,
+            refundAt: new Date().toISOString(),
+            refundMessage: sync.message,
+            refundRetriedAt: new Date().toISOString(),
+          } as any,
+        },
+      });
+    }
+
+    return reply.status(200).send({
+      message: 'Reprocessamento de estorno concluido.',
+      financialSync,
+    });
+  } catch (error) {
+    server.log.error({ error, orderId: id }, 'Erro ao reprocessar estorno');
     return reply.status(400).send({ error: (error as Error).message });
   }
 });
@@ -10081,6 +10224,20 @@ server.post('/payment/pix/webhook', async (request, reply) => {
       return reply.status(400).send({ error: 'transactionId nao informado no webhook PIX' });
     }
 
+    const txidPrefix = (process.env.PIX_TXID_PREFIX || '').trim().toLowerCase();
+    if (txidPrefix) {
+      const normalizedTxid = transactionId.startsWith('pix_')
+        ? transactionId.slice(4).toLowerCase()
+        : transactionId.toLowerCase();
+      if (!normalizedTxid.startsWith(txidPrefix)) {
+        return reply.status(200).send({
+          success: true,
+          ignored: true,
+          reason: `Webhook de outro ambiente (prefixo esperado: ${txidPrefix})`,
+        });
+      }
+    }
+
     const normalizedStatus = (body.status || 'APPROVED').toUpperCase();
     if (normalizedStatus !== 'APPROVED' && normalizedStatus !== 'PAID' && normalizedStatus !== 'AUTHORIZED') {
       return reply.status(200).send({
@@ -11948,6 +12105,8 @@ const start = async () => {
     applyCliSitefOperationalSettings(operationalSettings as Record<string, unknown>);
     applySmartTefOperationalSettings(operationalSettings as Record<string, unknown>);
     applyPlugPagBridgeOperationalSettings(operationalSettings as Record<string, unknown>);
+    applyPixOperationalSettings(operationalSettings as Record<string, unknown>);
+    paymentService.refreshPixProviderFromEnv();
     scheduleDailyDreSnapshot();
     await ensureVisitorsCounterCurrentDay();
     await server.listen({ host, port });
