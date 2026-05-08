@@ -1000,6 +1000,9 @@ export function applyPixOperationalSettings(settings: Record<string, unknown> | 
   process.env.BRADESCO_PIX_CLIENT_SECRET = String(settings.bradescoPixClientSecret || process.env.BRADESCO_PIX_CLIENT_SECRET || '').trim();
   process.env.BRADESCO_PIX_KEY = String(settings.bradescoPixKey || process.env.BRADESCO_PIX_KEY || '').trim();
   process.env.BRADESCO_PIX_SCOPE = String(settings.bradescoPixScope || process.env.BRADESCO_PIX_SCOPE || 'cob.write cob.read').trim();
+  process.env.BRADESCO_PIX_DEVELOPMENT_KEY = String(
+    settings.bradescoPixDevelopmentKey || process.env.BRADESCO_PIX_DEVELOPMENT_KEY || ''
+  ).trim();
   process.env.BRADESCO_PIX_CERT_PATH = String(settings.bradescoPixCertPath || process.env.BRADESCO_PIX_CERT_PATH || '').trim();
   process.env.BRADESCO_PIX_KEY_PATH = String(settings.bradescoPixKeyPath || process.env.BRADESCO_PIX_KEY_PATH || '').trim();
   process.env.BRADESCO_PIX_PFX_PATH = String(settings.bradescoPixPfxPath || process.env.BRADESCO_PIX_PFX_PATH || '').trim();

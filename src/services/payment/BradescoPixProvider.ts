@@ -52,6 +52,9 @@ export class BradescoPixProvider implements IPixProvider {
   private readonly clientSecret = (process.env.BRADESCO_PIX_CLIENT_SECRET || '').trim();
   private readonly pixKey = (process.env.BRADESCO_PIX_KEY || '').trim();
   private readonly scope = (process.env.BRADESCO_PIX_SCOPE || 'cob.write cob.read').trim();
+  private readonly developmentKey = (process.env.BRADESCO_PIX_DEVELOPMENT_KEY || '').trim();
+  private readonly developmentKeyHeaderName = (process.env.BRADESCO_PIX_DEVELOPMENT_KEY_HEADER || 'x-developer-application-key').trim();
+  private readonly developmentKeyQueryName = (process.env.BRADESCO_PIX_DEVELOPMENT_KEY_QUERY || '').trim();
   private readonly createChargePath = (process.env.BRADESCO_PIX_CREATE_CHARGE_PATH || '/v2/cob').trim();
   private readonly createChargeMethod = ((process.env.BRADESCO_PIX_CREATE_CHARGE_METHOD || 'PUT').trim().toUpperCase() as HttpMethod);
   private readonly queryChargePath = (process.env.BRADESCO_PIX_QUERY_CHARGE_PATH || '/v2/cob').trim();
@@ -335,19 +338,20 @@ export class BradescoPixProvider implements IPixProvider {
     // 3) basic auth sem scope
     // 4) basic auth com scope (quando configurado)
     const authHeader = Buffer.from(`${this.clientId}:${this.clientSecret}`).toString('base64');
+    const developmentHeaders = this.buildDevelopmentKeyHeaders();
     const attempts: Array<{
       headers: Record<string, string>;
       body: string;
     }> = [
       {
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...developmentHeaders },
         body: buildTokenBody(true, false),
       },
     ];
 
     if (this.scope) {
       attempts.push({
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...developmentHeaders },
         body: buildTokenBody(true, true),
       });
     }
@@ -356,6 +360,7 @@ export class BradescoPixProvider implements IPixProvider {
       headers: {
         Authorization: `Basic ${authHeader}`,
         'Content-Type': 'application/x-www-form-urlencoded',
+        ...developmentHeaders,
       },
       body: buildTokenBody(false, false),
     });
@@ -365,6 +370,7 @@ export class BradescoPixProvider implements IPixProvider {
         headers: {
           Authorization: `Basic ${authHeader}`,
           'Content-Type': 'application/x-www-form-urlencoded',
+          ...developmentHeaders,
         },
         body: buildTokenBody(false, true),
       });
@@ -408,7 +414,16 @@ export class BradescoPixProvider implements IPixProvider {
     }
     const normalizedPath = this.oauthPath.startsWith('/') ? this.oauthPath : `/${this.oauthPath}`;
     url.pathname = normalizedPath;
+    if (this.developmentKey && this.developmentKeyQueryName) {
+      url.searchParams.set(this.developmentKeyQueryName, this.developmentKey);
+    }
     return url.toString();
+  }
+
+  private buildDevelopmentKeyHeaders(): Record<string, string> {
+    if (!this.developmentKey) return {};
+    const headerName = this.developmentKeyHeaderName || 'x-developer-application-key';
+    return { [headerName]: this.developmentKey };
   }
 
   private getTlsOptions(): https.RequestOptions {
@@ -449,6 +464,7 @@ export class BradescoPixProvider implements IPixProvider {
 
     const requestHeaders: Record<string, string> = {
       Accept: 'application/json',
+      ...this.buildDevelopmentKeyHeaders(),
       ...headers,
     };
 

@@ -92,6 +92,7 @@ interface OperationalSettingsInput {
     bradescoPixClientSecret?: string;
     bradescoPixKey?: string;
     bradescoPixScope?: string;
+    bradescoPixDevelopmentKey?: string;
     bradescoPixCertPath?: string;
     bradescoPixKeyPath?: string;
     bradescoPixPfxPath?: string;
@@ -395,6 +396,10 @@ export class SettingsService {
     `);
     await prisma.$executeRawUnsafe(`
       ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS bradesco_pix_development_key TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
       ADD COLUMN IF NOT EXISTS bradesco_pix_cert_path TEXT NOT NULL DEFAULT ''
     `);
     await prisma.$executeRawUnsafe(`
@@ -602,13 +607,14 @@ export class SettingsService {
       bradesco_pix_client_secret: unknown;
       bradesco_pix_key: unknown;
       bradesco_pix_scope: unknown;
+      bradesco_pix_development_key: unknown;
       bradesco_pix_cert_path: unknown;
       bradesco_pix_key_path: unknown;
       bradesco_pix_pfx_path: unknown;
       bradesco_pix_pfx_passphrase: unknown;
       bradesco_pix_timeout_ms: unknown;
     }>>(
-      `SELECT blocked_dates_pdv, blocked_dates_site, pdv_payment_methods_enabled, site_payment_methods_enabled, pdv_print_mode, pdv_receipt_copies, pdv_ticket_copies, pdv_pix_receipt_copies, pdv_tef_receipt_copies, pdv_allow_single_electronic_copy, pdv_receipt_font_size, pdv_tef_receipt_compact, pdv_ticket_separate_jobs, tef_sitef_ip, tef_sitef_codigo_loja, tef_sitef_terminal, tef_sitef_parametros_adicionais, tef_clisitef_dll_path, smart_tef_api_base_url, smart_tef_api_token, smart_tef_timeout_ms, smart_tef_target_mode, smart_tef_target_value, plugpag_bridge_base_url, plugpag_bridge_timeout_ms, pix_mode, pix_provider, pix_webhook_secret, bradesco_pix_base_url, bradesco_pix_oauth_url, bradesco_pix_client_id, bradesco_pix_client_secret, bradesco_pix_key, bradesco_pix_scope, bradesco_pix_cert_path, bradesco_pix_key_path, bradesco_pix_pfx_path, bradesco_pix_pfx_passphrase, bradesco_pix_timeout_ms
+      `SELECT blocked_dates_pdv, blocked_dates_site, pdv_payment_methods_enabled, site_payment_methods_enabled, pdv_print_mode, pdv_receipt_copies, pdv_ticket_copies, pdv_pix_receipt_copies, pdv_tef_receipt_copies, pdv_allow_single_electronic_copy, pdv_receipt_font_size, pdv_tef_receipt_compact, pdv_ticket_separate_jobs, tef_sitef_ip, tef_sitef_codigo_loja, tef_sitef_terminal, tef_sitef_parametros_adicionais, tef_clisitef_dll_path, smart_tef_api_base_url, smart_tef_api_token, smart_tef_timeout_ms, smart_tef_target_mode, smart_tef_target_value, plugpag_bridge_base_url, plugpag_bridge_timeout_ms, pix_mode, pix_provider, pix_webhook_secret, bradesco_pix_base_url, bradesco_pix_oauth_url, bradesco_pix_client_id, bradesco_pix_client_secret, bradesco_pix_key, bradesco_pix_scope, bradesco_pix_development_key, bradesco_pix_cert_path, bradesco_pix_key_path, bradesco_pix_pfx_path, bradesco_pix_pfx_passphrase, bradesco_pix_timeout_ms
        FROM "OperationalSettings" WHERE id = $1 LIMIT 1`,
       settings.id
     );
@@ -647,6 +653,7 @@ export class SettingsService {
       bradesco_pix_client_secret: '',
       bradesco_pix_key: '',
       bradesco_pix_scope: 'cob.write cob.read',
+      bradesco_pix_development_key: '',
       bradesco_pix_cert_path: '',
       bradesco_pix_key_path: '',
       bradesco_pix_pfx_path: '',
@@ -692,6 +699,7 @@ export class SettingsService {
       bradescoPixClientSecret: String(blocked.bradesco_pix_client_secret || ''),
       bradescoPixKey: String(blocked.bradesco_pix_key || ''),
       bradescoPixScope: String(blocked.bradesco_pix_scope || 'cob.write cob.read'),
+      bradescoPixDevelopmentKey: String(blocked.bradesco_pix_development_key || ''),
       bradescoPixCertPath: String(blocked.bradesco_pix_cert_path || ''),
       bradescoPixKeyPath: String(blocked.bradesco_pix_key_path || ''),
       bradescoPixPfxPath: String(blocked.bradesco_pix_pfx_path || ''),
@@ -747,6 +755,7 @@ export class SettingsService {
       bradescoPixClientSecret: _bradescoPixClientSecret,
       bradescoPixKey: _bradescoPixKey,
       bradescoPixScope: _bradescoPixScope,
+      bradescoPixDevelopmentKey: _bradescoPixDevelopmentKey,
       bradescoPixCertPath: _bradescoPixCertPath,
       bradescoPixKeyPath: _bradescoPixKeyPath,
       bradescoPixPfxPath: _bradescoPixPfxPath,
@@ -810,6 +819,10 @@ export class SettingsService {
     );
     const normalizedBradescoPixKey = SettingsService.normalizeOptionalText(data.bradescoPixKey, 512);
     const normalizedBradescoPixScope = SettingsService.normalizeOptionalText(data.bradescoPixScope, 512);
+    const normalizedBradescoPixDevelopmentKey = SettingsService.normalizeOptionalText(
+      data.bradescoPixDevelopmentKey,
+      1024
+    );
     const normalizedBradescoPixCertPath = SettingsService.normalizeOptionalText(data.bradescoPixCertPath, 1024);
     const normalizedBradescoPixKeyPath = SettingsService.normalizeOptionalText(data.bradescoPixKeyPath, 1024);
     const normalizedBradescoPixPfxPath = SettingsService.normalizeOptionalText(data.bradescoPixPfxPath, 1024);
@@ -947,12 +960,13 @@ export class SettingsService {
            bradesco_pix_client_secret = $7::text,
            bradesco_pix_key = $8::text,
            bradesco_pix_scope = $9::text,
-           bradesco_pix_cert_path = $10::text,
-           bradesco_pix_key_path = $11::text,
-           bradesco_pix_pfx_path = $12::text,
-           bradesco_pix_pfx_passphrase = $13::text,
-           bradesco_pix_timeout_ms = $14::integer
-       WHERE id = $15`,
+           bradesco_pix_development_key = $10::text,
+           bradesco_pix_cert_path = $11::text,
+           bradesco_pix_key_path = $12::text,
+           bradesco_pix_pfx_path = $13::text,
+           bradesco_pix_pfx_passphrase = $14::text,
+           bradesco_pix_timeout_ms = $15::integer
+       WHERE id = $16`,
       normalizedPixMode,
       normalizedPixProvider || 'mock',
       normalizedPixWebhookSecret ?? '',
@@ -962,6 +976,7 @@ export class SettingsService {
       normalizedBradescoPixClientSecret ?? '',
       normalizedBradescoPixKey ?? '',
       normalizedBradescoPixScope ?? 'cob.write cob.read',
+      normalizedBradescoPixDevelopmentKey ?? '',
       normalizedBradescoPixCertPath ?? '',
       normalizedBradescoPixKeyPath ?? '',
       normalizedBradescoPixPfxPath ?? '',

@@ -175,6 +175,7 @@ interface PaymentChannelSettings {
   bradescoPixClientSecret: string;
   bradescoPixKey: string;
   bradescoPixScope: string;
+  bradescoPixDevelopmentKey: string;
   bradescoPixCertPath: string;
   bradescoPixKeyPath: string;
   bradescoPixPfxPath: string;
@@ -222,6 +223,7 @@ const defaultChannelSettings: PaymentChannelSettings = {
   bradescoPixClientSecret: '',
   bradescoPixKey: '',
   bradescoPixScope: 'cob.write cob.read',
+  bradescoPixDevelopmentKey: '',
   bradescoPixCertPath: '',
   bradescoPixKeyPath: '',
   bradescoPixPfxPath: '',
@@ -260,6 +262,7 @@ export function Pagamentos() {
   const [smartTefMonitor, setSmartTefMonitor] = useState<SmartTefRuntimeMonitor | null>(null);
   const [smartTefHistoryLoading, setSmartTefHistoryLoading] = useState(false);
   const [pixTesting, setPixTesting] = useState(false);
+  const [pixInspectingCert, setPixInspectingCert] = useState(false);
   const [pixUploading, setPixUploading] = useState<'pfx' | 'cert' | 'key' | null>(null);
   const [smartTefHistoryClearing, setSmartTefHistoryClearing] = useState(false);
   const [smartTefHistory, setSmartTefHistory] = useState<SmartTefHistoryItem[]>([]);
@@ -401,6 +404,7 @@ export function Pagamentos() {
         bradescoPixClientSecret: String(data?.bradescoPixClientSecret || ''),
         bradescoPixKey: String(data?.bradescoPixKey || ''),
         bradescoPixScope: String(data?.bradescoPixScope || 'cob.write cob.read'),
+        bradescoPixDevelopmentKey: String(data?.bradescoPixDevelopmentKey || ''),
         bradescoPixCertPath: String(data?.bradescoPixCertPath || ''),
         bradescoPixKeyPath: String(data?.bradescoPixKeyPath || ''),
         bradescoPixPfxPath: String(data?.bradescoPixPfxPath || ''),
@@ -444,6 +448,7 @@ export function Pagamentos() {
       if (!channelSettings.bradescoPixClientId.trim()) missingPixFields.push('Client ID');
       if (!channelSettings.bradescoPixClientSecret.trim()) missingPixFields.push('Client Secret');
       if (!channelSettings.bradescoPixKey.trim()) missingPixFields.push('Chave PIX');
+      if (!channelSettings.bradescoPixDevelopmentKey.trim()) missingPixFields.push('Development Key');
       const hasCertKey = Boolean(channelSettings.bradescoPixCertPath.trim() && channelSettings.bradescoPixKeyPath.trim());
       const hasPfx = Boolean(channelSettings.bradescoPixPfxPath.trim());
       if (!hasCertKey && !hasPfx) {
@@ -496,6 +501,7 @@ export function Pagamentos() {
           bradescoPixClientSecret: channelSettings.bradescoPixClientSecret.trim(),
           bradescoPixKey: channelSettings.bradescoPixKey.trim(),
           bradescoPixScope: channelSettings.bradescoPixScope.trim(),
+          bradescoPixDevelopmentKey: channelSettings.bradescoPixDevelopmentKey.trim(),
           bradescoPixCertPath: channelSettings.bradescoPixCertPath.trim(),
           bradescoPixKeyPath: channelSettings.bradescoPixKeyPath.trim(),
           bradescoPixPfxPath: channelSettings.bradescoPixPfxPath.trim(),
@@ -726,6 +732,7 @@ export function Pagamentos() {
       if (!channelSettings.bradescoPixClientId.trim()) missingPixFields.push('Client ID');
       if (!channelSettings.bradescoPixClientSecret.trim()) missingPixFields.push('Client Secret');
       if (!channelSettings.bradescoPixKey.trim()) missingPixFields.push('Chave PIX');
+      if (!channelSettings.bradescoPixDevelopmentKey.trim()) missingPixFields.push('Development Key');
       const hasCertKey = Boolean(channelSettings.bradescoPixCertPath.trim() && channelSettings.bradescoPixKeyPath.trim());
       const hasPfx = Boolean(channelSettings.bradescoPixPfxPath.trim());
       if (!hasCertKey && !hasPfx) {
@@ -792,6 +799,29 @@ export function Pagamentos() {
       notify('error', `Erro no upload do certificado PIX: ${getErrorMessage(error)}`);
     } finally {
       setPixUploading(null);
+    }
+  };
+
+  const inspectPixCertificate = async () => {
+    if (!token) {
+      notify('error', 'Sessão expirada. Faça login novamente.');
+      return;
+    }
+    setPixInspectingCert(true);
+    try {
+      const res = await fetch(settingsApiUrl('/settings/operational/pix/certificate/inspect'), {
+        method: 'POST',
+        headers: headers ?? undefined,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.message || data?.error || 'Falha na inspeção do certificado PIX');
+      }
+      notify('success', data?.message || 'Certificado PIX validado com sucesso.');
+    } catch (error: unknown) {
+      notify('error', `Erro na inspeção do certificado PIX: ${getErrorMessage(error)}`);
+    } finally {
+      setPixInspectingCert(false);
     }
   };
 
@@ -1737,6 +1767,15 @@ export function Pagamentos() {
               <input className={input} value={channelSettings.bradescoPixScope} onChange={(e) => setChannelSettings((prev) => ({ ...prev, bradescoPixScope: e.target.value }))} />
             </div>
             <div>
+              <label className={label}>Development Key (opcional)</label>
+              <input
+                className={input}
+                value={channelSettings.bradescoPixDevelopmentKey}
+                onChange={(e) => setChannelSettings((prev) => ({ ...prev, bradescoPixDevelopmentKey: e.target.value }))}
+                placeholder="Chave de desenvolvimento do app PIX no banco"
+              />
+            </div>
+            <div>
               <label className={label}>Cert Path (opcional)</label>
               <input className={input} value={channelSettings.bradescoPixCertPath} onChange={(e) => setChannelSettings((prev) => ({ ...prev, bradescoPixCertPath: e.target.value }))} />
               <label className="mt-2 inline-flex cursor-pointer rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
@@ -1823,6 +1862,13 @@ export function Pagamentos() {
               className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 text-sm font-semibold hover:bg-slate-50 disabled:opacity-60"
             >
               {pixTesting ? 'Validando...' : 'Testar configuração PIX'}
+            </button>
+            <button
+              onClick={inspectPixCertificate}
+              disabled={pixInspectingCert}
+              className="px-4 py-2 rounded-lg border border-amber-300 text-amber-800 text-sm font-semibold hover:bg-amber-50 disabled:opacity-60"
+            >
+              {pixInspectingCert ? 'Inspecionando certificado...' : 'Inspecionar certificado PIX'}
             </button>
           </div>
 

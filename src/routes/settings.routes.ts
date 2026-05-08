@@ -1,6 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import fs from 'fs';
 import path from 'path';
+import tls from 'tls';
 import { pipeline } from 'stream/promises';
 import { authenticateToken, requireAdmin } from '../middleware/auth';
 import { SettingsService } from '../services/SettingsService';
@@ -424,6 +425,7 @@ export async function settingsRoutes(server: FastifyInstance) {
       process.env.BRADESCO_PIX_CLIENT_SECRET = String(settings.bradescoPixClientSecret || '').trim();
       process.env.BRADESCO_PIX_KEY = String(settings.bradescoPixKey || '').trim();
       process.env.BRADESCO_PIX_SCOPE = String(settings.bradescoPixScope || 'cob.write cob.read').trim();
+      process.env.BRADESCO_PIX_DEVELOPMENT_KEY = String(settings.bradescoPixDevelopmentKey || '').trim();
       process.env.BRADESCO_PIX_CERT_PATH = String(settings.bradescoPixCertPath || '').trim();
       process.env.BRADESCO_PIX_KEY_PATH = String(settings.bradescoPixKeyPath || '').trim();
       process.env.BRADESCO_PIX_PFX_PATH = String(settings.bradescoPixPfxPath || '').trim();
@@ -511,6 +513,95 @@ export async function settingsRoutes(server: FastifyInstance) {
     } catch (error) {
       server.log.error(error);
       return reply.status(500).send({ error: 'Erro ao fazer upload do certificado PIX', message: (error as Error).message });
+    }
+  });
+
+  server.post('/api/settings/operational/pix/certificate/inspect', {
+    preHandler: [authenticateToken, requireAdmin],
+  }, async (_request, reply) => {
+    try {
+      const settings = await SettingsService.getOperationalSettings() as Record<string, unknown>;
+      const pfxPath = String(settings.bradescoPixPfxPath || '').trim();
+      const pfxPassphrase = String(settings.bradescoPixPfxPassphrase || '').trim();
+      const certPath = String(settings.bradescoPixCertPath || '').trim();
+      const keyPath = String(settings.bradescoPixKeyPath || '').trim();
+
+      if (pfxPath) {
+        if (!fs.existsSync(pfxPath)) {
+          return reply.status(400).send({
+            success: false,
+            mode: 'pfx',
+            error: 'Arquivo PFX não encontrado',
+            message: `Caminho inexistente: ${pfxPath}`,
+          });
+        }
+        const pfxBuffer = await fs.promises.readFile(pfxPath);
+        try {
+          tls.createSecureContext({
+            pfx: pfxBuffer,
+            passphrase: pfxPassphrase || undefined,
+          });
+        } catch (error) {
+          return reply.status(400).send({
+            success: false,
+            mode: 'pfx',
+            error: 'PFX inválido/incompatível',
+            message: (error as Error).message,
+          });
+        }
+        return reply.send({
+          success: true,
+          mode: 'pfx',
+          message: 'PFX carregado com sucesso pelo runtime TLS.',
+          path: pfxPath,
+        });
+      }
+
+      if (!certPath || !keyPath) {
+        return reply.status(400).send({
+          success: false,
+          mode: 'cert-key',
+          error: 'Configuração incompleta',
+          message: 'Informe PFX Path ou o par Cert Path + Key Path.',
+        });
+      }
+      if (!fs.existsSync(certPath) || !fs.existsSync(keyPath)) {
+        return reply.status(400).send({
+          success: false,
+          mode: 'cert-key',
+          error: 'Arquivo de certificado/chave não encontrado',
+          message: `Verifique os caminhos: cert=${certPath} key=${keyPath}`,
+        });
+      }
+      const certBuffer = await fs.promises.readFile(certPath);
+      const keyBuffer = await fs.promises.readFile(keyPath);
+      try {
+        tls.createSecureContext({
+          cert: certBuffer,
+          key: keyBuffer,
+        });
+      } catch (error) {
+        return reply.status(400).send({
+          success: false,
+          mode: 'cert-key',
+          error: 'Par CRT/KEY inválido/incompatível',
+          message: (error as Error).message,
+        });
+      }
+      return reply.send({
+        success: true,
+        mode: 'cert-key',
+        message: 'Certificado e chave carregados com sucesso pelo runtime TLS.',
+        certPath,
+        keyPath,
+      });
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({
+        success: false,
+        error: 'Erro ao inspecionar certificado PIX',
+        message: (error as Error).message,
+      });
     }
   });
 
