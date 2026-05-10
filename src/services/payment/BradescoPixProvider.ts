@@ -58,6 +58,7 @@ export class BradescoPixProvider implements IPixProvider {
   private readonly createChargePath = (process.env.BRADESCO_PIX_CREATE_CHARGE_PATH || '/v2/cob').trim();
   private readonly createChargeMethod = ((process.env.BRADESCO_PIX_CREATE_CHARGE_METHOD || 'PUT').trim().toUpperCase() as HttpMethod);
   private readonly queryChargePath = (process.env.BRADESCO_PIX_QUERY_CHARGE_PATH || '/v2/cob').trim();
+  private readonly refundPathTemplate = (process.env.BRADESCO_PIX_REFUND_PATH || '/v2/pix/{e2eid}/devolucao/{id}').trim();
   private readonly qrcodePathTemplate = (process.env.BRADESCO_PIX_QRCODE_PATH || '/v2/loc/{id}/qrcode').trim();
   private readonly timeoutMs = Number(process.env.BRADESCO_PIX_TIMEOUT_MS || 15000);
   private readonly certPath = (process.env.BRADESCO_PIX_CERT_PATH || '').trim();
@@ -256,12 +257,26 @@ export class BradescoPixProvider implements IPixProvider {
 
     const remoteStatus = await this.queryPayment(trackedBase.id).catch(() => null);
     if (remoteStatus?.status === PaymentStatus.APPROVED) {
+      const refund: { success: boolean; message: string; cancellationId?: string } = await this.refundApprovedPix(trackedBase.providerTransactionId).catch((error) => ({
+        success: false,
+        message: (error as Error).message || 'Falha ao solicitar devolucao PIX no banco.',
+      }));
+      if (refund.success) {
+        trackedBase.status = PaymentStatus.CANCELED;
+        trackedBase.lastMessage = refund.message || 'Devolucao PIX solicitada ao banco';
+        this.transactions.set(trackedBase.id, trackedBase);
+        return {
+          success: true,
+          message: trackedBase.lastMessage,
+          cancellationId: refund.cancellationId,
+        };
+      }
       trackedBase.status = PaymentStatus.APPROVED;
-      trackedBase.lastMessage = remoteStatus.message || 'Pagamento ja aprovado. Use processo de estorno.';
+      trackedBase.lastMessage = refund.message || remoteStatus.message || 'Pagamento aprovado sem devolucao concluida.';
       this.transactions.set(trackedBase.id, trackedBase);
       return {
         success: false,
-        message: 'Pagamento ja aprovado. Use processo de estorno.',
+        message: trackedBase.lastMessage,
       };
     }
     if (remoteStatus?.status === PaymentStatus.ERROR && /nao encontrada|não encontrada/i.test(String(remoteStatus.message || ''))) {
@@ -329,6 +344,69 @@ export class BradescoPixProvider implements IPixProvider {
   private normalizeProviderTransactionId(transactionId: string): string {
     const normalized = String(transactionId || '').trim();
     return normalized.startsWith('pix_') ? normalized.slice(4) : normalized;
+  }
+
+  private async refundApprovedPix(providerTransactionId: string): Promise<{
+    success: boolean;
+    message: string;
+    cancellationId?: string;
+  }> {
+    const charge = await this.requestJson<any>({
+      method: 'GET',
+      url: `${this.baseUrl}${this.queryChargePath}/${providerTransactionId}`,
+      auth: true,
+    });
+
+    const pixArray = Array.isArray(charge?.pix) ? charge.pix : [];
+    const pixPaid = pixArray.find((entry: any) => entry && typeof entry === 'object') || null;
+    const e2eId = String(pixPaid?.endToEndId || '').trim();
+    const amountRaw = pixPaid?.valor ?? charge?.valor?.original;
+    const amount = Number(String(amountRaw || '0').replace(',', '.'));
+
+    if (!e2eId) {
+      return {
+        success: false,
+        message: 'Nao foi possivel identificar endToEndId para devolucao PIX.',
+      };
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return {
+        success: false,
+        message: 'Nao foi possivel identificar valor valido para devolucao PIX.',
+      };
+    }
+
+    const refundId = `r${Date.now().toString(36).slice(-10)}`.slice(0, 35);
+    const refundPath = this.refundPathTemplate
+      .replace('{e2eid}', encodeURIComponent(e2eId))
+      .replace('{id}', encodeURIComponent(refundId));
+
+    const refundResp = await this.requestJson<any>({
+      method: 'PUT',
+      url: `${this.baseUrl}${refundPath}`,
+      body: {
+        valor: amount.toFixed(2),
+      },
+      auth: true,
+    });
+
+    const status = String(refundResp?.status || '').toUpperCase();
+    const isAccepted = status === 'EM_PROCESSAMENTO' || status === 'DEVOLVIDO' || status === 'EMPROCESSAMENTO';
+    if (!isAccepted) {
+      return {
+        success: false,
+        message: `Devolucao PIX nao confirmada pelo banco (status: ${status || 'desconhecido'}).`,
+      };
+    }
+
+    return {
+      success: true,
+      cancellationId: String(refundResp?.id || refundId),
+      message:
+        status === 'DEVOLVIDO'
+          ? `PIX devolvido ao cliente (${amount.toFixed(2)}).`
+          : `Devolucao PIX em processamento no banco (${amount.toFixed(2)}).`,
+    };
   }
 
   private buildProviderTransactionId(orderId: string): string {
