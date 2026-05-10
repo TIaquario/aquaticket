@@ -39,7 +39,6 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel, onMirror
   const completedRef = useRef(false);
   const cancelingRef = useRef(false);
   const pendingSinceRef = useRef<number>(Date.now());
-  const mockForceSentRef = useRef(false);
   const hasPersistedOrderId = !orderId.startsWith('temp_');
 
   const stopIntervals = () => {
@@ -70,18 +69,16 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel, onMirror
           }),
         });
 
+        const data = await response.json().catch(() => null);
         if (!response.ok) {
-          throw new Error('Erro ao iniciar pagamento PIX');
+          throw new Error(data?.error || data?.message || 'Erro ao iniciar pagamento PIX');
         }
-
-        const data = await response.json();
         setTransactionId(data.transactionId);
         setQrCodeBase64(data.qrCodeBase64);
         setQrCodeText(data.qrCode);
         setStatus(data.status);
         setMessage('QR Code pronto. Escaneie para pagar.');
         pendingSinceRef.current = Date.now();
-        mockForceSentRef.current = false;
 
         if (data.expiresAt) {
           const expires = new Date(data.expiresAt).getTime();
@@ -90,7 +87,7 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel, onMirror
         }
       } catch (error) {
         console.error('Erro ao iniciar pagamento PIX:', error);
-        setMessage('Erro ao gerar QR Code PIX');
+        setMessage(error instanceof Error ? error.message : 'Erro ao gerar QR Code PIX');
         setStatus('ERROR');
       }
     };
@@ -176,20 +173,6 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel, onMirror
           return;
         }
 
-        if (normalizedStatus === 'PENDING') {
-          const elapsedMs = Date.now() - pendingSinceRef.current;
-          if (elapsedMs >= 12000 && !mockForceSentRef.current) {
-            mockForceSentRef.current = true;
-            fetch(apiUrl(`/payment/mock/confirm/${transactionId}`), {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${token}`,
-              },
-            }).catch(() => {
-              mockForceSentRef.current = false;
-            });
-          }
-        }
       } catch (error) {
         console.error('Erro ao verificar status:', error);
       }
