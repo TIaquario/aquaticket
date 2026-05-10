@@ -774,6 +774,7 @@ function App() {
         unitPrice: item.price,
         subtotal: Number((item.quantity * item.price).toFixed(2)),
         imageUrl: item.imageUrl || null,
+        imageFit: item.imageFit || 'CONTAIN',
       })),
     };
   }, [cart, buyerConfirmTotal, buyerConfirmPaymentLabel, buyerConfirmSplitInfo]);
@@ -1230,6 +1231,7 @@ function App() {
               unitPrice: Number(item.price || 0),
               subtotal: item.quantity * Number(item.price || 0),
               imageUrl: item.imageUrl || null,
+              imageFit: item.imageFit || 'CONTAIN',
             })),
           });
           setSplitPaymentEnabled(false);
@@ -1438,6 +1440,7 @@ function App() {
               unitPrice: Number(item.price || 0),
               subtotal: item.quantity * Number(item.price || 0),
               imageUrl: item.imageUrl || null,
+              imageFit: item.imageFit || 'CONTAIN',
             })),
           });
           setSplitPaymentEnabled(false);
@@ -1714,11 +1717,33 @@ function App() {
     focusTicketCodeInput();
   }, [focusTicketCodeInput, cart.length, selectedCategory, paymentMethod]);
 
+  const previousCartLengthRef = useRef(0);
   useEffect(() => {
+    const previousLength = previousCartLengthRef.current;
+    const cartJustEmptied = previousLength > 0 && cart.length === 0;
+
     if (cart.length === 0 && selectedTicketId) {
       setSelectedTicketId(null);
     }
-  }, [cart.length, selectedTicketId]);
+
+    if (cartJustEmptied) {
+      setPendingBuyerConfirmation(null);
+      setShowBuyerConfirmModal(false);
+      setShowPaymentModal(false);
+      setPendingOrderId('');
+      setPaymentModalAmount(0);
+      setActivePaymentPart(null);
+      setPartialApprovedParts([]);
+      setLockedRemainingMethod(null);
+      pendingPaymentPartsRef.current = [];
+      completedPaymentPartsRef.current = [];
+      publishBridgeEvent({ type: 'CLEAR_CONFIRMATION' });
+      clearPixMirror();
+      setTicketCodeFeedback('Venda cancelada.');
+    }
+
+    previousCartLengthRef.current = cart.length;
+  }, [cart.length, selectedTicketId, publishBridgeEvent, clearPixMirror]);
 
   useEffect(() => {
     if (!splitPaymentEnabled) return;
