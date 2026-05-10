@@ -44,8 +44,22 @@ interface Order {
         usedCount?: number;
       }>;
     }>;
+    Transaction?: Array<{
+      paymentMethod?: string;
+      status?: string;
+      fiscalData?: Record<string, unknown> | null;
+      createdAt?: string;
+    }>;
   };
 }
+
+type PaymentReceiptInfo = {
+  method: string;
+  status: string;
+  paymentTransactionId: string;
+  nsu: string;
+  authorizationCode: string;
+};
 
 export function OrderTicketsPage() {
   const { id } = useParams<{ id: string }>();
@@ -154,6 +168,24 @@ export function OrderTicketsPage() {
     }))
   );
   const totalEntradas = allTickets.reduce((acc, ticket) => acc + ticket.maxUses, 0);
+  const paymentInfos: PaymentReceiptInfo[] = (order.Order?.Transaction || []).map((tx) => {
+    const fiscal =
+      tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+        ? (tx.fiscalData as Record<string, unknown>)
+        : {};
+    const nsu = String(
+      fiscal.nsu || fiscal.nsuSitef || fiscal.nsuHost || fiscal.providerTransactionId || ''
+    ).trim();
+    const authorizationCode = String(fiscal.authorizationCode || fiscal.authCode || '').trim();
+    const paymentTransactionId = String(fiscal.paymentTransactionId || '').trim();
+    return {
+      method: String(tx.paymentMethod || '-').toUpperCase(),
+      status: String(tx.status || '-').toUpperCase(),
+      paymentTransactionId: paymentTransactionId || '-',
+      nsu: nsu || '-',
+      authorizationCode: authorizationCode || '-',
+    };
+  });
 
   return (
     <div className="public-shell min-h-screen text-slate-800">
@@ -211,6 +243,24 @@ export function OrderTicketsPage() {
             </div>
           </div>
         </div>
+        {paymentInfos.length > 0 ? (
+          <div className="public-panel mb-6 rounded-2xl border border-cyan-300/45 bg-white/90 p-6 print:hidden">
+            <h2 className="text-xl font-black text-cyan-900">Dados do pagamento</h2>
+            <div className="mt-4 space-y-3">
+              {paymentInfos.map((info, index) => (
+                <div key={`${info.paymentTransactionId}-${index}`} className="rounded-xl border border-cyan-300/35 bg-cyan-50/60 p-4">
+                  <div className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
+                    <p><span className="text-cyan-900/60">Método:</span> <span className="font-bold text-cyan-900">{info.method}</span></p>
+                    <p><span className="text-cyan-900/60">Status:</span> <span className="font-bold text-cyan-900">{info.status}</span></p>
+                    <p><span className="text-cyan-900/60">Transação:</span> <span className="font-mono text-cyan-900">{info.paymentTransactionId}</span></p>
+                    <p><span className="text-cyan-900/60">NSU:</span> <span className="font-mono text-cyan-900">{info.nsu}</span></p>
+                    <p className="sm:col-span-2"><span className="text-cyan-900/60">Autorização:</span> <span className="font-mono text-cyan-900">{info.authorizationCode}</span></p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
 
         <div className="space-y-4">
           {allTickets.map((ticket, index) => (

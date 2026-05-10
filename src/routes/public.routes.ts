@@ -644,7 +644,8 @@ export async function publicRoutes(server: FastifyInstance) {
                   Ticket: true,
                   TicketInstance: true
                 }
-              }
+              },
+              Transaction: true,
             }
           }
         }

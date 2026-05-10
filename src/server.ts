@@ -3941,6 +3941,7 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
     reason?: string;
     adminPassword?: string;
     items?: Array<{ orderItemId: string; quantity: number | string }>;
+    refundStrategy?: 'PROPORTIONAL' | 'PIX_FIRST' | 'CASH_FIRST';
   };
 
   const reason = body?.reason?.trim() || '';
@@ -3951,6 +3952,11 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
         quantity: Number(item.quantity),
       }))
     : [];
+  const refundStrategyRaw = String(body?.refundStrategy || 'PROPORTIONAL').trim().toUpperCase();
+  const refundStrategy: 'PROPORTIONAL' | 'PIX_FIRST' | 'CASH_FIRST' =
+    refundStrategyRaw === 'PIX_FIRST' || refundStrategyRaw === 'CASH_FIRST'
+      ? (refundStrategyRaw as 'PIX_FIRST' | 'CASH_FIRST')
+      : 'PROPORTIONAL';
 
   if (!reason) {
     return reply.status(400).send({ error: 'Motivo do cancelamento parcial e obrigatorio' });
@@ -3979,6 +3985,164 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
       items,
     });
 
+    const txList = Array.isArray(result.order?.Transaction) ? result.order.Transaction : [];
+    let remainingRefund = Number(result.refundAmount || 0);
+    type TxAlloc = {
+      txId: string;
+      paymentMethod: string;
+      paymentTransactionId: string | null;
+      available: number;
+      allocate: number;
+      alreadyRefunded: number;
+    };
+    const allocBase: TxAlloc[] = txList
+      .map((tx) => {
+        const fiscalData =
+          tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+            ? (tx.fiscalData as Record<string, unknown>)
+            : {};
+        const alreadyRefunded = Number(fiscalData.partialFinancialRefunded || 0);
+        const available = Number(Math.max(0, Number(tx.amount || 0) - alreadyRefunded).toFixed(2));
+        const paymentTransactionId = extractPaymentTransactionId(tx.fiscalData);
+        return {
+          txId: tx.id,
+          paymentMethod: String(tx.paymentMethod || '').toUpperCase(),
+          paymentTransactionId,
+          available,
+          allocate: 0,
+          alreadyRefunded,
+        };
+      })
+      .filter((entry) => entry.available > 0);
+
+    const sortByStrategy = (entries: TxAlloc[]): TxAlloc[] => {
+      if (refundStrategy === 'PIX_FIRST') {
+        return [...entries].sort((a, b) => {
+          const pa = a.paymentMethod === 'PIX' ? 0 : a.paymentMethod === 'DINHEIRO' ? 2 : 1;
+          const pb = b.paymentMethod === 'PIX' ? 0 : b.paymentMethod === 'DINHEIRO' ? 2 : 1;
+          return pa - pb;
+        });
+      }
+      if (refundStrategy === 'CASH_FIRST') {
+        return [...entries].sort((a, b) => {
+          const pa = a.paymentMethod === 'DINHEIRO' ? 0 : a.paymentMethod === 'PIX' ? 1 : 2;
+          const pb = b.paymentMethod === 'DINHEIRO' ? 0 : b.paymentMethod === 'PIX' ? 1 : 2;
+          return pa - pb;
+        });
+      }
+      return entries;
+    };
+
+    if (refundStrategy === 'PROPORTIONAL') {
+      const totalAvailable = allocBase.reduce((sum, e) => sum + e.available, 0);
+      if (totalAvailable > 0 && remainingRefund > 0) {
+        let allocated = 0;
+        for (let i = 0; i < allocBase.length; i++) {
+          const entry = allocBase[i];
+          if (i === allocBase.length - 1) {
+            entry.allocate = Number(Math.max(0, Math.min(entry.available, remainingRefund - allocated)).toFixed(2));
+          } else {
+            const share = (remainingRefund * entry.available) / totalAvailable;
+            entry.allocate = Number(Math.max(0, Math.min(entry.available, share)).toFixed(2));
+          }
+          allocated = Number((allocated + entry.allocate).toFixed(2));
+        }
+      }
+    } else {
+      for (const entry of sortByStrategy(allocBase)) {
+        if (remainingRefund <= 0) break;
+        entry.allocate = Number(Math.min(entry.available, remainingRefund).toFixed(2));
+        remainingRefund = Number((remainingRefund - entry.allocate).toFixed(2));
+      }
+    }
+
+    const financialSync: Array<{
+      transactionId: string;
+      paymentMethod: string;
+      paymentTransactionId: string | null;
+      requestedAmount: number;
+      status: 'CANCELED' | 'REFUND_PENDING';
+      message: string;
+    }> = [];
+
+    for (const entry of allocBase.filter((e) => e.allocate > 0)) {
+      const isCash = entry.paymentMethod === 'DINHEIRO' || entry.paymentMethod === 'CASH';
+      const isTef =
+        entry.paymentMethod === 'CREDITO' ||
+        entry.paymentMethod === 'CREDIT' ||
+        entry.paymentMethod === 'DEBITO' ||
+        entry.paymentMethod === 'DEBIT';
+      let status: 'CANCELED' | 'REFUND_PENDING' = 'CANCELED';
+      let message = 'Estorno parcial aplicado.';
+
+      try {
+        if (isCash) {
+          message = `Parcela em dinheiro estornada internamente (R$ ${entry.allocate.toFixed(2)}).`;
+        } else if (!entry.paymentTransactionId) {
+          status = 'REFUND_PENDING';
+          message = 'Sem referencia financeira para estorno desta parcela.';
+        } else {
+          const cancelResponse = isTef && entry.paymentTransactionId.startsWith('tef_')
+            ? await paymentService.administrativeCancel(entry.paymentTransactionId, adminPassword.trim())
+            : await paymentService.cancelPayment({
+                transactionId: entry.paymentTransactionId,
+                orderId: id,
+                reason: `Estorno parcial | aprovado_por_admin:${admin?.id || request.user!.userId}`,
+                amount: entry.allocate,
+              });
+          status = cancelResponse.success ? 'CANCELED' : 'REFUND_PENDING';
+          message = String(cancelResponse.message || '').trim() || message;
+        }
+      } catch (error) {
+        status = 'REFUND_PENDING';
+        message = `Falha ao estornar parcela: ${(error as Error).message}`;
+      }
+
+      const tx = txList.find((item) => item.id === entry.txId);
+      if (tx) {
+        const fiscalData =
+          tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+            ? (tx.fiscalData as Record<string, unknown>)
+            : {};
+        const history = Array.isArray(fiscalData.partialFinancialHistory)
+          ? [...(fiscalData.partialFinancialHistory as unknown[])]
+          : [];
+        history.push({
+          at: new Date().toISOString(),
+          amount: entry.allocate,
+          strategy: refundStrategy,
+          status,
+          paymentMethod: entry.paymentMethod,
+          message,
+          approvedBy: admin?.id || request.user!.userId,
+        });
+        const partialFinancialRefunded = Number((entry.alreadyRefunded + entry.allocate).toFixed(2));
+        await prisma.transaction.update({
+          where: { id: tx.id },
+          data: {
+            status: partialFinancialRefunded + 0.0001 >= Number(tx.amount || 0) ? status : tx.status,
+            fiscalData: {
+              ...fiscalData,
+              partialFinancialRefunded,
+              partialFinancialHistory: history,
+              refundStatus: status,
+              refundAt: new Date().toISOString(),
+              refundMessage: message,
+            } as any,
+          },
+        });
+      }
+
+      financialSync.push({
+        transactionId: entry.txId,
+        paymentMethod: entry.paymentMethod,
+        paymentTransactionId: entry.paymentTransactionId,
+        requestedAmount: entry.allocate,
+        status,
+        message,
+      });
+    }
+
     await auditRequest(request, {
       action: 'PDV_ORDER_CANCEL_PARTIAL',
       entityType: 'ORDER',
@@ -3988,11 +4152,15 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
         approvedByAdminId: admin?.id || null,
         refundAmount: result.refundAmount,
         items: result.affectedItems,
+        refundStrategy,
+        financialSync,
       },
     });
 
     return reply.status(200).send({
       message: 'Cancelamento parcial aplicado com sucesso',
+      refundStrategy,
+      financialSync,
       ...result,
     });
   } catch (error) {

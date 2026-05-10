@@ -87,6 +87,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
   const [cancelReason, setCancelReason] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [cancelingOrderId, setCancelingOrderId] = useState<string | null>(null);
+  const [retryingRefundOrderId, setRetryingRefundOrderId] = useState<string | null>(null);
   const [partialQuantities, setPartialQuantities] = useState<Record<string, number>>({});
   const [cancelSummary, setCancelSummary] = useState<CancelSummaryState | null>(null);
   const [cancelFlow, setCancelFlow] = useState<CancelFlowState | null>(null);
@@ -570,6 +571,49 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       alert('Erro ao cancelar venda');
     } finally {
       setCancelingOrderId(null);
+    }
+  };
+
+  const reprocessarEstornoPendente = async () => {
+    if (!cancelTarget) return;
+    if (!adminPassword.trim()) {
+      alert('Informe a senha gerencial.');
+      return;
+    }
+
+    try {
+      setRetryingRefundOrderId(cancelTarget.id);
+      const response = await fetch(`${API_BASE_URL}/orders/${cancelTarget.id}/refund/retry`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ adminPassword: adminPassword.trim() }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        alert(data.error || 'Falha ao reprocessar estorno pendente');
+        return;
+      }
+
+      const financialSync = Array.isArray(data.financialSync) ? (data.financialSync as Array<Record<string, unknown>>) : [];
+      if (financialSync.length) {
+        setCancelSummary(buildFinancialSummary(financialSync));
+      } else {
+        setCancelSummary({
+          level: 'success',
+          lines: [String(data.message || 'Nenhum estorno pendente para reprocessar.')],
+        });
+      }
+
+      await carregarPedidos();
+    } catch (error) {
+      console.error('Erro ao reprocessar estorno:', error);
+      alert('Erro ao reprocessar estorno pendente');
+    } finally {
+      setRetryingRefundOrderId(null);
     }
   };
 
@@ -1086,21 +1130,28 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
             <div className="cancel-modal-footer px-5 py-4 border-t border-slate-200 flex justify-end gap-2">
               <button
                 onClick={fecharCancelamento}
-                disabled={!!cancelingOrderId}
+                disabled={!!cancelingOrderId || !!retryingRefundOrderId}
                 className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 font-semibold disabled:opacity-60"
               >
                 Fechar
               </button>
               <button
+                onClick={reprocessarEstornoPendente}
+                disabled={!!cancelingOrderId || !!retryingRefundOrderId}
+                className="px-4 py-2 rounded-lg border border-blue-700 bg-blue-600 text-white hover:bg-blue-700 font-semibold disabled:opacity-60"
+              >
+                {retryingRefundOrderId ? 'Reprocessando...' : 'Reprocessar estorno pendente'}
+              </button>
+              <button
                 onClick={confirmarCancelamentoParcial}
-                disabled={!!cancelingOrderId || !hasPartialSelection}
+                disabled={!!cancelingOrderId || !!retryingRefundOrderId || !hasPartialSelection}
                 className="cancel-action-btn cancel-action-btn-partial px-4 py-2 rounded-lg border border-amber-700 bg-amber-600 text-white hover:bg-amber-700 font-semibold disabled:opacity-60"
               >
                 {cancelingOrderId ? 'Aplicando...' : 'Confirmar parcial'}
               </button>
               <button
                 onClick={confirmarCancelamento}
-                disabled={!!cancelingOrderId}
+                disabled={!!cancelingOrderId || !!retryingRefundOrderId}
                 className="cancel-action-btn cancel-action-btn-total px-4 py-2 rounded-lg border border-red-700 bg-red-600 text-white hover:bg-red-700 font-semibold disabled:opacity-60"
               >
                 {cancelingOrderId ? 'Cancelando...' : 'Confirmar total'}

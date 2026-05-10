@@ -184,6 +184,7 @@ export class BradescoPixProvider implements IPixProvider {
 
     return {
       transactionId,
+      providerTransactionId,
       status: PaymentStatus.PENDING,
       qrCode: qrCodeFromLocation,
       qrCodeBase64,
@@ -194,7 +195,9 @@ export class BradescoPixProvider implements IPixProvider {
 
   async queryPayment(transactionId: string): Promise<QueryPaymentResponse> {
     const tracked = this.resolveTrackedTransaction(transactionId);
-    const providerTransactionId = this.normalizeProviderTransactionId(transactionId);
+    const providerTransactionId = this.normalizeProviderTransactionId(
+      tracked?.providerTransactionId || transactionId
+    );
     const trackedBase: BradescoPixTransaction = tracked || {
       id: transactionId.startsWith('pix_') ? transactionId : `pix_${providerTransactionId}`,
       providerTransactionId,
@@ -257,7 +260,10 @@ export class BradescoPixProvider implements IPixProvider {
 
     const remoteStatus = await this.queryPayment(trackedBase.id).catch(() => null);
     if (remoteStatus?.status === PaymentStatus.APPROVED) {
-      const refund: { success: boolean; message: string; cancellationId?: string } = await this.refundApprovedPix(trackedBase.providerTransactionId).catch((error) => ({
+      const refund: { success: boolean; message: string; cancellationId?: string } = await this.refundApprovedPix(
+        trackedBase.providerTransactionId,
+        request.amount
+      ).catch((error) => ({
         success: false,
         message: (error as Error).message || 'Falha ao solicitar devolucao PIX no banco.',
       }));
@@ -346,7 +352,7 @@ export class BradescoPixProvider implements IPixProvider {
     return normalized.startsWith('pix_') ? normalized.slice(4) : normalized;
   }
 
-  private async refundApprovedPix(providerTransactionId: string): Promise<{
+  private async refundApprovedPix(providerTransactionId: string, amountOverride?: number): Promise<{
     success: boolean;
     message: string;
     cancellationId?: string;
@@ -361,7 +367,11 @@ export class BradescoPixProvider implements IPixProvider {
     const pixPaid = pixArray.find((entry: any) => entry && typeof entry === 'object') || null;
     const e2eId = String(pixPaid?.endToEndId || '').trim();
     const amountRaw = pixPaid?.valor ?? charge?.valor?.original;
-    const amount = Number(String(amountRaw || '0').replace(',', '.'));
+    const paidAmount = Number(String(amountRaw || '0').replace(',', '.'));
+    const requestedAmount = Number(amountOverride || 0);
+    const amount = Number.isFinite(requestedAmount) && requestedAmount > 0
+      ? Number(requestedAmount.toFixed(2))
+      : paidAmount;
 
     if (!e2eId) {
       return {
@@ -373,6 +383,12 @@ export class BradescoPixProvider implements IPixProvider {
       return {
         success: false,
         message: 'Nao foi possivel identificar valor valido para devolucao PIX.',
+      };
+    }
+    if (Number.isFinite(paidAmount) && paidAmount > 0 && amount > paidAmount) {
+      return {
+        success: false,
+        message: `Valor solicitado para devolucao (${amount.toFixed(2)}) excede o valor pago (${paidAmount.toFixed(2)}).`,
       };
     }
 
@@ -650,11 +666,26 @@ export class BradescoPixProvider implements IPixProvider {
   }
 
   private mapBradescoStatusToPaymentStatus(payload: any): PaymentStatus {
-    const statusRaw = String(payload?.status || '').toUpperCase();
-    const pixList = Array.isArray(payload?.pix) ? payload.pix : [];
-    const hasPixSettlement = pixList.length > 0;
+    const statusRaw = String(payload?.status || '').trim().toUpperCase();
+    const pixRaw = payload?.pix;
+    const pixList = Array.isArray(pixRaw) ? pixRaw : pixRaw ? [pixRaw] : [];
+    const hasPixSettlement = pixList.some((entry: any) => {
+      if (!entry || typeof entry !== 'object') return false;
+      const e2e = String(entry.endToEndId || '').trim();
+      const horario = String(entry.horario || '').trim();
+      const valor = String(entry.valor || '').trim();
+      return Boolean(e2e || horario || valor);
+    });
 
-    if (statusRaw === 'CONCLUIDA' || hasPixSettlement) return PaymentStatus.APPROVED;
+    const approvedLike =
+      statusRaw === 'CONCLUIDA' ||
+      statusRaw === 'CONCLUIDO' ||
+      statusRaw === 'LIQUIDADA' ||
+      statusRaw === 'LIQUIDADO' ||
+      statusRaw === 'PAGA' ||
+      statusRaw === 'PAGO';
+
+    if (approvedLike || hasPixSettlement) return PaymentStatus.APPROVED;
     if (statusRaw === 'ATIVA') return PaymentStatus.PENDING;
     if (statusRaw.startsWith('REMOVIDA')) return PaymentStatus.CANCELED;
     if (statusRaw === 'EXPIRADA') return PaymentStatus.TIMEOUT;

@@ -1651,6 +1651,22 @@ function App() {
     });
     setPartialApprovedParts([...completedPaymentPartsRef.current]);
 
+    const approvedTotal = Number(
+      completedPaymentPartsRef.current.reduce((acc, part) => acc + Number(part.amount || 0), 0).toFixed(2)
+    );
+    const remaining = Number((total - approvedTotal).toFixed(2));
+    if (remaining > 0) {
+      const nextMethod = pendingPaymentPartsRef.current[0]?.paymentMethod
+        || lockedRemainingMethod
+        || (splitPaymentEnabled ? splitSecondaryMethod : (paymentMethod as PdvPaymentMethod));
+      setTicketCodeFeedback(
+        `Pagamento parcial confirmado: R$ ${approvedTotal.toFixed(2)}. ` +
+        `Falta R$ ${Math.max(remaining, 0).toFixed(2)} em ${paymentMethodLabel(nextMethod as PdvPaymentMethod)} para concluir a venda.`
+      );
+    } else {
+      setTicketCodeFeedback('Pagamento confirmado. Finalizando venda...');
+    }
+
     setShowPaymentModal(false);
     setPendingOrderId('');
     setPaymentModalAmount(0);
@@ -1658,7 +1674,18 @@ function App() {
     clearPixMirror();
     checkoutInFlightRef.current = false;
     continuePaymentSequence();
-  }, [activePaymentPart, continuePaymentSequence, modalPaymentMethod, paymentModalAmount, clearPixMirror]);
+  }, [
+    activePaymentPart,
+    continuePaymentSequence,
+    modalPaymentMethod,
+    paymentModalAmount,
+    clearPixMirror,
+    total,
+    lockedRemainingMethod,
+    splitPaymentEnabled,
+    splitSecondaryMethod,
+    paymentMethod,
+  ]);
 
   // Callback quando pagamento e cancelado
   const handlePaymentCancel = useCallback(() => {

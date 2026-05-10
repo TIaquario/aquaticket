@@ -86,6 +86,7 @@ export interface CancelPaymentRequest {
   transactionId: string;
   orderId: string;
   reason?: string;
+  amount?: number;
 }
 
 export interface CancelPaymentResponse {

@@ -473,12 +473,10 @@ export function CustomerConfirmationScreen() {
       return;
     }
 
-    const timer = window.setTimeout(() => {
-      setAllowWaitingVideoPlayback(true);
-    }, 2200);
-
-    return () => window.clearTimeout(timer);
-  }, [waitingScreenActive, waitingMediaIndex]);
+    // Ao voltar para a tela de espera (inclusive entre impressões),
+    // libera o vídeo imediatamente para evitar ficar preso em imagem estática.
+    setAllowWaitingVideoPlayback(true);
+  }, [waitingScreenActive]);
 
   return (
     <div className="relative min-h-screen overflow-x-hidden bg-[#020816] text-white lg:h-screen lg:overflow-hidden">
@@ -570,7 +568,7 @@ export function CustomerConfirmationScreen() {
                                         : successCompactGalleryMode
                                           ? 'h-20 sm:h-24 xl:h-20 2xl:h-24'
                                           : 'h-24 sm:h-28 xl:h-24 2xl:h-32'
-                                  } w-full object-cover object-center`}
+                                  } w-full ${(item.imageFit || 'CONTAIN') === 'COVER' ? 'object-cover' : 'object-contain'} object-center bg-slate-950/45`}
                                 />
                               ) : (
                                 <div
@@ -1305,7 +1303,7 @@ export function CustomerConfirmationScreen() {
                               <img
                                 src={item.imageUrl}
                                 alt={item.name}
-                                className={`${singleItemMode ? (minimalConfirmationMode ? compactOneItemPreviewHeight : oneItemPreviewHeight) : ultraCompactGalleryMode ? 'h-[4.5rem] sm:h-20 xl:h-[4.4rem] 2xl:h-[4.8rem]' : compactGalleryMode ? 'h-20 sm:h-24 xl:h-20 2xl:h-24' : 'h-24 sm:h-28 xl:h-24 2xl:h-32'} w-full object-cover object-center`}
+                                className={`${singleItemMode ? (minimalConfirmationMode ? compactOneItemPreviewHeight : oneItemPreviewHeight) : ultraCompactGalleryMode ? 'h-[4.5rem] sm:h-20 xl:h-[4.4rem] 2xl:h-[4.8rem]' : compactGalleryMode ? 'h-20 sm:h-24 xl:h-20 2xl:h-24' : 'h-24 sm:h-28 xl:h-24 2xl:h-32'} w-full ${(item.imageFit || 'CONTAIN') === 'COVER' ? 'object-cover' : 'object-contain'} object-center bg-slate-950/45`}
                               />
                             ) : (
                               <div className={`flex ${singleItemMode ? (minimalConfirmationMode ? compactOneItemPreviewHeight : oneItemPreviewHeight) : ultraCompactGalleryMode ? 'h-[4.5rem] sm:h-20 xl:h-[4.4rem] 2xl:h-[4.8rem]' : compactGalleryMode ? 'h-20 sm:h-24 xl:h-20 2xl:h-24' : 'h-24 sm:h-28 xl:h-24 2xl:h-32'} w-full items-end bg-gradient-to-br ${TICKET_ART[index % TICKET_ART.length]} ${singleItemMode ? 'p-5 sm:p-6' : 'p-3'}`}>

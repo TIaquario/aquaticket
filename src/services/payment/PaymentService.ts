@@ -94,6 +94,21 @@ export class PaymentService {
     this.pixProvider = this.buildPixProviderFromEnv();
   }
 
+  private ensurePixProviderCurrent(): void {
+    const pixMode = (process.env.PIX_MODE || 'mock').trim().toLowerCase();
+    const pixProvider = (process.env.PIX_PROVIDER || 'mock').trim().toLowerCase();
+    const shouldBeBradesco = pixMode === 'real' && pixProvider === 'bradesco';
+    const isBradesco = this.pixProvider instanceof BradescoPixProvider;
+    const isMock = this.pixProvider instanceof MockPixProvider;
+
+    if ((shouldBeBradesco && !isBradesco) || (!shouldBeBradesco && !isMock)) {
+      this.pixProvider = this.buildPixProviderFromEnv();
+      console.log(
+        `[PaymentService] PIX provider ressincronizado em runtime (mode=${pixMode}, provider=${pixProvider})`
+      );
+    }
+  }
+
   private buildPixProviderFromEnv(): IPixProvider {
     const pixMode = (process.env.PIX_MODE || 'mock').trim().toLowerCase();
     const pixProvider = (process.env.PIX_PROVIDER || 'mock').trim().toLowerCase();
@@ -111,6 +126,10 @@ export class PaymentService {
    * Iniciar pagamento
    */
   async initiatePayment(request: InitiatePaymentRequest): Promise<InitiatePaymentResponse> {
+    if (request.method === PaymentMethod.PIX) {
+      this.ensurePixProviderCurrent();
+    }
+
     if (request.idempotencyKey) {
       const existing = await this.findByIdempotencyKey(request.idempotencyKey);
       if (existing) {
@@ -130,6 +149,10 @@ export class PaymentService {
    * Consultar status de pagamento
    */
   async queryPayment(transactionId: string): Promise<QueryPaymentResponse> {
+    if (String(transactionId || '').startsWith('pix_')) {
+      this.ensurePixProviderCurrent();
+    }
+
     const provider = this.getProviderFromTransactionId(transactionId);
     if (!provider) {
       return {
@@ -163,6 +186,10 @@ export class PaymentService {
    * Cancelar pagamento
    */
   async cancelPayment(request: CancelPaymentRequest): Promise<CancelPaymentResponse> {
+    if (String(request.transactionId || '').startsWith('pix_')) {
+      this.ensurePixProviderCurrent();
+    }
+
     const provider = this.getProviderFromTransactionId(request.transactionId);
     if (!provider) {
       return {

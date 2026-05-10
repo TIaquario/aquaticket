@@ -65,6 +65,18 @@ const toNumber = (value: unknown): number => {
   return Number.isFinite(n) ? n : 0;
 };
 
+const sumPartialCanceledAmount = (transactions: Transaction[]): number =>
+  (transactions || []).reduce((acc, tx) => {
+    const fiscalMap =
+      tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+        ? (tx.fiscalData as Record<string, unknown>)
+        : {};
+    const partialCanceledAmount = toNumber(fiscalMap.partialCanceledAmount);
+    const partialFinancialRefunded = toNumber(fiscalMap.partialFinancialRefunded);
+    const partial = partialCanceledAmount > 0 ? partialCanceledAmount : partialFinancialRefunded;
+    return acc + partial;
+  }, 0);
+
 export function EstornosVendas() {
   const { token, user, logout } = useAuth();
   const [orders, setOrders] = useState<Order[]>([]);
@@ -74,6 +86,7 @@ export function EstornosVendas() {
   const [reason, setReason] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [partialQuantities, setPartialQuantities] = useState<Record<string, number>>({});
+  const [refundStrategy, setRefundStrategy] = useState<'PROPORTIONAL' | 'PIX_FIRST' | 'CASH_FIRST'>('PROPORTIONAL');
   const [processing, setProcessing] = useState(false);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -98,15 +111,25 @@ export function EstornosVendas() {
     const id = String(src.id || src.orderId || '');
     const status = String(src.status || 'PENDING');
     const createdAt = String(src.createdAt || new Date().toISOString());
+    const transactions = (src.Transaction as Transaction[]) || (src.transactions as Transaction[]) || [];
+    const residualTotal = toNumber(src.total);
+    const computedTotalCanceled = Number((residualTotal + sumPartialCanceledAmount(transactions)).toFixed(2));
+    const providedTotalCanceled = src.totalCanceled !== undefined ? toNumber(src.totalCanceled) : null;
+    const normalizedTotalCanceled =
+      providedTotalCanceled !== null
+        ? providedTotalCanceled
+        : status === 'CANCELED'
+          ? computedTotalCanceled
+          : residualTotal;
     return {
       ...src,
       id,
       status,
       createdAt,
-      total: toNumber(src.total),
-      totalCanceled: src.totalCanceled !== undefined ? toNumber(src.totalCanceled) : toNumber(src.total),
+      total: residualTotal,
+      totalCanceled: normalizedTotalCanceled,
       items: (src.OrderItem as OrderItem[]) || (src.items as OrderItem[]) || [],
-      transactions: (src.Transaction as Transaction[]) || (src.transactions as Transaction[]) || [],
+      transactions,
       user: (src.User as Order['user']) || (src.user as Order['user']) || null,
       canceledAt: src.canceledAt ? String(src.canceledAt) : null,
       cancelReason: src.cancelReason ? String(src.cancelReason) : null,
@@ -460,6 +483,7 @@ export function EstornosVendas() {
     setReason('');
     setAdminPassword('');
     setPartialQuantities(initial);
+    setRefundStrategy('PROPORTIONAL');
   };
 
   const closeModal = () => {
@@ -629,6 +653,7 @@ function getTotalEntries(item: OrderItem) {
         body: JSON.stringify({
           reason: reason.trim(),
           adminPassword: adminPassword.trim(),
+          refundStrategy,
           items: items.map((item) => ({
             orderItemId: item.orderItemId,
             quantity: item.quantity,
@@ -1155,6 +1180,22 @@ function getTotalEntries(item: OrderItem) {
                     );
                   })}
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-semibold text-slate-700 mb-1">Prioridade do estorno financeiro</label>
+                <select
+                  className={input}
+                  value={refundStrategy}
+                  onChange={(e) => setRefundStrategy(e.target.value as 'PROPORTIONAL' | 'PIX_FIRST' | 'CASH_FIRST')}
+                >
+                  <option value="PROPORTIONAL">Proporcional (Recomendado)</option>
+                  <option value="PIX_FIRST">PIX primeiro</option>
+                  <option value="CASH_FIRST">Dinheiro primeiro</option>
+                </select>
+                <p className="mt-1 text-xs text-slate-500">
+                  Define como o valor parcial será distribuído entre as parcelas de pagamento.
+                </p>
               </div>
 
               <div>

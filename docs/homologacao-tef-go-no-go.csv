@@ -1,0 +1,23 @@
+Numero,Cenario,Procedimento,Criterio_GO,Resultado,Evidencia,Responsavel,Data_Hora
+1,Aprovada simples (debito),Realizar venda unica no debito.,Pedido PAID ingresso emitido comprovante impresso dados TEF visiveis NSU/autorizacao.,,,,
+2,Aprovada simples (credito),Repetir venda unica no credito.,Mesmo comportamento do cenario 1.,,,,
+3,Negada,Forcar transacao negada no TEF.,Sem emissao de ingresso sem pedido pago mensagem clara de erro.,,,,
+4,Timeout antes da aprovacao,Simular perda timeout durante autorizacao.,Sem pedido fantasma retry seguro sem duplicidade.,,,,
+5,Queda apos aprovacao,Aprovar no TEF e reiniciar app/servico antes da conclusao total.,Recuperacao consistente via orquestracao sem perda duplicidade.,,,,
+6,Split 2 meios,"Venda com 2 partes ex.: credito + dinheiro.",Soma das partes igual ao total comprovantes e historico coerentes.,,,,
+7,Estorno parcial,Estornar apenas parte dos ingressos.,Valor residual correto ingressos invalidos nao aparecem em telas do comprador.,,,,
+8,Estorno total apos parcial,Fazer novo estorno para zerar pedido.,Historico de cancelamento coerente valor final zerado.,,,,
+9,Bloqueio por ingresso usado,Dar check-in e tentar estornar.,Bloqueio obrigatorio com mensagem sem alteracao financeira indevida.,,,,
+10,Reimpressao de comprovante,Reimprimir TEF recibo de venda anterior.,Reimpressao contem metodo transactionId NSU e autorizacao.,,,,
+11,Fechamento lote TEF,Executar fechamento administrativo disponivel no provider.,Operacao concluida sem erro e rastreavel no ADM log.,,,,
+12,Resistencia 24x7 4h+,Operar continuamente com vendas cancelamentos e 1 restart controlado.,Sem travamento sem inconsistencias sem divergencia financeira.,,,,
+13,Conciliacao final,Conferir TEF x pedidos x estornos x caixa.,Diferenca financeira igual a R$ 0,00 ou justificativa formal aprovada.,,,,
+
+Resumo,Valor
+Cenarios_GO,
+Cenarios_NO_GO,
+Decisao_final,GO PRODUCAO ou NO_GO PRODUCAO
+Observacoes_finais,
+Responsavel_homologacao,
+Responsavel_operacao_financeiro,
+Data,

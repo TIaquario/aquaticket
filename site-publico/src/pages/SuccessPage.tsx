@@ -33,6 +33,11 @@ interface Order {
   total: number;
   createdAt: string;
   OrderItem: OrderItem[];
+  Transaction?: Array<{
+    paymentMethod?: string;
+    status?: string;
+    fiscalData?: Record<string, unknown> | null;
+  }>;
 }
 
 export function SuccessPage() {
@@ -158,6 +163,19 @@ export function SuccessPage() {
   );
 
   const totalEntradas = allTickets.reduce((acc, ticket) => acc + Math.max(1, Number(ticket.maxUses || 1)), 0);
+  const paymentInfos = (order.Transaction || []).map((tx) => {
+    const fiscal =
+      tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+        ? (tx.fiscalData as Record<string, unknown>)
+        : {};
+    return {
+      method: String(tx.paymentMethod || '-').toUpperCase(),
+      status: String(tx.status || '-').toUpperCase(),
+      paymentTransactionId: String(fiscal.paymentTransactionId || '-'),
+      nsu: String(fiscal.nsu || fiscal.nsuSitef || fiscal.nsuHost || fiscal.providerTransactionId || '-'),
+      authorizationCode: String(fiscal.authorizationCode || fiscal.authCode || '-'),
+    };
+  });
 
   return (
     <div className="public-shell min-h-screen text-slate-800">
@@ -245,6 +263,18 @@ export function SuccessPage() {
         </section>
 
         <div className="space-y-6 print:space-y-0">
+          {paymentInfos.length > 0 ? (
+            <section className="mx-auto max-w-5xl rounded-[1.4rem] border border-cyan-300/35 bg-white/90 p-5 shadow-sm print:hidden">
+              <p className="text-xs font-bold uppercase tracking-[0.18em] text-cyan-700">Dados do pagamento</p>
+              <div className="mt-3 space-y-2">
+                {paymentInfos.map((info, index) => (
+                  <div key={`${info.paymentTransactionId}-${index}`} className="rounded-xl border border-cyan-200/50 bg-cyan-50/70 p-3 text-sm text-cyan-950">
+                    {info.method} • {info.status} • NSU {info.nsu} • AUT {info.authorizationCode}
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
           <section className="mx-auto max-w-5xl rounded-[2rem] border border-cyan-300/35 bg-[linear-gradient(135deg,rgba(255,255,255,0.95),rgba(240,249,255,0.92))] p-6 shadow-[0_24px_70px_rgba(103,232,249,0.14)] print:hidden">
             <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
               <div>

@@ -11,6 +11,7 @@ export type PdvCustomerConfirmationSnapshot = {
     unitPrice: number;
     subtotal: number;
     imageUrl?: string | null;
+    imageFit?: 'CONTAIN' | 'COVER' | null;
   }>;
 };
 
@@ -39,6 +40,7 @@ export type PdvCustomerSuccessSnapshot = {
     unitPrice: number;
     subtotal: number;
     imageUrl?: string | null;
+    imageFit?: 'CONTAIN' | 'COVER' | null;
   }>;
 };
 
