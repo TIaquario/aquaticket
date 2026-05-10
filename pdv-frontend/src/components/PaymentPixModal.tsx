@@ -11,6 +11,8 @@ interface PaymentPixModalProps {
   amount: number;
   onSuccess: (transactionId: string) => void;
   onCancel: () => void;
+  awaitingFinalization?: boolean;
+  finalizationHint?: string;
   onMirrorUpdate?: (snapshot: {
     orderId: string;
     amount: number;
@@ -19,11 +21,22 @@ interface PaymentPixModalProps {
     status: string;
     message: string;
     timeRemaining: number;
+    awaitingFinalization?: boolean;
+    finalizationHint?: string;
   }) => void;
   onMirrorClear?: () => void;
 }
 
-export function PaymentPixModal({ orderId, amount, onSuccess, onCancel, onMirrorUpdate, onMirrorClear }: PaymentPixModalProps) {
+export function PaymentPixModal({
+  orderId,
+  amount,
+  onSuccess,
+  onCancel,
+  awaitingFinalization = false,
+  finalizationHint,
+  onMirrorUpdate,
+  onMirrorClear,
+}: PaymentPixModalProps) {
   const { token, user } = useAuth();
   const [transactionId, setTransactionId] = useState<string>('');
   const [qrCodeBase64, setQrCodeBase64] = useState<string>('');
@@ -280,8 +293,21 @@ export function PaymentPixModal({ orderId, amount, onSuccess, onCancel, onMirror
       status,
       message,
       timeRemaining,
+      awaitingFinalization,
+      finalizationHint: finalizationHint || '',
     });
-  }, [onMirrorUpdate, orderId, amount, qrCodeBase64, qrCodeText, status, message, timeRemaining]);
+  }, [
+    onMirrorUpdate,
+    orderId,
+    amount,
+    qrCodeBase64,
+    qrCodeText,
+    status,
+    message,
+    timeRemaining,
+    awaitingFinalization,
+    finalizationHint,
+  ]);
 
   useEffect(() => {
     return () => {

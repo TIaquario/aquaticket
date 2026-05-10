@@ -23,6 +23,8 @@ export type PdvCustomerPixMirrorSnapshot = {
   status: string;
   message: string;
   timeRemaining: number;
+  awaitingFinalization?: boolean;
+  finalizationHint?: string;
 };
 
 export type PdvCustomerSuccessSnapshot = {

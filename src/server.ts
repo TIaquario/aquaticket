@@ -254,6 +254,22 @@ const extractPaymentTransactionId = (fiscalData: unknown): string | null => {
   return null;
 };
 
+const getPartialFinancialRefunded = (fiscalData: unknown): number => {
+  if (!fiscalData || typeof fiscalData !== 'object' || Array.isArray(fiscalData)) return 0;
+  const value = Number((fiscalData as Record<string, unknown>).partialFinancialRefunded || 0);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+};
+
+const isPixRetryWindowError = (message: unknown): boolean => {
+  const text = String(message || '').toLowerCase();
+  return (
+    text.includes('precondicaofalhou') ||
+    text.includes('pré-condição falhou') ||
+    text.includes('pre-condicao falhou') ||
+    (text.includes('menos de 10 segundos') && text.includes('devolu'))
+  );
+};
+
 const isEcommercePixFiscalData = (paymentMethod: string, fiscalData: Record<string, unknown>): boolean => {
   if (paymentMethod !== 'PIX') return false;
   const source = String(fiscalData.source || '').trim().toLowerCase();
@@ -3008,8 +3024,10 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
               cancelMessage.includes('transação não encontrada') ||
               cancelMessage.includes('transacao não encontrada') ||
               cancelMessage.includes('transação nao encontrada'));
+          const isPixTemporaryRetryWindow =
+            paymentMethod === 'PIX' && isPixRetryWindowError(cancelMessage);
 
-          if (!isPixApprovedPendingRefund && !isEcommercePixWithoutProvider) {
+          if (!isPixApprovedPendingRefund && !isEcommercePixWithoutProvider && !isPixTemporaryRetryWindow) {
             return reply.status(409).send({
               error: `Cancelamento financeiro recusado para ${paymentMethod}: ${String(cancelResponse.message || 'sem mensagem')}`,
             });
@@ -3018,6 +3036,8 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
           nextStatus = isEcommercePixWithoutProvider ? 'CANCELED' : 'REFUND_PENDING';
           if (isEcommercePixWithoutProvider) {
             cancelResponse.message = 'PIX e-commerce sem transacao ativa no gateway registrado como estorno administrativo.';
+          } else if (isPixTemporaryRetryWindow) {
+            cancelResponse.message = 'PIX em janela de processamento do banco (<10s). Tente novamente em alguns segundos.';
           }
         }
         financialSync.push({
@@ -3941,7 +3961,7 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
     reason?: string;
     adminPassword?: string;
     items?: Array<{ orderItemId: string; quantity: number | string }>;
-    refundStrategy?: 'PROPORTIONAL' | 'PIX_FIRST' | 'CASH_FIRST';
+    refundStrategy?: 'PROPORTIONAL' | 'PIX_FIRST' | 'CASH_FIRST' | 'PIX_ONLY' | 'CASH_ONLY';
   };
 
   const reason = body?.reason?.trim() || '';
@@ -3953,9 +3973,12 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
       }))
     : [];
   const refundStrategyRaw = String(body?.refundStrategy || 'PROPORTIONAL').trim().toUpperCase();
-  const refundStrategy: 'PROPORTIONAL' | 'PIX_FIRST' | 'CASH_FIRST' =
-    refundStrategyRaw === 'PIX_FIRST' || refundStrategyRaw === 'CASH_FIRST'
-      ? (refundStrategyRaw as 'PIX_FIRST' | 'CASH_FIRST')
+  const refundStrategy: 'PROPORTIONAL' | 'PIX_FIRST' | 'CASH_FIRST' | 'PIX_ONLY' | 'CASH_ONLY' =
+    refundStrategyRaw === 'PIX_FIRST' ||
+    refundStrategyRaw === 'CASH_FIRST' ||
+    refundStrategyRaw === 'PIX_ONLY' ||
+    refundStrategyRaw === 'CASH_ONLY'
+      ? (refundStrategyRaw as 'PIX_FIRST' | 'CASH_FIRST' | 'PIX_ONLY' | 'CASH_ONLY')
       : 'PROPORTIONAL';
 
   if (!reason) {
@@ -4033,6 +4056,16 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
       return entries;
     };
 
+    const filterByExclusiveStrategy = (entries: TxAlloc[]): TxAlloc[] => {
+      if (refundStrategy === 'PIX_ONLY') {
+        return entries.filter((entry) => entry.paymentMethod === 'PIX');
+      }
+      if (refundStrategy === 'CASH_ONLY') {
+        return entries.filter((entry) => entry.paymentMethod === 'DINHEIRO' || entry.paymentMethod === 'CASH');
+      }
+      return entries;
+    };
+
     if (refundStrategy === 'PROPORTIONAL') {
       const totalAvailable = allocBase.reduce((sum, e) => sum + e.available, 0);
       if (totalAvailable > 0 && remainingRefund > 0) {
@@ -4049,11 +4082,32 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
         }
       }
     } else {
-      for (const entry of sortByStrategy(allocBase)) {
+      for (const entry of sortByStrategy(filterByExclusiveStrategy(allocBase))) {
         if (remainingRefund <= 0) break;
         entry.allocate = Number(Math.min(entry.available, remainingRefund).toFixed(2));
         remainingRefund = Number((remainingRefund - entry.allocate).toFixed(2));
       }
+    }
+
+    const allocatedTotal = Number(
+      allocBase.reduce((sum, entry) => sum + Number(entry.allocate || 0), 0).toFixed(2)
+    );
+    const expectedTotal = Number(Number(result.refundAmount || 0).toFixed(2));
+    if (allocatedTotal + 0.0001 < expectedTotal) {
+      const missing = Number((expectedTotal - allocatedTotal).toFixed(2));
+      if (refundStrategy === 'PIX_ONLY') {
+        return reply.status(409).send({
+          error: `Saldo PIX insuficiente para estorno exclusivo. Falta R$ ${missing.toFixed(2)}.`,
+        });
+      }
+      if (refundStrategy === 'CASH_ONLY') {
+        return reply.status(409).send({
+          error: `Saldo em dinheiro insuficiente para estorno exclusivo. Falta R$ ${missing.toFixed(2)}.`,
+        });
+      }
+      return reply.status(409).send({
+        error: `Nao foi possivel alocar o valor total do estorno parcial. Falta R$ ${missing.toFixed(2)}.`,
+      });
     }
 
     const financialSync: Array<{
@@ -4116,7 +4170,10 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
           message,
           approvedBy: admin?.id || request.user!.userId,
         });
-        const partialFinancialRefunded = Number((entry.alreadyRefunded + entry.allocate).toFixed(2));
+        const partialFinancialRefunded =
+          status === 'CANCELED'
+            ? Number((entry.alreadyRefunded + entry.allocate).toFixed(2))
+            : Number(entry.alreadyRefunded.toFixed(2));
         await prisma.transaction.update({
           where: { id: tx.id },
           data: {

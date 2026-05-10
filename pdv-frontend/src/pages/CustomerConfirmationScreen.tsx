@@ -332,6 +332,12 @@ export function CustomerConfirmationScreen() {
   };
 
   const pixApproved = ['APPROVED', 'PAID', 'AUTHORIZED'].includes(String(pixSnapshot?.status || '').toUpperCase());
+  const pixAwaitingFinalization = pixApproved && Boolean(pixSnapshot?.awaitingFinalization);
+  const pixApprovedTitle = pixAwaitingFinalization ? 'PIX confirmado' : 'Pagamento confirmado';
+  const pixApprovedHeadline = pixAwaitingFinalization ? 'Aguardando finalização' : 'Compra aprovada';
+  const pixApprovedDescription = pixAwaitingFinalization
+    ? (pixSnapshot?.finalizationHint?.trim() || 'O PIX foi aprovado. Aguarde o operador concluir a etapa final da venda.')
+    : 'Seu pedido foi aprovado. Aguarde a liberação final da compra.';
   const activePixSnapshot = pixSnapshot as PdvCustomerPixMirrorSnapshot;
   const waitingMediaItems = buyerScreenSettings.mediaItems.length > 0
     ? buyerScreenSettings.mediaItems
@@ -739,13 +745,13 @@ export function CustomerConfirmationScreen() {
                         ✓
                       </div>
                       <p className="mt-4 text-xs font-semibold uppercase tracking-[0.22em] text-emerald-50 sm:mt-5 sm:text-sm sm:tracking-[0.28em]">
-                        Pagamento confirmado
+                        {pixApprovedTitle}
                       </p>
                       <p className="mt-3 text-2xl font-black leading-none sm:text-4xl">
-                        Compra aprovada
+                        {pixApprovedHeadline}
                       </p>
                       <p className="mt-3 text-sm text-emerald-50/90 sm:text-base">
-                        Seu pedido foi aprovado. Aguarde a liberação final da compra.
+                        {pixApprovedDescription}
                       </p>
                     </div>
                   </div>
@@ -1154,13 +1160,13 @@ export function CustomerConfirmationScreen() {
                         ✓
                       </div>
                       <p className="mt-4 text-xs font-semibold uppercase tracking-[0.22em] text-emerald-50 sm:mt-5 sm:text-sm sm:tracking-[0.28em]">
-                        Pagamento confirmado
+                        {pixApprovedTitle}
                       </p>
                       <p className="mt-3 text-2xl font-black leading-none sm:text-4xl">
-                        Compra aprovada
+                        {pixApprovedHeadline}
                       </p>
                       <p className="mt-3 text-sm text-emerald-50/90 sm:text-base">
-                        Seu pedido foi aprovado. Aguarde a liberação final da compra.
+                        {pixApprovedDescription}
                       </p>
                     </div>
                   </div>

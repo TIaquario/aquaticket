@@ -27,6 +27,7 @@ interface OrderItem {
 
 interface Transaction {
   paymentMethod: string;
+  amount?: number;
   fiscalData?: Record<string, unknown> | null;
 }
 
@@ -86,7 +87,9 @@ export function EstornosVendas() {
   const [reason, setReason] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [partialQuantities, setPartialQuantities] = useState<Record<string, number>>({});
-  const [refundStrategy, setRefundStrategy] = useState<'PROPORTIONAL' | 'PIX_FIRST' | 'CASH_FIRST'>('PROPORTIONAL');
+  const [refundStrategy, setRefundStrategy] = useState<
+    'PROPORTIONAL' | 'PIX_FIRST' | 'CASH_FIRST' | 'PIX_ONLY' | 'CASH_ONLY'
+  >('PROPORTIONAL');
   const [processing, setProcessing] = useState(false);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -641,6 +644,9 @@ function getTotalEntries(item: OrderItem) {
     if (items.some((item) => item.quantity > item.max)) {
       return notify('error', 'Existe item com quantidade acima do permitido.');
     }
+    if (partialRefundPreview.missing > 0) {
+      return notify('error', `Saldo insuficiente para a estratégia escolhida. Falta R$ ${partialRefundPreview.missing.toFixed(2)}.`);
+    }
 
     setProcessing(true);
     try {
@@ -673,6 +679,99 @@ function getTotalEntries(item: OrderItem) {
       setProcessing(false);
     }
   };
+
+  const partialSelectedTotal = useMemo(() => {
+    if (!selected) return 0;
+    return Number(
+      (selected.items || []).reduce((sum, item) => {
+        const qty = Number(partialQuantities[item.id] || 0);
+        if (!Number.isFinite(qty) || qty <= 0) return sum;
+        return sum + qty * Number(item.price || 0);
+      }, 0).toFixed(2)
+    );
+  }, [selected, partialQuantities]);
+
+  const partialRefundPreview = useMemo(() => {
+    if (!selected || partialSelectedTotal <= 0) {
+      return { allocations: [] as Array<{ method: string; amount: number }>, missing: 0 };
+    }
+
+    const toAvailable = (tx: Transaction) => {
+      const fiscalMap =
+        tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>)
+          : {};
+      const refunded = toNumber(fiscalMap.partialFinancialRefunded);
+      return Number(Math.max(0, toNumber(tx.amount) - refunded).toFixed(2));
+    };
+
+    const base = (selected.transactions || [])
+      .map((tx) => ({
+        method: String(tx.paymentMethod || '').toUpperCase(),
+        available: toAvailable(tx),
+        allocate: 0,
+      }))
+      .filter((entry) => entry.available > 0);
+
+    const sortByPriority = (entries: typeof base) => {
+      if (refundStrategy === 'PIX_FIRST') {
+        return [...entries].sort((a, b) => {
+          const pa = a.method === 'PIX' ? 0 : a.method === 'DINHEIRO' ? 2 : 1;
+          const pb = b.method === 'PIX' ? 0 : b.method === 'DINHEIRO' ? 2 : 1;
+          return pa - pb;
+        });
+      }
+      if (refundStrategy === 'CASH_FIRST') {
+        return [...entries].sort((a, b) => {
+          const pa = a.method === 'DINHEIRO' ? 0 : a.method === 'PIX' ? 1 : 2;
+          const pb = b.method === 'DINHEIRO' ? 0 : b.method === 'PIX' ? 1 : 2;
+          return pa - pb;
+        });
+      }
+      return entries;
+    };
+
+    const applyExclusive = (entries: typeof base) => {
+      if (refundStrategy === 'PIX_ONLY') return entries.filter((entry) => entry.method === 'PIX');
+      if (refundStrategy === 'CASH_ONLY') return entries.filter((entry) => entry.method === 'DINHEIRO' || entry.method === 'CASH');
+      return entries;
+    };
+
+    let remaining = partialSelectedTotal;
+    if (refundStrategy === 'PROPORTIONAL') {
+      const totalAvailable = base.reduce((sum, entry) => sum + entry.available, 0);
+      if (totalAvailable > 0) {
+        let allocated = 0;
+        for (let i = 0; i < base.length; i++) {
+          const entry = base[i];
+          if (i === base.length - 1) {
+            entry.allocate = Number(Math.max(0, Math.min(entry.available, remaining - allocated)).toFixed(2));
+          } else {
+            const share = (remaining * entry.available) / totalAvailable;
+            entry.allocate = Number(Math.max(0, Math.min(entry.available, share)).toFixed(2));
+          }
+          allocated = Number((allocated + entry.allocate).toFixed(2));
+        }
+      }
+    } else {
+      for (const entry of sortByPriority(applyExclusive(base))) {
+        if (remaining <= 0) break;
+        entry.allocate = Number(Math.min(entry.available, remaining).toFixed(2));
+        remaining = Number((remaining - entry.allocate).toFixed(2));
+      }
+    }
+
+    const byMethod = new Map<string, number>();
+    base.forEach((entry) => {
+      if (entry.allocate <= 0) return;
+      byMethod.set(entry.method, Number(((byMethod.get(entry.method) || 0) + entry.allocate).toFixed(2)));
+    });
+
+    const allocatedTotal = Number(Array.from(byMethod.values()).reduce((sum, value) => sum + value, 0).toFixed(2));
+    const missing = Number(Math.max(0, partialSelectedTotal - allocatedTotal).toFixed(2));
+    const allocations = Array.from(byMethod.entries()).map(([method, amount]) => ({ method, amount }));
+    return { allocations, missing };
+  }, [selected, partialSelectedTotal, refundStrategy]);
 
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
@@ -1187,15 +1286,41 @@ function getTotalEntries(item: OrderItem) {
                 <select
                   className={input}
                   value={refundStrategy}
-                  onChange={(e) => setRefundStrategy(e.target.value as 'PROPORTIONAL' | 'PIX_FIRST' | 'CASH_FIRST')}
+                  onChange={(e) =>
+                    setRefundStrategy(
+                      e.target.value as 'PROPORTIONAL' | 'PIX_FIRST' | 'CASH_FIRST' | 'PIX_ONLY' | 'CASH_ONLY'
+                    )
+                  }
                 >
                   <option value="PROPORTIONAL">Proporcional (Recomendado)</option>
                   <option value="PIX_FIRST">PIX primeiro</option>
                   <option value="CASH_FIRST">Dinheiro primeiro</option>
+                  <option value="PIX_ONLY">Somente PIX (Exclusivo)</option>
+                  <option value="CASH_ONLY">Somente Dinheiro (Exclusivo)</option>
                 </select>
                 <p className="mt-1 text-xs text-slate-500">
                   Define como o valor parcial será distribuído entre as parcelas de pagamento.
                 </p>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <p className="text-sm font-semibold text-slate-800 mb-2">Prévia financeira do estorno parcial</p>
+                <p className="text-sm text-slate-700">Valor selecionado: <span className="font-semibold">R$ {partialSelectedTotal.toFixed(2)}</span></p>
+                <div className="mt-2 space-y-1 text-sm text-slate-600">
+                  {partialRefundPreview.allocations.length === 0 && (
+                    <p>Nenhum valor alocado ainda.</p>
+                  )}
+                  {partialRefundPreview.allocations.map((entry) => (
+                    <p key={entry.method}>
+                      {PAYMENT_METHOD_LABEL[normalizePaymentMethod(entry.method) || 'PIX'] || entry.method}: R$ {entry.amount.toFixed(2)}
+                    </p>
+                  ))}
+                </div>
+                {partialRefundPreview.missing > 0 && (
+                  <p className="mt-2 text-sm font-semibold text-rose-700">
+                    Saldo insuficiente para esta estratégia. Falta R$ {partialRefundPreview.missing.toFixed(2)}.
+                  </p>
+                )}
               </div>
 
               <div>

@@ -798,6 +798,8 @@ function App() {
     status: string;
     message: string;
     timeRemaining: number;
+    awaitingFinalization?: boolean;
+    finalizationHint?: string;
   }) => {
     publishBridgeEvent({ type: 'SHOW_PIX', snapshot });
   }, [publishBridgeEvent]);
@@ -2698,6 +2700,14 @@ function App() {
         <PaymentPixModal
           orderId={pendingOrderId}
           amount={paymentModalAmount > 0 ? paymentModalAmount : total}
+          awaitingFinalization={splitPaymentEnabled || hasPartialApproved}
+          finalizationHint={
+            splitPaymentEnabled
+              ? 'Após o PIX, o caixa concluirá a segunda forma de pagamento.'
+              : hasPartialApproved
+                ? 'Após este PIX, o caixa concluirá o restante da venda.'
+                : ''
+          }
           onSuccess={handlePaymentSuccess}
           onCancel={handlePaymentCancel}
           onMirrorUpdate={publishPixMirror}
