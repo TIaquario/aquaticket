@@ -193,15 +193,16 @@ export class BradescoPixProvider implements IPixProvider {
 
   async queryPayment(transactionId: string): Promise<QueryPaymentResponse> {
     const tracked = this.resolveTrackedTransaction(transactionId);
-    if (!tracked) {
-      return {
-        transactionId,
-        status: PaymentStatus.ERROR,
-        message: 'Transacao PIX nao encontrada',
-      };
-    }
-
-    const providerTransactionId = tracked.providerTransactionId;
+    const providerTransactionId = this.normalizeProviderTransactionId(transactionId);
+    const trackedBase: BradescoPixTransaction = tracked || {
+      id: transactionId.startsWith('pix_') ? transactionId : `pix_${providerTransactionId}`,
+      providerTransactionId,
+      orderId: '',
+      amount: 0,
+      status: PaymentStatus.PENDING,
+      expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+      createdAt: new Date(),
+    };
 
     try {
       const response = await this.requestJson<any>({
@@ -213,34 +214,61 @@ export class BradescoPixProvider implements IPixProvider {
       const status = this.mapBradescoStatusToPaymentStatus(response);
       const message = this.extractStatusMessage(response, status);
 
-      tracked.status = status;
-      tracked.lastMessage = message;
-      if (!tracked.qrCode) {
-        tracked.qrCode = this.extractQrCodeValue(response) || tracked.qrCode;
+      trackedBase.status = status;
+      trackedBase.lastMessage = message;
+      if (!trackedBase.qrCode) {
+        trackedBase.qrCode = this.extractQrCodeValue(response) || trackedBase.qrCode;
       }
-      this.transactions.set(tracked.id, tracked);
+      this.transactions.set(trackedBase.id, trackedBase);
+      this.providerToInternal.set(providerTransactionId, trackedBase.id);
 
       return {
-        transactionId: tracked.id,
+        transactionId: trackedBase.id,
         status,
         message,
       };
     } catch (error) {
       return {
-        transactionId: tracked.id,
-        status: tracked.status,
-        message: (error as Error).message || tracked.lastMessage || 'Falha ao consultar PIX Bradesco',
+        transactionId: trackedBase.id,
+        status: trackedBase.status,
+        message: (error as Error).message || trackedBase.lastMessage || 'Falha ao consultar PIX Bradesco',
       };
     }
   }
 
   async cancelPayment(request: CancelPaymentRequest): Promise<CancelPaymentResponse> {
     const tracked = this.resolveTrackedTransaction(request.transactionId);
+    const providerTransactionId = this.normalizeProviderTransactionId(request.transactionId);
+    const trackedBase: BradescoPixTransaction = tracked || {
+      id: request.transactionId.startsWith('pix_') ? request.transactionId : `pix_${providerTransactionId}`,
+      providerTransactionId,
+      orderId: request.orderId,
+      amount: 0,
+      status: PaymentStatus.PENDING,
+      expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+      createdAt: new Date(),
+    };
+
     if (!tracked) {
+      this.transactions.set(trackedBase.id, trackedBase);
+      this.providerToInternal.set(providerTransactionId, trackedBase.id);
+    }
+
+    const remoteStatus = await this.queryPayment(trackedBase.id).catch(() => null);
+    if (remoteStatus?.status === PaymentStatus.APPROVED) {
+      trackedBase.status = PaymentStatus.APPROVED;
+      trackedBase.lastMessage = remoteStatus.message || 'Pagamento ja aprovado. Use processo de estorno.';
+      this.transactions.set(trackedBase.id, trackedBase);
+      return {
+        success: false,
+        message: 'Pagamento ja aprovado. Use processo de estorno.',
+      };
+    }
+    if (remoteStatus?.status === PaymentStatus.ERROR && /nao encontrada|não encontrada/i.test(String(remoteStatus.message || ''))) {
       return { success: false, message: 'Transacao PIX nao encontrada' };
     }
 
-    if (tracked.status === PaymentStatus.APPROVED) {
+    if (trackedBase.status === PaymentStatus.APPROVED) {
       return {
         success: false,
         message: 'Pagamento ja aprovado. Use processo de estorno.',
@@ -250,7 +278,7 @@ export class BradescoPixProvider implements IPixProvider {
     try {
       await this.requestJson({
         method: 'PATCH',
-        url: `${this.baseUrl}${this.queryChargePath}/${tracked.providerTransactionId}`,
+        url: `${this.baseUrl}${this.queryChargePath}/${trackedBase.providerTransactionId}`,
         body: {
           status: 'REMOVIDA_PELO_USUARIO_RECEBEDOR',
         },
@@ -261,9 +289,9 @@ export class BradescoPixProvider implements IPixProvider {
       // Mesmo assim atualizamos estado local para bloquear reutilizacao.
     }
 
-    tracked.status = PaymentStatus.CANCELED;
-    tracked.lastMessage = 'Pagamento PIX cancelado';
-    this.transactions.set(tracked.id, tracked);
+    trackedBase.status = PaymentStatus.CANCELED;
+    trackedBase.lastMessage = 'Pagamento PIX cancelado';
+    this.transactions.set(trackedBase.id, trackedBase);
 
     return {
       success: true,
@@ -292,10 +320,15 @@ export class BradescoPixProvider implements IPixProvider {
   private resolveTrackedTransaction(transactionId: string): BradescoPixTransaction | null {
     const direct = this.transactions.get(transactionId);
     if (direct) return direct;
-    const providerTxid = transactionId.startsWith('pix_') ? transactionId.slice(4) : transactionId;
+    const providerTxid = this.normalizeProviderTransactionId(transactionId);
     const internalId = this.providerToInternal.get(providerTxid);
     if (!internalId) return null;
     return this.transactions.get(internalId) || null;
+  }
+
+  private normalizeProviderTransactionId(transactionId: string): string {
+    const normalized = String(transactionId || '').trim();
+    return normalized.startsWith('pix_') ? normalized.slice(4) : normalized;
   }
 
   private buildProviderTransactionId(orderId: string): string {
