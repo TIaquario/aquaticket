@@ -7,6 +7,8 @@ interface GeneratedTicket {
   name: string;
   qrToken: string;
   maxUses?: number;
+  unitPrice?: number;
+  price?: number;
 }
 
 interface PrintModalProps {
@@ -78,6 +80,18 @@ const PRINT_TICKET_STYLES = `
   .ticket-note,
   .ticket-footer {
     font-size: 13px;
+    color: #000 !important;
+  }
+  .ticket-note {
+    margin: 1.4mm auto 0 auto;
+    padding: 0.8mm 2.2mm;
+    display: inline-block;
+    border: 2px solid #000;
+    font-size: 18px;
+    font-weight: 900;
+    line-height: 1.1;
+    letter-spacing: 0.4px;
+    background: #fff;
     color: #000 !important;
   }
   .ticket-divider {

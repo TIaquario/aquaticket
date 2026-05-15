@@ -23,6 +23,7 @@ interface AuthContextData {
   register: (data: RegisterData) => Promise<void>;
   logout: () => void;
   updateProfile: (data: Partial<Customer>) => Promise<void>;
+  completeOAuthSession: (token: string, customer: Customer) => void;
 }
 
 interface RegisterData {
@@ -154,6 +155,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const completeOAuthSession = (tokenData: string, customerData: Customer) => {
+    setCustomer(customerData);
+    setToken(tokenData);
+    localStorage.setItem('@AquaTicket:token', tokenData);
+    localStorage.setItem('@AquaTicket:customer', JSON.stringify(customerData));
+    axios.defaults.headers.common['Authorization'] = `Bearer ${tokenData}`;
+  };
+
   return (
     <AuthContext.Provider
       value={{
@@ -165,6 +174,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         register,
         logout,
         updateProfile,
+        completeOAuthSession,
       }}
     >
       {children}

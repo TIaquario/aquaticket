@@ -6,6 +6,8 @@ interface GeneratedTicket {
   name: string;
   qrToken: string;
   maxUses?: number;
+  unitPrice?: number;
+  price?: number;
 }
 
 export type TicketPrintTemplate = 'premium' | 'compacto';
@@ -26,6 +28,7 @@ export const PrintableTicket = ({ ticket, orderId, onReady, template = 'premium'
   const isCortesia = normalizedName.includes('CORTESIA');
   const totalEntries = Number.isFinite(ticket.maxUses as number) && Number(ticket.maxUses) > 0 ? Number(ticket.maxUses) : 1;
   const usageText = totalEntries > 1 ? `Válido para ${totalEntries} entradas` : 'Válido para 1 entrada';
+  const ticketValue = Number(ticket.unitPrice ?? ticket.price ?? 0);
   const issuedAt = new Date().toLocaleString('pt-BR', {
     day: '2-digit',
     month: '2-digit',
@@ -63,6 +66,7 @@ export const PrintableTicket = ({ ticket, orderId, onReady, template = 'premium'
         <section className="ticket-section">
           <h3 className="ticket-product">{ticket.name}</h3>
           <p className="ticket-highlight">{usageText}</p>
+          {ticketValue > 0 && <p className="ticket-note">R$ {ticketValue.toFixed(2)}</p>}
           {isCortesia && (
             <div className="ticket-cortesia-wrap">
               <span className="ticket-cortesia">CORTESIA</span>

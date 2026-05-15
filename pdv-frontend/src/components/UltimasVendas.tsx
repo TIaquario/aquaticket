@@ -83,8 +83,10 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
   const [filterDate, setFilterDate] = useState<string>(getTodayDateInput());
   const [loading, setLoading] = useState(true);
   const [reimprimindo, setReimprimindo] = useState<string | null>(null);
-  const [ticketsToPrint, setTicketsToPrint] = useState<{ name: string; qrToken: string }[]>([]);
+  const [ticketsToPrint, setTicketsToPrint] = useState<{ name: string; qrToken: string; unitPrice?: number }[]>([]);
   const [orderIdToPrint, setOrderIdToPrint] = useState<string>('');
+  const [pdvPixReceiptCopies, setPdvPixReceiptCopies] = useState<number>(2);
+  const [pdvTefReceiptCopies, setPdvTefReceiptCopies] = useState<number>(2);
   const [cancelTarget, setCancelTarget] = useState<Order | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
@@ -140,6 +142,28 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterDate]);
 
+  useEffect(() => {
+    const loadPrintSettings = async () => {
+      if (!token) return;
+      try {
+        const response = await fetch(`${API_BASE_URL}/api/settings/operational`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        });
+        if (!response.ok) return;
+        const data = await response.json();
+        const pixCopies = Math.min(5, Math.max(1, Number(data?.pdvPixReceiptCopies || 2)));
+        const tefCopies = Math.min(5, Math.max(1, Number(data?.pdvTefReceiptCopies || 2)));
+        setPdvPixReceiptCopies(pixCopies);
+        setPdvTefReceiptCopies(tefCopies);
+      } catch {
+        // fallback para padrões locais
+      }
+    };
+    loadPrintSettings();
+  }, [token]);
+
   const carregarPedidos = async (targetDate?: string) => {
     try {
       setLoading(true);
@@ -165,6 +189,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       const mappedOrders = (Array.isArray(data) ? data : []).map(normalizeOrder);
       
       setOrders(mappedOrders);
+      setLoading(false);
 
       const ordersWithCancellation = mappedOrders.filter((order) => hasCancellationReceipt(order));
       if (!ordersWithCancellation.length) {
@@ -249,7 +274,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       });
 
       // Preparar dados para impressão
-      const tickets: Array<{ name: string; qrToken: string }> = mappedOrder.items.flatMap((item: OrderItem) => {
+      const tickets: Array<{ name: string; qrToken: string; unitPrice?: number }> = mappedOrder.items.flatMap((item: OrderItem) => {
         const instances = item.TicketInstance || item.ticketInstances || [];
         return instances.map((instance: TicketInstance) => {
           const qrToken = instance.qrCode || instance.id;
@@ -258,6 +283,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
           return {
             name: item.ticket?.name || item.Ticket?.name || 'Ingresso',
             qrToken,
+            unitPrice: Number(item.price || 0),
           };
         });
       });
@@ -314,7 +340,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
         alert('Comprovante PIX não encontrado.');
         return;
       }
-      printPixReceipt(data);
+      printPixReceipt(data, { copies: pdvPixReceiptCopies });
     } catch (error) {
       console.error('Erro ao reimprimir comprovante PIX:', error);
       alert('Erro ao reimprimir comprovante PIX');
@@ -352,11 +378,13 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
     return String(fiscalMap.paymentTransactionId || '').trim();
   };
 
-  const printTefReceipt = (content: string, title: string) => {
+  const printTefReceipt = (content: string, title: string, copies = 1) => {
+    const totalCopies = Math.min(5, Math.max(1, Math.floor(Number(copies || 1))));
     printThermalReceipt({
       title,
       text: String(content || ''),
-      copies: 1,
+      copies: totalCopies,
+      separateCopies: totalCopies > 1,
       mode: 'POPUP',
       fontSize: 14,
       lineHeight: 1.3,
@@ -405,7 +433,11 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
         receipts.push(`TEF ${txId}\n${String(data.receipt)}`);
       }
 
-      printTefReceipt(receipts.join('\n\n--------------------------------\n\n'), `COMPROVANTE TEF - PEDIDO ${order.id.slice(0, 8)}`);
+      printTefReceipt(
+        receipts.join('\n\n--------------------------------\n\n'),
+        `COMPROVANTE TEF - PEDIDO ${order.id.slice(0, 8)}`,
+        pdvTefReceiptCopies
+      );
     } catch (error) {
       console.error('Erro ao reimprimir comprovante TEF:', error);
       alert('Erro ao reimprimir comprovante TEF');
@@ -436,7 +468,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       if (receiptType === 'PARCIAL') titlePrefix = 'COMPROVANTE ESTORNO PARCIAL';
       if (receiptType === 'MISTO') titlePrefix = 'COMPROVANTE CANCELAMENTO / ESTORNO';
       if (receiptType === 'TOTAL') titlePrefix = 'COMPROVANTE CANCELAMENTO TOTAL';
-      printTefReceipt(String(data.receipt), `${titlePrefix} - PEDIDO ${orderId.slice(0, 8)}`);
+      printTefReceipt(String(data.receipt), `${titlePrefix} - PEDIDO ${orderId.slice(0, 8)}`, pdvTefReceiptCopies);
     } catch (error) {
       console.error('Erro ao imprimir comprovante de cancelamento:', error);
       alert('Erro ao imprimir comprovante de cancelamento');

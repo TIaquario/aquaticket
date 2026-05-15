@@ -132,6 +132,75 @@ export class CustomerAuthService {
   }
 
   /**
+   * Login/registro social (OAuth) por email.
+   * Se já existir cliente com o email, autentica.
+   * Se não existir, cria conta automaticamente marcada como verificada.
+   */
+  static async loginWithSocialProfile(data: {
+    provider: 'google' | 'facebook' | 'apple';
+    email: string;
+    name: string;
+    phone?: string;
+  }) {
+    const normalizedEmail = String(data.email || '').trim().toLowerCase();
+    const normalizedName = String(data.name || '').trim();
+    if (!normalizedEmail || !normalizedName) {
+      throw new Error('Dados insuficientes para login social');
+    }
+
+    let customer = await prisma.customer.findUnique({
+      where: { email: normalizedEmail },
+    });
+
+    if (!customer) {
+      const randomPassword = crypto.randomBytes(24).toString('hex');
+      const passwordHash = await bcrypt.hash(randomPassword, 10);
+      customer = await prisma.customer.create({
+        data: {
+          email: normalizedEmail,
+          passwordHash,
+          name: normalizedName,
+          phone: data.phone || null,
+          emailVerified: true,
+          emailVerifiedAt: new Date(),
+          isActive: true,
+        },
+      });
+    } else {
+      if (!customer.isActive) {
+        throw new Error('ACCOUNT_INACTIVE');
+      }
+      customer = await prisma.customer.update({
+        where: { id: customer.id },
+        data: {
+          lastLoginAt: new Date(),
+          ...(customer.emailVerified ? {} : { emailVerified: true, emailVerifiedAt: new Date() }),
+        },
+      });
+    }
+
+    const token = this.generateToken({
+      customerId: customer.id,
+      email: customer.email,
+      name: customer.name,
+    });
+
+    return {
+      customer: {
+        id: customer.id,
+        email: customer.email,
+        name: customer.name,
+        phone: customer.phone,
+        document: customer.document,
+        emailVerified: customer.emailVerified,
+        loyaltyPoints: customer.loyaltyPoints,
+        totalSpent: customer.totalSpent,
+      },
+      token,
+    };
+  }
+
+  /**
    * Solicitar recuperação de senha
    */
   static async requestPasswordReset(email: string) {

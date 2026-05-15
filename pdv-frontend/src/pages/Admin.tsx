@@ -791,11 +791,11 @@ export function Admin() {
           </div>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
             <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-3">
-              <p className="text-xs text-indigo-700">Combos vendidos</p>
+              <p className="text-xs text-indigo-700">Ingressos vendidos</p>
               <p className="text-2xl font-bold text-indigo-700">{combosTempoReal.totalItensVendidos}</p>
             </div>
             <div className="rounded-lg border border-cyan-200 bg-cyan-50 p-3">
-              <p className="text-xs text-cyan-700">Entradas de combo</p>
+              <p className="text-xs text-cyan-700">Entradas totais</p>
               <p className="text-2xl font-bold text-cyan-700">{combosTempoReal.totalEntradas}</p>
             </div>
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
@@ -812,7 +812,7 @@ export function Admin() {
             <table className="min-w-full text-sm">
               <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                 <tr>
-                  <th className="px-3 py-2 text-left">Combo</th>
+                  <th className="px-3 py-2 text-left">Ingresso</th>
                   <th className="px-3 py-2 text-right">Vendidos</th>
                   <th className="px-3 py-2 text-right">Entradas</th>
                   <th className="px-3 py-2 text-right">Consumidas</th>
@@ -824,7 +824,7 @@ export function Admin() {
                 {combosTempoReal.porProduto.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-3 py-5 text-center text-slate-500">
-                      Nenhum combo vendido hoje.
+                      Nenhum ingresso vendido hoje.
                     </td>
                   </tr>
                 ) : (

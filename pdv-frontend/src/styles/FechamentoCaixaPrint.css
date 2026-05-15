@@ -115,4 +115,17 @@
     color: #000 !important;
     font-weight: 900;
   }
+
+  .receipt-signature-block {
+    margin-top: 8px;
+  }
+
+  .receipt-signature-space {
+    height: 26mm;
+  }
+
+  .receipt-signature-line {
+    text-align: center;
+    margin-top: 2px;
+  }
 }

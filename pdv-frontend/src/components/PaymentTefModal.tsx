@@ -1,7 +1,6 @@
 ﻿import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import { hasPdvPermission, pdvPermissionDeniedMessage, requiresManagerPassword } from '../security/pdvPermissions';
-import { promptPassword } from '../utils/passwordPrompt';
+import { hasPdvPermission, pdvPermissionDeniedMessage } from '../security/pdvPermissions';
 import { API_BASE_URL } from '../lib/apiBase';
 import '../styles/PaymentModal.css';
 
@@ -314,17 +313,6 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
       }
 
       if (transactionId && (status === 'PENDING' || status === 'PROCESSING')) {
-        let adminPassword = '';
-        if (requiresManagerPassword('pdv.cancel.payment')) {
-          adminPassword = (await promptPassword('Senha gerencial para cancelar pagamento TEF')) || '';
-          if (!adminPassword.trim()) {
-            alert('Cancelamento abortado: senha gerencial obrigatória.');
-            cancelingRef.current = false;
-            setIsCanceling(false);
-            return;
-          }
-        }
-
         const response = await fetch(`${API_BASE_URL}/payment/cancel`, {
           method: 'POST',
           headers: {
@@ -335,7 +323,6 @@ export function PaymentTefModal({ orderId, amount, method, onSuccess, onCancel }
             transactionId,
             orderId,
             reason: 'Cancelado pelo operador',
-            adminPassword: adminPassword.trim(),
           }),
         });
         if (!response.ok) {

@@ -1,13 +1,16 @@
-﻿import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { usePublicOperationalStatus } from '../hooks/usePublicOperationalStatus';
 import { BRAND_MEMORY_SHORT } from '../lib/brandNarrative';
+import { API_BASE_URL } from '../lib/apiBase';
+
+type SocialProvider = 'google' | 'facebook' | 'apple';
 
 export function LoginPage() {
   const navigate = useNavigate();
-  const { login } = useAuth();
+  const { login, completeOAuthSession } = useAuth();
   const { operationalStatus } = usePublicOperationalStatus();
   const [formData, setFormData] = useState({
     email: '',
@@ -15,6 +18,42 @@ export function LoginPage() {
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  const handleSocialLogin = (provider: SocialProvider) => {
+    const redirectTo = encodeURIComponent('/login');
+    window.location.href = `${API_BASE_URL}/api/public/auth/oauth/${provider}/start?redirectTo=${redirectTo}`;
+  };
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const oauth = params.get('oauth');
+    if (!oauth) return;
+
+    if (oauth === 'error') {
+      setError(params.get('message') || 'Falha no login social');
+      window.history.replaceState({}, document.title, '/login');
+      return;
+    }
+
+    const token = params.get('token') || '';
+    const customerEncoded = params.get('customer') || '';
+    if (!token || !customerEncoded) {
+      setError('Retorno OAuth invalido.');
+      window.history.replaceState({}, document.title, '/login');
+      return;
+    }
+
+    try {
+      const json = atob(customerEncoded.replace(/-/g, '+').replace(/_/g, '/'));
+      const customer = JSON.parse(json);
+      completeOAuthSession(token, customer);
+      window.history.replaceState({}, document.title, '/login');
+      navigate('/minha-conta');
+    } catch {
+      setError('Nao foi possivel concluir o login social.');
+      window.history.replaceState({}, document.title, '/login');
+    }
+  }, [completeOAuthSession, navigate]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -93,7 +132,37 @@ export function LoginPage() {
             </button>
           </form>
 
-        <div className="mt-6 text-center text-sm text-slate-800">
+          <div className="my-5 flex items-center gap-3">
+            <div className="h-px flex-1 bg-cyan-200" />
+            <span className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">ou</span>
+            <div className="h-px flex-1 bg-cyan-200" />
+          </div>
+
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={() => handleSocialLogin('google')}
+              className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-900 transition hover:bg-slate-50"
+            >
+              Entrar com o Google
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSocialLogin('facebook')}
+              className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-900 transition hover:bg-slate-50"
+            >
+              Entrar com o Facebook
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSocialLogin('apple')}
+              className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-900 transition hover:bg-slate-50"
+            >
+              Entrar com o Apple ID
+            </button>
+          </div>
+
+          <div className="mt-6 text-center text-sm text-slate-800">
             Não tem uma conta?{' '}
             <Link to="/registrar" className="font-bold text-slate-950 hover:text-slate-700">
               Criar conta grátis
@@ -110,3 +179,4 @@ export function LoginPage() {
     </div>
   );
 }
+

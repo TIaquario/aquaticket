@@ -89,6 +89,7 @@ const DEFAULT_BUYER_SCREEN_SETTINGS: BuyerScreenSettings = {
     'Enquanto a próxima venda não chega, a tela do comprador já prepara o clima do passeio com imagens e vídeos que despertam expectativa, encanto e memória afetiva.',
   mediaItems: WAITING_MEDIA.map((item) => ({ ...item })),
 };
+const BUYER_SCREEN_SETTINGS_CACHE_KEY = 'pdv_customer_screen_theme_v1';
 
 const normalizeBuyerMediaUrl = (value: string): string => {
   const raw = String(value || '').trim();
@@ -119,6 +120,12 @@ export function CustomerConfirmationScreen() {
   const [confirmationScale, setConfirmationScale] = useState(1);
   const [successScale, setSuccessScale] = useState(1);
   const [allowWaitingVideoPlayback, setAllowWaitingVideoPlayback] = useState(false);
+  const [forceStaticWaitingFallback, setForceStaticWaitingFallback] = useState(false);
+  const [waitingVideoRenderToken, setWaitingVideoRenderToken] = useState(0);
+  const waitingVideoRef = useRef<HTMLVideoElement | null>(null);
+  const waitingVideoLastTimeRef = useRef(0);
+  const waitingVideoStallCountRef = useRef(0);
+  const waitingVideoRecoveryAttemptsRef = useRef(0);
 
   const consumeEnvelope = useCallback((envelope: PdvCustomerBridgeEnvelope | null) => {
     if (!envelope || seenEventsRef.current.has(envelope.eventId)) return;
@@ -160,7 +167,42 @@ export function CustomerConfirmationScreen() {
     }
   }, []);
 
+  const parseBuyerScreenSettingsCache = useCallback((raw: string | null): BuyerScreenSettings | null => {
+    if (!raw) return null;
+    try {
+      const data = JSON.parse(raw) as Partial<BuyerScreenSettings>;
+      const mediaItems = Array.isArray(data?.mediaItems)
+        ? data.mediaItems
+            .map((item) => {
+              const media = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+              return {
+                type: media.type === 'image' ? 'image' : 'video',
+                src: String(media.src || '').trim(),
+                poster: String(media.poster || '').trim(),
+                title: String(media.title || '').trim(),
+                caption: String(media.caption || '').trim(),
+              } as BuyerScreenMediaItem;
+            })
+            .filter((item) => item.src)
+        : [];
+      if (!mediaItems.length) return null;
+      return {
+        ...DEFAULT_BUYER_SCREEN_SETTINGS,
+        ...data,
+        mediaItems,
+        logoHeight: Math.max(20, Math.min(96, Number(data.logoHeight || DEFAULT_BUYER_SCREEN_SETTINGS.logoHeight))),
+      };
+    } catch {
+      return null;
+    }
+  }, []);
+
   useEffect(() => {
+    const cached = parseBuyerScreenSettingsCache(localStorage.getItem(BUYER_SCREEN_SETTINGS_CACHE_KEY));
+    if (cached) {
+      setBuyerScreenSettings(cached);
+    }
+
     const loadBuyerScreenSettings = async () => {
       try {
         const res = await fetch(`${api}/api/settings/public-site-theme/public`);
@@ -181,7 +223,7 @@ export function CustomerConfirmationScreen() {
               .filter((item: BuyerScreenMediaItem) => item.src)
           : DEFAULT_BUYER_SCREEN_SETTINGS.mediaItems;
 
-        setBuyerScreenSettings({
+        const nextSettings: BuyerScreenSettings = {
           waitingEyebrow: String(data?.buyerScreen?.waitingEyebrow || DEFAULT_BUYER_SCREEN_SETTINGS.waitingEyebrow),
           logoUrl: String(data?.buyerScreen?.logoUrl || DEFAULT_BUYER_SCREEN_SETTINGS.logoUrl),
           logoHeight: Math.max(20, Math.min(96, Number(data?.buyerScreen?.logoHeight ?? DEFAULT_BUYER_SCREEN_SETTINGS.logoHeight) || DEFAULT_BUYER_SCREEN_SETTINGS.logoHeight)),
@@ -195,14 +237,20 @@ export function CustomerConfirmationScreen() {
           waitingSideHighlight: String(data?.buyerScreen?.waitingSideHighlight || DEFAULT_BUYER_SCREEN_SETTINGS.waitingSideHighlight),
           waitingSideDescription: String(data?.buyerScreen?.waitingSideDescription || DEFAULT_BUYER_SCREEN_SETTINGS.waitingSideDescription),
           mediaItems: mediaItems.length > 0 ? mediaItems : DEFAULT_BUYER_SCREEN_SETTINGS.mediaItems,
-        });
+        };
+        setBuyerScreenSettings(nextSettings);
+        try {
+          localStorage.setItem(BUYER_SCREEN_SETTINGS_CACHE_KEY, JSON.stringify(nextSettings));
+        } catch {
+          // no-op
+        }
       } catch {
-        setBuyerScreenSettings(DEFAULT_BUYER_SCREEN_SETTINGS);
+        // Mantém o último cache válido em vez de voltar para padrão antigo.
       }
     };
 
     loadBuyerScreenSettings();
-  }, [api]);
+  }, [api, parseBuyerScreenSettingsCache]);
 
   useEffect(() => {
     const channel = createPdvCustomerBridgeChannel();
@@ -404,7 +452,7 @@ export function CustomerConfirmationScreen() {
       : oneItemPreviewHeight;
   const waitingMinimalTextMode = waitingUltraCompactMode || viewport.height < 760;
   const waitingScreenActive = !snapshot && !pixSnapshot && !successSnapshot;
-  const shouldUseStaticWaitingMedia = !allowWaitingVideoPlayback;
+  const shouldUseStaticWaitingMedia = !allowWaitingVideoPlayback || forceStaticWaitingFallback;
   const confirmationDenseMode = minimalConfirmationMode || microTabletViewport || confirmationScale < 0.9;
   const successMinimalTextMode = successUltraCompactMode || successScale < 0.9;
 
@@ -482,7 +530,81 @@ export function CustomerConfirmationScreen() {
     // Ao voltar para a tela de espera (inclusive entre impressões),
     // libera o vídeo imediatamente para evitar ficar preso em imagem estática.
     setAllowWaitingVideoPlayback(true);
+    setForceStaticWaitingFallback(false);
+    waitingVideoRecoveryAttemptsRef.current = 0;
+    setWaitingVideoRenderToken((prev) => prev + 1);
   }, [waitingScreenActive]);
+
+  useEffect(() => {
+    if (!waitingScreenActive || shouldUseStaticWaitingMedia) return;
+    if (activeWaitingMedia?.type !== 'video') return;
+    const video = waitingVideoRef.current;
+    if (!video) return;
+
+    const tryPlay = () => {
+      video.muted = true;
+      const playAttempt = video.play();
+      if (playAttempt && typeof playAttempt.catch === 'function') {
+        playAttempt.catch(() => {
+          // Força remount para recuperar ciclos em que o autoplay falha silenciosamente.
+          setWaitingVideoRenderToken((prev) => prev + 1);
+        });
+      }
+    };
+
+    tryPlay();
+    const retry = window.setTimeout(tryPlay, 250);
+    return () => window.clearTimeout(retry);
+  }, [waitingScreenActive, shouldUseStaticWaitingMedia, activeWaitingMedia, waitingMediaIndex]);
+
+  useEffect(() => {
+    if (!waitingScreenActive || shouldUseStaticWaitingMedia) return;
+    if (activeWaitingMedia?.type !== 'video') return;
+
+    waitingVideoLastTimeRef.current = 0;
+    waitingVideoStallCountRef.current = 0;
+
+    const watchdog = window.setInterval(() => {
+      const video = waitingVideoRef.current;
+      if (!video) return;
+      if (video.paused || video.ended || video.readyState < 2) return;
+
+      const current = Number(video.currentTime || 0);
+      const last = waitingVideoLastTimeRef.current;
+
+      if (Math.abs(current - last) < 0.02) {
+        waitingVideoStallCountRef.current += 1;
+      } else {
+        waitingVideoStallCountRef.current = 0;
+      }
+      waitingVideoLastTimeRef.current = current;
+
+      // ~6s sem avançar (8 checks de 750ms): força recuperação.
+      if (waitingVideoStallCountRef.current >= 8) {
+        waitingVideoStallCountRef.current = 0;
+        waitingVideoRecoveryAttemptsRef.current += 1;
+        if (waitingVideoRecoveryAttemptsRef.current >= 3) {
+          setForceStaticWaitingFallback(true);
+          return;
+        }
+        try {
+          video.pause();
+          video.currentTime = 0;
+          video.load();
+          const attempt = video.play();
+          if (attempt && typeof attempt.catch === 'function') {
+            attempt.catch(() => {
+              setWaitingVideoRenderToken((prev) => prev + 1);
+            });
+          }
+        } catch {
+          setWaitingVideoRenderToken((prev) => prev + 1);
+        }
+      }
+    }, 750);
+
+    return () => window.clearInterval(watchdog);
+  }, [waitingScreenActive, shouldUseStaticWaitingMedia, activeWaitingMedia, waitingMediaIndex]);
 
   return (
     <div className="relative min-h-screen overflow-x-hidden bg-[#020816] text-white lg:h-screen lg:overflow-hidden">
@@ -930,13 +1052,36 @@ export function CustomerConfirmationScreen() {
                 <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_left,rgba(34,211,238,0.16),transparent_22%),radial-gradient(circle_at_bottom_right,rgba(16,185,129,0.12),transparent_24%),linear-gradient(180deg,rgba(2,8,22,0.08),rgba(2,8,22,0.48))]" />
                 {activeWaitingMedia?.type === 'video' && !shouldUseStaticWaitingMedia ? (
                   <video
-                    key={activeWaitingMedia.src}
+                    key={`${activeWaitingMedia.src}_${waitingMediaIndex}_${waitingVideoRenderToken}`}
+                    ref={waitingVideoRef}
                     className="absolute inset-0 h-full w-full object-cover object-center"
                     autoPlay
                     muted
                     loop
                     playsInline
+                    preload="auto"
                     poster={activeWaitingMedia.poster}
+                    onError={() => {
+                      if (waitingMediaItems.length > 1) {
+                        setWaitingMediaIndex((prev) => (prev + 1) % waitingMediaItems.length);
+                        setWaitingVideoRenderToken((prev) => prev + 1);
+                        return;
+                      }
+                      setForceStaticWaitingFallback(true);
+                    }}
+                    onStalled={() => {
+                      setWaitingVideoRenderToken((prev) => prev + 1);
+                    }}
+                    onWaiting={() => {
+                      const video = waitingVideoRef.current;
+                      if (!video) return;
+                      if (video.readyState >= 2) {
+                        const attempt = video.play();
+                        if (attempt && typeof attempt.catch === 'function') {
+                          attempt.catch(() => undefined);
+                        }
+                      }
+                    }}
                   >
                     <source src={activeWaitingMedia.src} type="video/mp4" />
                   </video>

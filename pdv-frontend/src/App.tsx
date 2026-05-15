@@ -70,6 +70,14 @@ const normalizeReceiptLine = (line: string): string =>
     .replace(/\s+/g, ' ')
     .trim();
 
+const normalizeTicketNameKey = (value: unknown): string =>
+  String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
 function App() {
   const { token, user, logout } = useAuth();
   const isCashier = user?.role === 'CASHIER';
@@ -114,6 +122,7 @@ function App() {
   const [paymentModalAmount, setPaymentModalAmount] = useState<number>(0);
   const [splitPaymentEnabled, setSplitPaymentEnabled] = useState(false);
   const [splitPrimaryAmount, setSplitPrimaryAmount] = useState('');
+  const [cashReceivedAmount, setCashReceivedAmount] = useState('');
   const [splitPrimaryMethod, setSplitPrimaryMethod] = useState<PdvPaymentMethod>('DINHEIRO');
   const [splitSecondaryMethod, setSplitSecondaryMethod] = useState<PdvPaymentMethod>('PIX');
   const [modalPaymentMethod, setModalPaymentMethod] = useState<PdvPaymentMethod>('PIX');
@@ -143,6 +152,7 @@ function App() {
   const handledPaymentTransactionsRef = useRef<Set<string>>(new Set());
   const customerSuccessClearTimerRef = useRef<number | null>(null);
   const pendingCustomerSuccessSnapshotRef = useRef<PdvCustomerSuccessSnapshot | null>(null);
+  const customerSuccessPublishedBeforePrintRef = useRef(false);
   const pendingPaymentPartsRef = useRef<PaymentPart[]>([]);
   const completedPaymentPartsRef = useRef<PaymentPart[]>([]);
   const activePaymentPartRef = useRef<PaymentPart | null>(null);
@@ -305,13 +315,17 @@ function App() {
     return duplicated;
   }, []);
 
-  const buildCashReceiptText = useCallback((orderId: string, amount: number) => {
+  const buildCashReceiptText = useCallback((orderId: string, amount: number, receivedAmount?: number) => {
     const now = new Date().toLocaleString('pt-BR');
+    const normalizedReceived = Number(receivedAmount || 0);
+    const change = normalizedReceived > 0 ? Number((normalizedReceived - Number(amount || 0)).toFixed(2)) : 0;
     return [
       `PEDIDO: ${String(orderId || '').slice(0, 12)}`,
       `DATA/HORA: ${now}`,
       `VALOR: R$ ${Number(amount || 0).toFixed(2)}`,
       'PAGAMENTO: DINHEIRO',
+      normalizedReceived > 0 ? `RECEBIDO: R$ ${normalizedReceived.toFixed(2)}` : '',
+      normalizedReceived > 0 ? `TROCO: R$ ${Math.max(change, 0).toFixed(2)}` : '',
     ].join('\n');
   }, []);
 
@@ -518,7 +532,30 @@ function App() {
     markPrintPerf('applyFinalPrintFlow');
     const receipt = params.receiptText?.trim() || '';
     const hasTickets = Array.isArray(params.tickets) && params.tickets.length > 0;
-    const printableTickets = hasTickets ? duplicateTicketsForCopies(params.tickets, pdvTicketCopies) : [];
+    const cartNamePricePairs = cart.map((item) => ({
+      key: normalizeTicketNameKey(item.name),
+      price: Number(item.price || 0),
+    }));
+    const priceByTicketName = new Map(cartNamePricePairs.map((entry) => [entry.key, entry.price]));
+    const normalizedTickets = hasTickets
+      ? params.tickets.map((ticket) => {
+          const ticketKey = normalizeTicketNameKey(ticket.name);
+          const directPrice = priceByTicketName.get(ticketKey);
+          const fuzzyPair = cartNamePricePairs.find(
+            (entry) =>
+              entry.key &&
+              ticketKey &&
+              (entry.key.includes(ticketKey) || ticketKey.includes(entry.key))
+          );
+          const fallbackPrice = directPrice ?? fuzzyPair?.price;
+          const resolvedPrice = Number(ticket.unitPrice ?? ticket.price ?? fallbackPrice ?? 0);
+          return {
+            ...ticket,
+            unitPrice: Number.isFinite(resolvedPrice) ? resolvedPrice : 0,
+          };
+        })
+      : [];
+    const printableTickets = hasTickets ? duplicateTicketsForCopies(normalizedTickets, pdvTicketCopies) : [];
     const normalizedElectronicMethods = Array.isArray(params.electronicMethods)
       ? params.electronicMethods
           .map((method) => normalizePdvPaymentMethod(method))
@@ -715,7 +752,21 @@ function App() {
   ) as PdvPaymentMethod;
   const buyerConfirmTotal = hasPartialApproved ? Math.max(partialRemainingAmount, 0) : total;
   const splitPrimaryAmountNumber = Number(splitPrimaryAmount);
+  const cashReceivedNumber = Number(cashReceivedAmount);
+  const cashChange = Number((cashReceivedNumber - total).toFixed(2));
   const splitSecondaryAmount = Number((total - (Number.isFinite(splitPrimaryAmountNumber) ? splitPrimaryAmountNumber : 0)).toFixed(2));
+  const splitPrimaryAmountFilled = splitPrimaryAmount.trim().length > 0;
+  const splitValidationError = !splitPaymentEnabled
+    ? null
+    : splitPrimaryMethod === 'DINHEIRO' && splitSecondaryMethod === 'DINHEIRO'
+      ? 'No pagamento dividido, use ao menos uma forma eletrônica (PIX/CRÉDITO/DÉBITO).'
+      : !splitPrimaryAmountFilled
+        ? 'Informe o valor da forma 1 para concluir o pagamento dividido.'
+        : !Number.isFinite(splitPrimaryAmountNumber) || splitPrimaryAmountNumber <= 0
+          ? 'Informe um valor válido para a primeira parte.'
+          : splitSecondaryAmount <= 0
+            ? 'O valor da primeira parte deve ser menor que o total da venda.'
+            : null;
   const paymentSummaryLabel = paymentMethodLabel(paymentMethod);
   const splitPrimaryLabel = paymentMethodLabel(splitPrimaryMethod);
   const splitSecondaryLabel = paymentMethodLabel(splitSecondaryMethod);
@@ -735,6 +786,7 @@ function App() {
   }, [activePaymentPart]);
   const finalizeDisabled =
     cart.length === 0 ||
+    !!splitValidationError ||
     createOrderMutation.isPending ||
     !!pendingBuyerConfirmation ||
     checkoutInFlightRef.current ||
@@ -742,7 +794,10 @@ function App() {
     vendasPausadas ||
     !caixaAberto ||
     !canSell ||
-    !hasEnabledPdvPaymentMethod;
+    !hasEnabledPdvPaymentMethod ||
+    (!splitPaymentEnabled &&
+      paymentMethod === 'DINHEIRO' &&
+      (!cashReceivedAmount.trim() || !Number.isFinite(cashReceivedNumber) || cashReceivedNumber < total));
   const finalizeDisabledReason = !hasEnabledPdvPaymentMethod
     ? 'Nenhuma forma de pagamento habilitada para o PDV.'
     : !caixaAberto
@@ -757,6 +812,14 @@ function App() {
         ? 'Processamento em andamento. Aguarde a conclusao.'
         : cart.length === 0
           ? 'Carrinho vazio. Adicione ingressos para finalizar.'
+          : splitValidationError
+            ? splitValidationError
+          : !splitPaymentEnabled && paymentMethod === 'DINHEIRO' && !cashReceivedAmount.trim()
+            ? 'Informe o valor recebido em dinheiro para calcular o troco.'
+          : !splitPaymentEnabled &&
+            paymentMethod === 'DINHEIRO' &&
+            (!Number.isFinite(cashReceivedNumber) || cashReceivedNumber < total)
+            ? 'Valor recebido em dinheiro deve ser maior ou igual ao total.'
           : null;
 
   const createBuyerConfirmationSnapshot = useCallback((): PdvCustomerConfirmationSnapshot => {
@@ -1218,7 +1281,7 @@ function App() {
               }, 1400);
             }
           }
-          setPendingCustomerSuccessSnapshot({
+          const successSnapshot: PdvCustomerSuccessSnapshot = {
             orderId: data.orderId,
             total,
             paymentMethodLabel: buyerConfirmPaymentLabel,
@@ -1235,7 +1298,11 @@ function App() {
               imageUrl: item.imageUrl || null,
               imageFit: item.imageFit || 'CONTAIN',
             })),
-          });
+          };
+          setPendingCustomerSuccessSnapshot(successSnapshot);
+          markPrintPerf('customerSuccessPrePublished');
+          publishCustomerSuccess(successSnapshot);
+          customerSuccessPublishedBeforePrintRef.current = true;
           setSplitPaymentEnabled(false);
           setSplitPrimaryAmount('');
           setSplitPrimaryMethod('DINHEIRO');
@@ -1310,9 +1377,13 @@ function App() {
       return;
     }
     checkoutInFlightRef.current = true;
-    if (!hasPdvPermission(user.role, 'pdv.sell')) {
-      alert(pdvPermissionDeniedMessage('pdv.sell'));
+    const abortCheckoutFlow = (message: string) => {
+      publishBridgeEvent({ type: 'CLEAR_CONFIRMATION' });
+      alert(message);
       checkoutInFlightRef.current = false;
+    };
+    if (!hasPdvPermission(user.role, 'pdv.sell')) {
+      abortCheckoutFlow(pdvPermissionDeniedMessage('pdv.sell'));
       return;
     }
     if (!caixaAberto) {
@@ -1323,8 +1394,7 @@ function App() {
       return;
     }
     if (!enabledPdvMethods.includes(normalizePdvPaymentMethod(paymentMethod))) {
-      alert('Forma de pagamento desabilitada para o PDV. Ajuste em Configura??es > Pagamentos.');
-      checkoutInFlightRef.current = false;
+      abortCheckoutFlow('Forma de pagamento desabilitada para o PDV. Ajuste em Configurações > Pagamentos.');
       return;
     }
 
@@ -1345,8 +1415,7 @@ function App() {
         (splitPaymentEnabled ? splitSecondaryMethod : (paymentMethod as PdvPaymentMethod))
       ) as PdvPaymentMethod;
       if (remainingMethod === 'DINHEIRO' && remaining < 1) {
-        alert('Para saldo restante menor que R$ 1,00, use PIX ou CARTAO.');
-        checkoutInFlightRef.current = false;
+        abortCheckoutFlow('Para saldo restante menor que R$ 1,00, use PIX ou CARTÃO.');
         return;
       }
       const remainingPart: PaymentPart = {
@@ -1360,30 +1429,29 @@ function App() {
 
     if (splitPaymentEnabled) {
       if (!enabledPdvMethods.includes(normalizePdvPaymentMethod(splitPrimaryMethod))) {
-        alert('Primeira forma de pagamento desabilitada no PDV.');
-        checkoutInFlightRef.current = false;
+        abortCheckoutFlow('Primeira forma de pagamento desabilitada no PDV.');
         return;
       }
       if (!enabledPdvMethods.includes(normalizePdvPaymentMethod(splitSecondaryMethod))) {
-        alert('Segunda forma de pagamento desabilitada no PDV.');
-        checkoutInFlightRef.current = false;
+        abortCheckoutFlow('Segunda forma de pagamento desabilitada no PDV.');
         return;
       }
       if (splitPrimaryMethod === 'DINHEIRO' && splitSecondaryMethod === 'DINHEIRO') {
-        alert('No pagamento dividido, use ao menos uma forma eletr?nica (PIX/CR?DITO/D?BITO).');
-        checkoutInFlightRef.current = false;
+        abortCheckoutFlow('No pagamento dividido, use ao menos uma forma eletrônica (PIX/CRÉDITO/DÉBITO).');
+        return;
+      }
+      if (!splitPrimaryAmount.trim()) {
+        abortCheckoutFlow('Informe o valor da forma 1 para concluir o pagamento dividido.');
         return;
       }
       const firstAmount = Number(splitPrimaryAmount);
       if (!Number.isFinite(firstAmount) || firstAmount <= 0) {
-        alert('Informe um valor válido para a primeira parte.');
-        checkoutInFlightRef.current = false;
+        abortCheckoutFlow('Informe um valor válido para a primeira parte.');
         return;
       }
       const secondAmount = Number((total - firstAmount).toFixed(2));
       if (secondAmount <= 0) {
-        alert('O valor da primeira parte deve ser menor que o total da venda.');
-        checkoutInFlightRef.current = false;
+        abortCheckoutFlow('O valor da primeira parte deve ser menor que o total da venda.');
         return;
       }
 
@@ -1400,6 +1468,14 @@ function App() {
 
     // Para dinheiro: cria pedido diretamente (pagamento ja confirmado)
     if (paymentMethod === 'DINHEIRO') {
+      if (!cashReceivedAmount.trim()) {
+        abortCheckoutFlow('Informe o valor recebido em dinheiro.');
+        return;
+      }
+      if (!Number.isFinite(cashReceivedNumber) || cashReceivedNumber < total) {
+        abortCheckoutFlow('Valor recebido em dinheiro deve ser maior ou igual ao total da venda.');
+        return;
+      }
       setPartialApprovedParts([]);
       setLockedRemainingMethod(null);
       const payload = {
@@ -1413,7 +1489,7 @@ function App() {
         onSuccess: async (data) => {
           markPrintPerf('orderSuccessAt');
           console.log('Venda criada (DINHEIRO), acionando impress?o:', data);
-          const fallback = buildCashReceiptText(data.orderId, total);
+          const fallback = buildCashReceiptText(data.orderId, total, cashReceivedNumber);
           const receipt = await loadPaymentReceipt({
             orderId: data.orderId,
             method: 'DINHEIRO',
@@ -1427,7 +1503,7 @@ function App() {
             receiptType: 'CASH',
             electronicMethods: [],
           });
-          setPendingCustomerSuccessSnapshot({
+          const successSnapshot: PdvCustomerSuccessSnapshot = {
             orderId: data.orderId,
             total,
             paymentMethodLabel: buyerConfirmPaymentLabel,
@@ -1444,9 +1520,14 @@ function App() {
               imageUrl: item.imageUrl || null,
               imageFit: item.imageFit || 'CONTAIN',
             })),
-          });
+          };
+          setPendingCustomerSuccessSnapshot(successSnapshot);
+          markPrintPerf('customerSuccessPrePublished');
+          publishCustomerSuccess(successSnapshot);
+          customerSuccessPublishedBeforePrintRef.current = true;
           setSplitPaymentEnabled(false);
           setSplitPrimaryAmount('');
+          setCashReceivedAmount('');
           setSplitPrimaryMethod('DINHEIRO');
           setSplitSecondaryMethod('PIX');
           clearCurrentSale('Venda finalizada com sucesso.', { preserveCustomerSuccess: true });
@@ -1480,7 +1561,7 @@ function App() {
     setPartialApprovedParts([]);
     setLockedRemainingMethod(null);
     continuePaymentSequence();
-  }, [showPaymentModal, cart.length, createOrderMutation.isPending, user, hasEnabledPdvPaymentMethod, caixaAberto, enabledPdvMethods, paymentMethod, splitPaymentEnabled, splitPrimaryMethod, splitSecondaryMethod, splitPrimaryAmount, total, triggerCriticalNotice, createOrderMutation, token, buildCashReceiptText, loadPaymentReceipt, applyFinalPrintFlow, clearCurrentSale, playFeedbackTone, continuePaymentSequence, finalizeOrderWithPayments, lockedRemainingMethod, publishCustomerSuccess, scheduleCustomerSuccessReset, buyerConfirmPaymentLabel, cart, markPrintPerf]);
+  }, [showPaymentModal, cart.length, createOrderMutation.isPending, user, hasEnabledPdvPaymentMethod, caixaAberto, enabledPdvMethods, paymentMethod, splitPaymentEnabled, splitPrimaryMethod, splitSecondaryMethod, splitPrimaryAmount, cashReceivedAmount, cashReceivedNumber, total, triggerCriticalNotice, createOrderMutation, token, buildCashReceiptText, loadPaymentReceipt, applyFinalPrintFlow, clearCurrentSale, playFeedbackTone, continuePaymentSequence, finalizeOrderWithPayments, lockedRemainingMethod, publishBridgeEvent, publishCustomerSuccess, scheduleCustomerSuccessReset, buyerConfirmPaymentLabel, cart, markPrintPerf]);
 
   const handleCheckout = useCallback(() => {
     if (
@@ -1673,7 +1754,11 @@ function App() {
     setPendingOrderId('');
     setPaymentModalAmount(0);
     setActivePaymentPart(null);
-    clearPixMirror();
+    // Evita "buraco" visual na tela do comprador: só limpa o espelho PIX
+    // quando ainda existe próxima etapa de pagamento.
+    if (remaining > 0) {
+      clearPixMirror();
+    }
     checkoutInFlightRef.current = false;
     continuePaymentSequence();
   }, [
@@ -1783,6 +1868,13 @@ function App() {
       setSplitSecondaryMethod((enabledPaymentMethodOptions[1] || enabledPaymentMethodOptions[0] || 'PIX') as PdvPaymentMethod);
     }
   }, [splitPaymentEnabled, enabledPaymentMethodOptions, splitPrimaryMethod, splitSecondaryMethod]);
+
+  useEffect(() => {
+    if (splitPaymentEnabled) return;
+    if (paymentMethod !== 'DINHEIRO' && cashReceivedAmount) {
+      setCashReceivedAmount('');
+    }
+  }, [splitPaymentEnabled, paymentMethod, cashReceivedAmount]);
 
   useEffect(() => {
     if (isCashier && activeView === 'operacao') {
@@ -2188,6 +2280,23 @@ function App() {
                   )}
                 </div>
               </div>
+              {!splitPaymentEnabled && paymentMethod === 'DINHEIRO' && (
+                <div className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 p-2">
+                  <label className="mb-1 block text-[11px] font-semibold text-emerald-800">Valor recebido (dinheiro)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    className="w-full rounded-lg border border-emerald-300 px-2 py-1.5 text-sm"
+                    value={cashReceivedAmount}
+                    onChange={(e) => setCashReceivedAmount(e.target.value)}
+                    placeholder="0,00"
+                  />
+                  <p className="mt-1 text-[11px] text-emerald-900">
+                    Troco: <strong>R$ {Math.max(cashChange, 0).toFixed(2)}</strong>
+                  </p>
+                </div>
+              )}
 
               {enabledPaymentMethodOptions.length >= 2 && (
                 <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2">
@@ -2200,6 +2309,7 @@ function App() {
                         setSplitPaymentEnabled(checked);
                         if (!checked) {
                           setSplitPrimaryAmount('');
+                          setCashReceivedAmount('');
                         } else {
                           setSplitPrimaryMethod(paymentMethod as PdvPaymentMethod);
                           setSplitSecondaryMethod((enabledPaymentMethodOptions.find((method) => method !== paymentMethod) || enabledPaymentMethodOptions[0]) as PdvPaymentMethod);
@@ -2533,30 +2643,37 @@ function App() {
           onAfterPrint={() => {
             setPrintData(null);
             if (pendingCustomerSuccessSnapshot) {
-              markPrintPerf('customerSuccessPublished');
-              publishCustomerSuccess(pendingCustomerSuccessSnapshot);
+              if (!customerSuccessPublishedBeforePrintRef.current) {
+                markPrintPerf('customerSuccessPublished');
+                publishCustomerSuccess(pendingCustomerSuccessSnapshot);
+              } else {
+                markPrintPerf('customerSuccessAlreadyPublished');
+              }
               scheduleCustomerSuccessReset();
               setPendingCustomerSuccessSnapshot(null);
+              customerSuccessPublishedBeforePrintRef.current = false;
             }
             if (pendingReceiptPrint?.text) {
-              const copies = Math.max(1, Number(pendingReceiptPrint.copies || 1));
               printReceiptCopies(pendingReceiptPrint.title, pendingReceiptPrint.text, pendingReceiptPrint.copies, {
                 receiptType: pendingReceiptPrint.receiptType,
                 allowSingleElectronicCopy: pdvAllowSingleElectronicCopy,
               });
               if (pendingCashReceiptPrint?.text) {
-                const delay = copies * 1000 + 500;
-                window.setTimeout(() => {
+                const cashReceiptJob = pendingCashReceiptPrint;
+                const printCashAfterFocus = () => {
                   printReceiptCopies(
-                    pendingCashReceiptPrint.title,
-                    pendingCashReceiptPrint.text,
-                    pendingCashReceiptPrint.copies,
+                    cashReceiptJob.title,
+                    cashReceiptJob.text,
+                    cashReceiptJob.copies,
                     {
                       receiptType: 'CASH',
                       allowSingleElectronicCopy: true,
                     }
                   );
-                }, delay);
+                };
+                // Evita perder o segundo comprovante quando o timer dispara enquanto
+                // o dialogo de impressao do primeiro ainda esta aberto.
+                window.addEventListener('focus', printCashAfterFocus, { once: true });
                 setPendingCashReceiptPrint(null);
               }
               setPendingReceiptPrint(null);

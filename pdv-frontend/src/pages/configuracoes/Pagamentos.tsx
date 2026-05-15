@@ -140,7 +140,16 @@ interface PlugPagDiagnostics {
 }
 
 type Notice = { type: 'success' | 'error'; text: string } | null;
-type PagamentosTab = 'monitoramento' | 'sitefConfig' | 'plugpagConfig' | 'smartTefConfig' | 'pixConfig' | 'tefAdmin' | 'conciliacao' | 'metodos';
+type PagamentosTab =
+  | 'monitoramento'
+  | 'sitefConfig'
+  | 'plugpagConfig'
+  | 'smartTefConfig'
+  | 'pixConfig'
+  | 'loginSocial'
+  | 'tefAdmin'
+  | 'conciliacao'
+  | 'metodos';
 
 interface PaymentChannelSettings {
   pdvPaymentMethodsEnabled: string[];
@@ -181,6 +190,14 @@ interface PaymentChannelSettings {
   bradescoPixPfxPath: string;
   bradescoPixPfxPassphrase: string;
   bradescoPixTimeoutMs: number;
+  publicSiteBaseUrl: string;
+  publicApiBaseUrl: string;
+  oauthGoogleClientId: string;
+  oauthGoogleClientSecret: string;
+  oauthFacebookClientId: string;
+  oauthFacebookClientSecret: string;
+  oauthAppleClientId: string;
+  oauthAppleClientSecret: string;
 }
 
 const paymentMethodOptions = [
@@ -229,6 +246,14 @@ const defaultChannelSettings: PaymentChannelSettings = {
   bradescoPixPfxPath: '',
   bradescoPixPfxPassphrase: '',
   bradescoPixTimeoutMs: 15000,
+  publicSiteBaseUrl: '',
+  publicApiBaseUrl: '',
+  oauthGoogleClientId: '',
+  oauthGoogleClientSecret: '',
+  oauthFacebookClientId: '',
+  oauthFacebookClientSecret: '',
+  oauthAppleClientId: '',
+  oauthAppleClientSecret: '',
 };
 
 const card =
@@ -412,6 +437,14 @@ export function Pagamentos() {
         bradescoPixTimeoutMs: Number.isFinite(Number(data?.bradescoPixTimeoutMs))
           ? Math.min(300000, Math.max(1000, Math.floor(Number(data?.bradescoPixTimeoutMs))))
           : 15000,
+        publicSiteBaseUrl: String(data?.publicSiteBaseUrl || ''),
+        publicApiBaseUrl: String(data?.publicApiBaseUrl || ''),
+        oauthGoogleClientId: String(data?.oauthGoogleClientId || ''),
+        oauthGoogleClientSecret: String(data?.oauthGoogleClientSecret || ''),
+        oauthFacebookClientId: String(data?.oauthFacebookClientId || ''),
+        oauthFacebookClientSecret: String(data?.oauthFacebookClientSecret || ''),
+        oauthAppleClientId: String(data?.oauthAppleClientId || ''),
+        oauthAppleClientSecret: String(data?.oauthAppleClientSecret || ''),
       });
     } catch (error: unknown) {
       notify('error', `Erro ao carregar métodos de pagamento: ${getErrorMessage(error)}`);
@@ -507,6 +540,14 @@ export function Pagamentos() {
           bradescoPixPfxPath: channelSettings.bradescoPixPfxPath.trim(),
           bradescoPixPfxPassphrase: channelSettings.bradescoPixPfxPassphrase.trim(),
           bradescoPixTimeoutMs: channelSettings.bradescoPixTimeoutMs,
+          publicSiteBaseUrl: channelSettings.publicSiteBaseUrl.trim(),
+          publicApiBaseUrl: channelSettings.publicApiBaseUrl.trim(),
+          oauthGoogleClientId: channelSettings.oauthGoogleClientId.trim(),
+          oauthGoogleClientSecret: channelSettings.oauthGoogleClientSecret.trim(),
+          oauthFacebookClientId: channelSettings.oauthFacebookClientId.trim(),
+          oauthFacebookClientSecret: channelSettings.oauthFacebookClientSecret.trim(),
+          oauthAppleClientId: channelSettings.oauthAppleClientId.trim(),
+          oauthAppleClientSecret: channelSettings.oauthAppleClientSecret.trim(),
         }),
       });
       const data = await res.json().catch(() => null);
@@ -1118,7 +1159,7 @@ export function Pagamentos() {
   return (
     <div className="p-3 sm:p-4 md:p-6 space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-gray-800">Configurações de Pagamentos</h1>
+        <h1 className="text-2xl font-bold text-gray-800">Pagamentos e Integrações</h1>
         <p className="text-sm text-gray-500 mt-1">
           Painel administrativo de TEF, pinpad e transações operacionais.
         </p>
@@ -1135,6 +1176,7 @@ export function Pagamentos() {
             { id: 'plugpagConfig', label: 'PlugPag Windows' },
             { id: 'smartTefConfig', label: 'Smart TEF' },
             { id: 'pixConfig', label: 'PIX (API)' },
+            { id: 'loginSocial', label: 'Login Social' },
             { id: 'tefAdmin', label: 'A\u00e7\u00f5es TEF' },
             { id: 'conciliacao', label: 'Concilia\u00e7\u00e3o' },
             { id: 'metodos', label: 'Esp\u00e9cies por Canal' },
@@ -1874,6 +1916,112 @@ export function Pagamentos() {
 
           <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
             Após salvar e validar em modo real, reinicie o backend para aplicar o provider PIX no fluxo principal.
+          </div>
+
+        </section>
+      )}
+
+      {activeTab === 'loginSocial' && (
+        <section className={card}>
+          <h2 className="text-lg font-semibold text-gray-800">Login Social (Site Público)</h2>
+          <p className="text-sm text-gray-600">
+            Configure Google, Facebook e Apple para habilitar login social sem editar arquivo de ambiente.
+          </p>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className={label}>URL base do Site Público</label>
+              <input
+                className={input}
+                placeholder="https://seudominio.com.br"
+                value={channelSettings.publicSiteBaseUrl}
+                onChange={(e) => setChannelSettings((prev) => ({ ...prev, publicSiteBaseUrl: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className={label}>URL base da API Pública</label>
+              <input
+                className={input}
+                placeholder="https://api.seudominio.com.br"
+                value={channelSettings.publicApiBaseUrl}
+                onChange={(e) => setChannelSettings((prev) => ({ ...prev, publicApiBaseUrl: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className={label}>Google Client ID</label>
+              <input
+                className={input}
+                value={channelSettings.oauthGoogleClientId}
+                onChange={(e) => setChannelSettings((prev) => ({ ...prev, oauthGoogleClientId: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className={label}>Google Client Secret</label>
+              <input
+                type="password"
+                className={input}
+                value={channelSettings.oauthGoogleClientSecret}
+                onChange={(e) =>
+                  setChannelSettings((prev) => ({ ...prev, oauthGoogleClientSecret: e.target.value }))
+                }
+              />
+            </div>
+            <div>
+              <label className={label}>Facebook Client ID</label>
+              <input
+                className={input}
+                value={channelSettings.oauthFacebookClientId}
+                onChange={(e) => setChannelSettings((prev) => ({ ...prev, oauthFacebookClientId: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className={label}>Facebook Client Secret</label>
+              <input
+                type="password"
+                className={input}
+                value={channelSettings.oauthFacebookClientSecret}
+                onChange={(e) =>
+                  setChannelSettings((prev) => ({ ...prev, oauthFacebookClientSecret: e.target.value }))
+                }
+              />
+            </div>
+            <div>
+              <label className={label}>Apple Client ID (Service ID)</label>
+              <input
+                className={input}
+                value={channelSettings.oauthAppleClientId}
+                onChange={(e) => setChannelSettings((prev) => ({ ...prev, oauthAppleClientId: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className={label}>Apple Client Secret (JWT)</label>
+              <input
+                type="password"
+                className={input}
+                value={channelSettings.oauthAppleClientSecret}
+                onChange={(e) =>
+                  setChannelSettings((prev) => ({ ...prev, oauthAppleClientSecret: e.target.value }))
+                }
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-3">
+            <button
+              onClick={savePaymentChannelSettings}
+              disabled={methodsSaving}
+              className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 disabled:opacity-60"
+            >
+              {methodsSaving ? 'Salvando...' : 'Salvar configuração de Login Social'}
+            </button>
+          </div>
+
+          <div className="rounded-lg bg-slate-50 border border-slate-200 px-4 py-3 text-xs text-slate-700">
+            Os callbacks usam automaticamente a URL da API pública configurada:
+            <br />
+            <code>/api/public/auth/oauth/google/callback</code>,
+            <code> /api/public/auth/oauth/facebook/callback</code>,
+            <code> /api/public/auth/oauth/apple/callback</code>.
           </div>
         </section>
       )}

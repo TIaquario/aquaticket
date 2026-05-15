@@ -12,7 +12,11 @@ export interface PixReceiptPayload {
   receipt?: string;
 }
 
-export function printPixReceipt(payload: PixReceiptPayload): void {
+interface PixReceiptPrintOptions {
+  copies?: number;
+}
+
+export function printPixReceipt(payload: PixReceiptPayload, options?: PixReceiptPrintOptions): void {
   const created = new Date(payload.createdAt);
   const createdLabel = Number.isNaN(created.getTime())
     ? payload.createdAt
@@ -31,11 +35,13 @@ export function printPixReceipt(payload: PixReceiptPayload): void {
   ].join('\n');
 
   const receiptText = String(payload.receipt || '').trim() || baseStructured;
+  const totalCopies = Math.min(5, Math.max(1, Math.floor(Number(options?.copies || 2))));
 
   printThermalReceipt({
     title: 'Comprovante PIX',
     text: receiptText,
-    copies: 2,
+    copies: totalCopies,
+    separateCopies: totalCopies > 1,
     mode: 'POPUP',
     fontSize: 15,
     lineHeight: 1.3,

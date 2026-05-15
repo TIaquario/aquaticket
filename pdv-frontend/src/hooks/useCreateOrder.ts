@@ -26,6 +26,8 @@ export interface GeneratedTicket {
   name: string;
   qrToken: string;
   maxUses?: number;
+  unitPrice?: number;
+  price?: number;
 }
 interface CreateOrderResponse {
   orderId: string;

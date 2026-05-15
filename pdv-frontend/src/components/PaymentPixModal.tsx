@@ -1,9 +1,8 @@
 ﻿import { useState, useEffect, useRef, useCallback } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import { hasPdvPermission, pdvPermissionDeniedMessage, requiresManagerPassword } from '../security/pdvPermissions';
+import { hasPdvPermission, pdvPermissionDeniedMessage } from '../security/pdvPermissions';
 import { printPixReceipt, type PixReceiptPayload } from '../utils/pixReceiptPrint';
 import { apiUrl } from '../lib/apiBase';
-import { promptPassword } from '../utils/passwordPrompt';
 import '../styles/PaymentModal.css';
 
 interface PaymentPixModalProps {
@@ -236,17 +235,6 @@ export function PaymentPixModal({
 
     if (transactionId && status === 'PENDING') {
       try {
-        let adminPassword = '';
-        if (requiresManagerPassword('pdv.cancel.payment')) {
-          adminPassword = (await promptPassword('Senha gerencial para cancelar pagamento PIX')) || '';
-          if (!adminPassword.trim()) {
-            alert('Cancelamento abortado: senha gerencial obrigatória.');
-            cancelingRef.current = false;
-            setIsCanceling(false);
-            return;
-          }
-        }
-
         const response = await fetch(apiUrl('/payment/cancel'), {
           method: 'POST',
           headers: {
@@ -257,7 +245,6 @@ export function PaymentPixModal({
             transactionId,
             orderId,
             reason: 'Cancelado pelo operador',
-            adminPassword: adminPassword.trim(),
           }),
         });
 

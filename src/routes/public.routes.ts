@@ -8,6 +8,8 @@ import { SettingsService } from '../services/SettingsService';
 import { PublicSiteThemeAnalyticsService } from '../services/PublicSiteThemeAnalyticsService';
 
 const prisma = new PrismaClient();
+const oauthStateStore = new Map<string, { provider: 'google' | 'facebook' | 'apple'; redirectTo: string; createdAt: number }>();
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 
 // Extensões de tipo para Fastify
 declare module 'fastify' {
@@ -21,6 +23,78 @@ declare module 'fastify' {
  * Prefixo: /api/public
  */
 export async function publicRoutes(server: FastifyInstance) {
+  const cleanExpiredOauthStates = () => {
+    const now = Date.now();
+    for (const [key, value] of oauthStateStore.entries()) {
+      if (now - value.createdAt > OAUTH_STATE_TTL_MS) oauthStateStore.delete(key);
+    }
+  };
+
+  const getOauthRuntimeConfig = async () => {
+    const settings = (await SettingsService.getOperationalSettings()) as Record<string, unknown>;
+    const publicSiteBaseUrl = String(
+      settings.publicSiteBaseUrl || process.env.PUBLIC_SITE_BASE_URL || 'http://localhost:5174'
+    ).replace(/\/+$/, '');
+    const publicApiBaseUrl = String(
+      settings.publicApiBaseUrl || process.env.PUBLIC_API_BASE_URL || 'http://localhost:3000'
+    ).replace(/\/+$/, '');
+
+    return {
+      publicSiteBaseUrl,
+      publicApiBaseUrl,
+      oauthGoogleClientId: String(settings.oauthGoogleClientId || process.env.OAUTH_GOOGLE_CLIENT_ID || '').trim(),
+      oauthGoogleClientSecret: String(
+        settings.oauthGoogleClientSecret || process.env.OAUTH_GOOGLE_CLIENT_SECRET || ''
+      ).trim(),
+      oauthFacebookClientId: String(
+        settings.oauthFacebookClientId || process.env.OAUTH_FACEBOOK_CLIENT_ID || ''
+      ).trim(),
+      oauthFacebookClientSecret: String(
+        settings.oauthFacebookClientSecret || process.env.OAUTH_FACEBOOK_CLIENT_SECRET || ''
+      ).trim(),
+      oauthAppleClientId: String(settings.oauthAppleClientId || process.env.OAUTH_APPLE_CLIENT_ID || '').trim(),
+      oauthAppleClientSecret: String(
+        settings.oauthAppleClientSecret || process.env.OAUTH_APPLE_CLIENT_SECRET || ''
+      ).trim(),
+    };
+  };
+  const buildCallbackUrl = (apiBaseUrl: string, provider: 'google' | 'facebook' | 'apple') =>
+    `${apiBaseUrl}/api/public/auth/oauth/${provider}/callback`;
+
+  const encodeState = (provider: 'google' | 'facebook' | 'apple', redirectTo: string) => {
+    cleanExpiredOauthStates();
+    const state = `${provider}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    oauthStateStore.set(state, { provider, redirectTo, createdAt: Date.now() });
+    return state;
+  };
+
+  const consumeState = (state: string, provider: 'google' | 'facebook' | 'apple') => {
+    cleanExpiredOauthStates();
+    const found = oauthStateStore.get(state);
+    oauthStateStore.delete(state);
+    if (!found || found.provider !== provider) return null;
+    return found;
+  };
+
+  const redirectFrontWithAuth = async (
+    reply: any,
+    payload: { token: string; customer: unknown },
+    redirectTo?: string
+  ) => {
+    const oauthConfig = await getOauthRuntimeConfig();
+    const targetPath = redirectTo && redirectTo.startsWith('/') ? redirectTo : '/login';
+    const serializedCustomer = Buffer.from(JSON.stringify(payload.customer), 'utf-8').toString('base64url');
+    const url = `${oauthConfig.publicSiteBaseUrl}${targetPath}?oauth=ok&token=${encodeURIComponent(payload.token)}&customer=${encodeURIComponent(serializedCustomer)}`;
+    return reply.redirect(url);
+  };
+
+  const redirectFrontWithError = async (reply: any, message: string, redirectTo?: string) => {
+    const oauthConfig = await getOauthRuntimeConfig();
+    const targetPath = redirectTo && redirectTo.startsWith('/') ? redirectTo : '/login';
+    const url = `${oauthConfig.publicSiteBaseUrl}${targetPath}?oauth=error&message=${encodeURIComponent(message)}`;
+    return reply.redirect(url);
+  };
+
   const normalizePaymentMethod = (raw: string): 'PIX' | 'CREDITO' | 'DEBITO' | null => {
     const value = String(raw || '').trim().toUpperCase();
     if (value === 'PIX') return 'PIX';
@@ -149,6 +223,187 @@ export async function publicRoutes(server: FastifyInstance) {
   });
 
   // ==================== AUTENTICAÇÃO ====================
+
+  server.get<{ Params: { provider: string }; Querystring: { redirectTo?: string } }>(
+    '/api/public/auth/oauth/:provider/start',
+    async (request, reply) => {
+      const provider = String(request.params.provider || '').trim().toLowerCase() as 'google' | 'facebook' | 'apple';
+      const redirectTo = String(request.query?.redirectTo || '/login').trim() || '/login';
+      try {
+        if (!['google', 'facebook', 'apple'].includes(provider)) {
+          return reply.status(400).send({ error: 'Provider OAuth invalido' });
+        }
+        const oauthConfig = await getOauthRuntimeConfig();
+        const state = encodeState(provider, redirectTo);
+        const callbackUrl = buildCallbackUrl(oauthConfig.publicApiBaseUrl, provider);
+
+        if (provider === 'google') {
+          const clientId = oauthConfig.oauthGoogleClientId;
+          if (!clientId) throw new Error('OAUTH_GOOGLE_CLIENT_ID nao configurado');
+          const params = new URLSearchParams({
+            client_id: clientId,
+            redirect_uri: callbackUrl,
+            response_type: 'code',
+            scope: 'openid email profile',
+            state,
+            prompt: 'select_account',
+          });
+          return reply.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+        }
+
+        if (provider === 'facebook') {
+          const clientId = oauthConfig.oauthFacebookClientId;
+          if (!clientId) throw new Error('OAUTH_FACEBOOK_CLIENT_ID nao configurado');
+          const params = new URLSearchParams({
+            client_id: clientId,
+            redirect_uri: callbackUrl,
+            response_type: 'code',
+            scope: 'email,public_profile',
+            state,
+          });
+          return reply.redirect(`https://www.facebook.com/v19.0/dialog/oauth?${params.toString()}`);
+        }
+
+        const clientId = oauthConfig.oauthAppleClientId;
+        if (!clientId) throw new Error('OAUTH_APPLE_CLIENT_ID nao configurado');
+        const params = new URLSearchParams({
+          client_id: clientId,
+          redirect_uri: callbackUrl,
+          response_type: 'code',
+          response_mode: 'query',
+          scope: 'name email',
+          state,
+        });
+        return reply.redirect(`https://appleid.apple.com/auth/authorize?${params.toString()}`);
+      } catch (oauthStartError) {
+        server.log.error({ oauthStartError }, 'Erro ao iniciar OAuth');
+        return redirectFrontWithError(
+          reply,
+          (oauthStartError as Error).message || 'Falha ao iniciar OAuth',
+          redirectTo
+        );
+      }
+    }
+  );
+
+  server.get<{ Params: { provider: string }; Querystring: { code?: string; state?: string; error?: string; error_description?: string } }>(
+    '/api/public/auth/oauth/:provider/callback',
+    async (request, reply) => {
+      const provider = String(request.params.provider || '').trim().toLowerCase() as 'google' | 'facebook' | 'apple';
+      const { code, state, error, error_description } = request.query || {};
+      const stateData = state ? consumeState(state, provider) : null;
+      const redirectTo = stateData?.redirectTo || '/login';
+
+      try {
+        if (!['google', 'facebook', 'apple'].includes(provider)) {
+          return redirectFrontWithError(reply, 'Provider OAuth invalido', redirectTo);
+        }
+        if (error) {
+          return redirectFrontWithError(reply, String(error_description || error), redirectTo);
+        }
+        if (!stateData) {
+          return redirectFrontWithError(reply, 'Estado OAuth invalido ou expirado', redirectTo);
+        }
+        if (!code) {
+          return redirectFrontWithError(reply, 'Codigo OAuth ausente', redirectTo);
+        }
+        const oauthConfig = await getOauthRuntimeConfig();
+
+        let profileEmail = '';
+        let profileName = '';
+
+        if (provider === 'google') {
+          const clientId = oauthConfig.oauthGoogleClientId;
+          const clientSecret = oauthConfig.oauthGoogleClientSecret;
+          const callbackUrl = buildCallbackUrl(oauthConfig.publicApiBaseUrl, 'google');
+          const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              code,
+              client_id: clientId,
+              client_secret: clientSecret,
+              redirect_uri: callbackUrl,
+              grant_type: 'authorization_code',
+            }),
+          });
+          const tokenJson = await tokenRes.json().catch(() => ({} as any));
+          if (!tokenRes.ok || !tokenJson.access_token) {
+            throw new Error(tokenJson.error_description || tokenJson.error || 'Falha ao obter token Google');
+          }
+          const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+            headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+          });
+          const userJson = await userRes.json().catch(() => ({} as any));
+          profileEmail = String(userJson.email || '').trim().toLowerCase();
+          profileName = String(userJson.name || '').trim();
+        } else if (provider === 'facebook') {
+          const clientId = oauthConfig.oauthFacebookClientId;
+          const clientSecret = oauthConfig.oauthFacebookClientSecret;
+          const callbackUrl = buildCallbackUrl(oauthConfig.publicApiBaseUrl, 'facebook');
+          const tokenParams = new URLSearchParams({
+            client_id: clientId,
+            client_secret: clientSecret,
+            redirect_uri: callbackUrl,
+            code,
+          });
+          const tokenRes = await fetch(`https://graph.facebook.com/v19.0/oauth/access_token?${tokenParams.toString()}`);
+          const tokenJson = await tokenRes.json().catch(() => ({} as any));
+          if (!tokenRes.ok || !tokenJson.access_token) {
+            throw new Error(tokenJson.error?.message || 'Falha ao obter token Facebook');
+          }
+          const userRes = await fetch(`https://graph.facebook.com/me?fields=id,name,email&access_token=${encodeURIComponent(tokenJson.access_token)}`);
+          const userJson = await userRes.json().catch(() => ({} as any));
+          profileEmail = String(userJson.email || '').trim().toLowerCase();
+          profileName = String(userJson.name || '').trim();
+        } else {
+          const clientId = oauthConfig.oauthAppleClientId;
+          const callbackUrl = buildCallbackUrl(oauthConfig.publicApiBaseUrl, 'apple');
+          const tokenRes = await fetch('https://appleid.apple.com/auth/token', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              client_id: clientId,
+              client_secret: oauthConfig.oauthAppleClientSecret,
+              code,
+              grant_type: 'authorization_code',
+              redirect_uri: callbackUrl,
+            }),
+          });
+          const tokenJson = await tokenRes.json().catch(() => ({} as any));
+          if (!tokenRes.ok || !tokenJson.id_token) {
+            throw new Error(tokenJson.error_description || tokenJson.error || 'Falha ao obter token Apple');
+          }
+          const idTokenPayload = tokenJson.id_token.split('.')[1];
+          const decodedRaw = Buffer.from(String(idTokenPayload || ''), 'base64').toString('utf-8');
+          const decoded = JSON.parse(decodedRaw || '{}') as { email?: string; name?: string };
+          profileEmail = String(decoded.email || '').trim().toLowerCase();
+          profileName = String(decoded.name || '').trim() || 'Cliente Apple';
+        }
+
+        if (!profileEmail) {
+          throw new Error('Provedor OAuth nao retornou email. Garanta permissao de email na conta.');
+        }
+        if (!profileName) {
+          profileName = profileEmail.split('@')[0] || 'Cliente';
+        }
+
+        const auth = await CustomerAuthService.loginWithSocialProfile({
+          provider,
+          email: profileEmail,
+          name: profileName,
+        });
+        return redirectFrontWithAuth(reply, auth, redirectTo);
+      } catch (oauthCallbackError) {
+        server.log.error({ oauthCallbackError, provider }, 'Erro no callback OAuth');
+        return redirectFrontWithError(
+          reply,
+          (oauthCallbackError as Error).message || 'Falha no login social',
+          redirectTo
+        );
+      }
+    }
+  );
 
   /**
    * POST /api/public/auth/register

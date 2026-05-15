@@ -7,6 +7,7 @@ export interface ThermalReceiptPrintOptions {
   text: string;
   copyLabel?: string;
   copies?: number;
+  separateCopies?: boolean;
   mode?: PrintMode;
   fontSize?: number;
   lineHeight?: number;
@@ -104,6 +105,7 @@ const buildHtml = (options: Required<Omit<ThermalReceiptPrintOptions, 'title' | 
 export function printThermalReceipt(input: ThermalReceiptPrintOptions): void {
   const options = {
     copies: Math.min(5, Math.max(1, Math.floor(Number(input.copies || 1)))),
+    separateCopies: !!input.separateCopies,
     mode: input.mode || 'IFRAME',
     fontSize: input.fontSize || 15,
     lineHeight: input.lineHeight || 1.3,
@@ -115,6 +117,77 @@ export function printThermalReceipt(input: ThermalReceiptPrintOptions): void {
   };
 
   const html = buildHtml(options);
+
+  if (options.separateCopies && options.copies > 1) {
+    const singleCopyOptions = { ...options, copies: 1 };
+    const printSingle = (copyIndex: number) => {
+      const perCopyLabel =
+        input.copyLabel || (copyIndex % 2 === 0 ? 'VIA ESTABELECIMENTO' : 'VIA CLIENTE');
+      const singleHtml = buildHtml({
+        ...singleCopyOptions,
+        copyLabel: perCopyLabel,
+      });
+
+      if (options.mode === 'POPUP') {
+        const win = window.open('', '_blank', 'width=390,height=700');
+        if (!win) {
+          alert('Permita pop-up para imprimir o comprovante.');
+          return;
+        }
+        win.document.open();
+        win.document.write(singleHtml);
+        win.document.close();
+        win.focus();
+        setTimeout(() => {
+          win.print();
+          setTimeout(() => {
+            try {
+              win.close();
+            } catch {
+              // noop
+            }
+          }, 400);
+        }, 180);
+        return;
+      }
+
+      const iframe = document.createElement('iframe');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      iframe.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(iframe);
+
+      const doc = iframe.contentWindow?.document;
+      if (!doc || !iframe.contentWindow) {
+        document.body.removeChild(iframe);
+        return;
+      }
+
+      doc.open();
+      doc.write(singleHtml);
+      doc.close();
+
+      window.setTimeout(() => {
+        try {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        } finally {
+          window.setTimeout(() => {
+            if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+          }, 700);
+        }
+      }, 60 + copyIndex * 120);
+    };
+
+    for (let i = 0; i < options.copies; i += 1) {
+      printSingle(i);
+    }
+    return;
+  }
 
   if (options.mode === 'POPUP') {
     const win = window.open('', '_blank', 'width=390,height=700');

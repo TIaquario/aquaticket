@@ -1109,8 +1109,11 @@ export default function FechamentoCaixa() {
             <div className="receipt-sub">{brand.cityLine}</div>
             <div className="receipt-sub">{`CNPJ: ${brand.cnpj}`}</div>
             <div className="receipt-sep" />
-            <div className="receipt-center">ASSINATURA DO RESPONSÁVEL</div>
-            <div className="receipt-line">________________________________</div>
+            <div className="receipt-signature-block">
+              <div className="receipt-center">ASSINATURA DO RESPONSÁVEL</div>
+              <div className="receipt-signature-space" />
+              <div className="receipt-line receipt-signature-line">________________________________</div>
+            </div>
           </>
         ) : (
           <>

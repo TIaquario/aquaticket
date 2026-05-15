@@ -98,6 +98,14 @@ interface OperationalSettingsInput {
     bradescoPixPfxPath?: string;
     bradescoPixPfxPassphrase?: string;
     bradescoPixTimeoutMs?: number;
+    publicSiteBaseUrl?: string;
+    publicApiBaseUrl?: string;
+    oauthGoogleClientId?: string;
+    oauthGoogleClientSecret?: string;
+    oauthFacebookClientId?: string;
+    oauthFacebookClientSecret?: string;
+    oauthAppleClientId?: string;
+    oauthAppleClientSecret?: string;
     enableTimeSlots?: boolean;
     slotDurationMinutes?: number;
     slotCapacity?: number;
@@ -418,6 +426,38 @@ export class SettingsService {
       ALTER TABLE "OperationalSettings"
       ADD COLUMN IF NOT EXISTS bradesco_pix_timeout_ms INTEGER NOT NULL DEFAULT 15000
     `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS public_site_base_url TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS public_api_base_url TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS oauth_google_client_id TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS oauth_google_client_secret TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS oauth_facebook_client_id TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS oauth_facebook_client_secret TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS oauth_apple_client_id TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS oauth_apple_client_secret TEXT NOT NULL DEFAULT ''
+    `);
   }
   /**
    * Buscar configurações da empresa
@@ -613,8 +653,16 @@ export class SettingsService {
       bradesco_pix_pfx_path: unknown;
       bradesco_pix_pfx_passphrase: unknown;
       bradesco_pix_timeout_ms: unknown;
+      public_site_base_url: unknown;
+      public_api_base_url: unknown;
+      oauth_google_client_id: unknown;
+      oauth_google_client_secret: unknown;
+      oauth_facebook_client_id: unknown;
+      oauth_facebook_client_secret: unknown;
+      oauth_apple_client_id: unknown;
+      oauth_apple_client_secret: unknown;
     }>>(
-      `SELECT blocked_dates_pdv, blocked_dates_site, pdv_payment_methods_enabled, site_payment_methods_enabled, pdv_print_mode, pdv_receipt_copies, pdv_ticket_copies, pdv_pix_receipt_copies, pdv_tef_receipt_copies, pdv_allow_single_electronic_copy, pdv_receipt_font_size, pdv_tef_receipt_compact, pdv_ticket_separate_jobs, tef_sitef_ip, tef_sitef_codigo_loja, tef_sitef_terminal, tef_sitef_parametros_adicionais, tef_clisitef_dll_path, smart_tef_api_base_url, smart_tef_api_token, smart_tef_timeout_ms, smart_tef_target_mode, smart_tef_target_value, plugpag_bridge_base_url, plugpag_bridge_timeout_ms, pix_mode, pix_provider, pix_webhook_secret, bradesco_pix_base_url, bradesco_pix_oauth_url, bradesco_pix_client_id, bradesco_pix_client_secret, bradesco_pix_key, bradesco_pix_scope, bradesco_pix_development_key, bradesco_pix_cert_path, bradesco_pix_key_path, bradesco_pix_pfx_path, bradesco_pix_pfx_passphrase, bradesco_pix_timeout_ms
+      `SELECT blocked_dates_pdv, blocked_dates_site, pdv_payment_methods_enabled, site_payment_methods_enabled, pdv_print_mode, pdv_receipt_copies, pdv_ticket_copies, pdv_pix_receipt_copies, pdv_tef_receipt_copies, pdv_allow_single_electronic_copy, pdv_receipt_font_size, pdv_tef_receipt_compact, pdv_ticket_separate_jobs, tef_sitef_ip, tef_sitef_codigo_loja, tef_sitef_terminal, tef_sitef_parametros_adicionais, tef_clisitef_dll_path, smart_tef_api_base_url, smart_tef_api_token, smart_tef_timeout_ms, smart_tef_target_mode, smart_tef_target_value, plugpag_bridge_base_url, plugpag_bridge_timeout_ms, pix_mode, pix_provider, pix_webhook_secret, bradesco_pix_base_url, bradesco_pix_oauth_url, bradesco_pix_client_id, bradesco_pix_client_secret, bradesco_pix_key, bradesco_pix_scope, bradesco_pix_development_key, bradesco_pix_cert_path, bradesco_pix_key_path, bradesco_pix_pfx_path, bradesco_pix_pfx_passphrase, bradesco_pix_timeout_ms, public_site_base_url, public_api_base_url, oauth_google_client_id, oauth_google_client_secret, oauth_facebook_client_id, oauth_facebook_client_secret, oauth_apple_client_id, oauth_apple_client_secret
        FROM "OperationalSettings" WHERE id = $1 LIMIT 1`,
       settings.id
     );
@@ -659,6 +707,14 @@ export class SettingsService {
       bradesco_pix_pfx_path: '',
       bradesco_pix_pfx_passphrase: '',
       bradesco_pix_timeout_ms: 15000,
+      public_site_base_url: '',
+      public_api_base_url: '',
+      oauth_google_client_id: '',
+      oauth_google_client_secret: '',
+      oauth_facebook_client_id: '',
+      oauth_facebook_client_secret: '',
+      oauth_apple_client_id: '',
+      oauth_apple_client_secret: '',
     };
 
     return {
@@ -705,6 +761,14 @@ export class SettingsService {
       bradescoPixPfxPath: String(blocked.bradesco_pix_pfx_path || ''),
       bradescoPixPfxPassphrase: String(blocked.bradesco_pix_pfx_passphrase || ''),
       bradescoPixTimeoutMs: Number(blocked.bradesco_pix_timeout_ms || 15000),
+      publicSiteBaseUrl: String(blocked.public_site_base_url || ''),
+      publicApiBaseUrl: String(blocked.public_api_base_url || ''),
+      oauthGoogleClientId: String(blocked.oauth_google_client_id || ''),
+      oauthGoogleClientSecret: String(blocked.oauth_google_client_secret || ''),
+      oauthFacebookClientId: String(blocked.oauth_facebook_client_id || ''),
+      oauthFacebookClientSecret: String(blocked.oauth_facebook_client_secret || ''),
+      oauthAppleClientId: String(blocked.oauth_apple_client_id || ''),
+      oauthAppleClientSecret: String(blocked.oauth_apple_client_secret || ''),
     };
   }
 
@@ -761,6 +825,14 @@ export class SettingsService {
       bradescoPixPfxPath: _bradescoPixPfxPath,
       bradescoPixPfxPassphrase: _bradescoPixPfxPassphrase,
       bradescoPixTimeoutMs: _bradescoPixTimeoutMs,
+      publicSiteBaseUrl: _publicSiteBaseUrl,
+      publicApiBaseUrl: _publicApiBaseUrl,
+      oauthGoogleClientId: _oauthGoogleClientId,
+      oauthGoogleClientSecret: _oauthGoogleClientSecret,
+      oauthFacebookClientId: _oauthFacebookClientId,
+      oauthFacebookClientSecret: _oauthFacebookClientSecret,
+      oauthAppleClientId: _oauthAppleClientId,
+      oauthAppleClientSecret: _oauthAppleClientSecret,
       ...operationalBaseData
     } = data;
     const normalizedOpenDays = SettingsService.normalizeWeekDays(data.openWeekDays);
@@ -831,6 +903,23 @@ export class SettingsService {
       1024
     );
     const normalizedBradescoPixTimeoutMs = SettingsService.normalizeSmartTefTimeout(data.bradescoPixTimeoutMs);
+    const normalizedPublicSiteBaseUrl = SettingsService.normalizeOptionalText(data.publicSiteBaseUrl, 1024);
+    const normalizedPublicApiBaseUrl = SettingsService.normalizeOptionalText(data.publicApiBaseUrl, 1024);
+    const normalizedOauthGoogleClientId = SettingsService.normalizeOptionalText(data.oauthGoogleClientId, 512);
+    const normalizedOauthGoogleClientSecret = SettingsService.normalizeOptionalText(
+      data.oauthGoogleClientSecret,
+      2048
+    );
+    const normalizedOauthFacebookClientId = SettingsService.normalizeOptionalText(data.oauthFacebookClientId, 512);
+    const normalizedOauthFacebookClientSecret = SettingsService.normalizeOptionalText(
+      data.oauthFacebookClientSecret,
+      2048
+    );
+    const normalizedOauthAppleClientId = SettingsService.normalizeOptionalText(data.oauthAppleClientId, 512);
+    const normalizedOauthAppleClientSecret = SettingsService.normalizeOptionalText(
+      data.oauthAppleClientSecret,
+      4096
+    );
     
     const saved = await prisma.operationalSettings.upsert({
       where: { id: existing?.id || '' },
@@ -965,8 +1054,16 @@ export class SettingsService {
            bradesco_pix_key_path = $12::text,
            bradesco_pix_pfx_path = $13::text,
            bradesco_pix_pfx_passphrase = $14::text,
-           bradesco_pix_timeout_ms = $15::integer
-       WHERE id = $16`,
+           bradesco_pix_timeout_ms = $15::integer,
+           public_site_base_url = $16::text,
+           public_api_base_url = $17::text,
+           oauth_google_client_id = $18::text,
+           oauth_google_client_secret = $19::text,
+           oauth_facebook_client_id = $20::text,
+           oauth_facebook_client_secret = $21::text,
+           oauth_apple_client_id = $22::text,
+           oauth_apple_client_secret = $23::text
+       WHERE id = $24`,
       normalizedPixMode,
       normalizedPixProvider || 'mock',
       normalizedPixWebhookSecret ?? '',
@@ -982,6 +1079,14 @@ export class SettingsService {
       normalizedBradescoPixPfxPath ?? '',
       normalizedBradescoPixPfxPassphrase ?? '',
       normalizedBradescoPixTimeoutMs ?? 15000,
+      normalizedPublicSiteBaseUrl ?? '',
+      normalizedPublicApiBaseUrl ?? '',
+      normalizedOauthGoogleClientId ?? '',
+      normalizedOauthGoogleClientSecret ?? '',
+      normalizedOauthFacebookClientId ?? '',
+      normalizedOauthFacebookClientSecret ?? '',
+      normalizedOauthAppleClientId ?? '',
+      normalizedOauthAppleClientSecret ?? '',
       saved.id
     );
 
