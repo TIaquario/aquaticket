@@ -607,7 +607,7 @@ function App() {
         allowSingleElectronicCopy: pdvAllowSingleElectronicCopy,
       });
     }
-  }, [pdvPrintMode, pdvReceiptCopies, pdvPixReceiptCopies, pdvTefReceiptCopies, pdvAllowSingleElectronicCopy, pdvTicketCopies, printReceiptCopies, duplicateTicketsForCopies, markPrintPerf]);
+  }, [cart, pdvPrintMode, pdvReceiptCopies, pdvPixReceiptCopies, pdvTefReceiptCopies, pdvAllowSingleElectronicCopy, pdvTicketCopies, printReceiptCopies, duplicateTicketsForCopies, markPrintPerf]);
 
   useEffect(() => {
     const current = normalizePdvPaymentMethod(paymentMethod);
