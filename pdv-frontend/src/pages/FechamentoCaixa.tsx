@@ -158,6 +158,19 @@ export default function FechamentoCaixa() {
     }, 2200);
   };
 
+  const printReceiptMode = (mode: 'FECHAMENTO' | 'ABERTURA' | 'MOVIMENTACAO') => {
+    setPrintMode(mode);
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        const restore = () => setPrintMode('FECHAMENTO');
+        window.addEventListener('afterprint', restore, { once: true });
+        window.print();
+        // Fallback para navegadores que não disparam afterprint com consistência
+        window.setTimeout(restore, 1800);
+      });
+    });
+  };
+
   const imprimirMovimentacao = (movimentacao: Partial<MovimentacaoCaixa>, saldoDinheiroEsperado?: number) => {
     const tipo = movimentacao.tipo || 'SUPRIMENTO';
     setMovimentacaoRecibo({
@@ -171,11 +184,7 @@ export default function FechamentoCaixa() {
       movimentacaoId: String(movimentacao.id || '-'),
       saldoDinheiroEsperado,
     });
-    setPrintMode('MOVIMENTACAO');
-    window.setTimeout(() => {
-      window.print();
-      window.setTimeout(() => setPrintMode('FECHAMENTO'), 200);
-    }, 120);
+    printReceiptMode('MOVIMENTACAO');
   };
 
   const authHeaders = useMemo(
@@ -378,13 +387,7 @@ export default function FechamentoCaixa() {
       setSuprimentoAbertura('');
       setClimaAbertura('SOL');
       await loadAll();
-      window.setTimeout(() => {
-        setPrintMode('ABERTURA');
-        window.setTimeout(() => {
-          window.print();
-          window.setTimeout(() => setPrintMode('FECHAMENTO'), 200);
-        }, 120);
-      }, 120);
+      printReceiptMode('ABERTURA');
     } catch (error) {
       const message = (error as Error).message || 'Erro ao abrir caixa.';
       if (message.toLowerCase().includes('já existe um caixa aberto no sistema')) {

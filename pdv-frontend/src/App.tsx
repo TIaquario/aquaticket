@@ -1565,6 +1565,7 @@ function App() {
 
   const handleCheckout = useCallback(() => {
     if (
+      finalizeDisabled ||
       showPaymentModal ||
       showBuyerConfirmModal ||
       pendingBuyerConfirmation ||
@@ -1589,7 +1590,7 @@ function App() {
     }
 
     publishBridgeEvent({ type: 'REQUEST_CONFIRMATION', snapshot });
-  }, [showPaymentModal, showBuyerConfirmModal, pendingBuyerConfirmation, cart.length, createOrderMutation.isPending, user, hasEnabledPdvPaymentMethod, createBuyerConfirmationSnapshot, customerScreenOnline, openDedicatedCustomerScreen, publishBridgeEvent]);
+  }, [finalizeDisabled, showPaymentModal, showBuyerConfirmModal, pendingBuyerConfirmation, cart.length, createOrderMutation.isPending, user, hasEnabledPdvPaymentMethod, createBuyerConfirmationSnapshot, customerScreenOnline, openDedicatedCustomerScreen, publishBridgeEvent]);
 
   useEffect(() => {
     const consumeBridgeEnvelope = (envelope: PdvCustomerBridgeEnvelope | null) => {
@@ -1924,6 +1925,7 @@ function App() {
       enableOnFormTags: true,
       enabled:
         cart.length > 0 &&
+        !finalizeDisabled &&
         !createOrderMutation.isPending &&
         !checkoutInFlightRef.current &&
         !paymentFinalizeInFlightRef.current &&
@@ -1932,7 +1934,7 @@ function App() {
         canSell &&
         hasEnabledPdvPaymentMethod,
     },
-    [handleCheckout, cart.length, createOrderMutation.isPending, caixaAberto, canSell, showPaymentModal, hasEnabledPdvPaymentMethod]
+    [handleCheckout, cart.length, finalizeDisabled, createOrderMutation.isPending, caixaAberto, canSell, showPaymentModal, hasEnabledPdvPaymentMethod]
   );
   useHotkeys(
     'esc',
@@ -2292,9 +2294,10 @@ function App() {
                     onChange={(e) => setCashReceivedAmount(e.target.value)}
                     placeholder="0,00"
                   />
-                  <p className="mt-1 text-[11px] text-emerald-900">
-                    Troco: <strong>R$ {Math.max(cashChange, 0).toFixed(2)}</strong>
-                  </p>
+                  <div className="mt-2 rounded-lg border border-emerald-400 bg-emerald-100 px-2 py-1.5">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-800">Troco</p>
+                    <p className="text-lg font-black leading-tight text-emerald-900">R$ {Math.max(cashChange, 0).toFixed(2)}</p>
+                  </div>
                 </div>
               )}
 
