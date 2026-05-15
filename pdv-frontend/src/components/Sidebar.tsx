@@ -54,8 +54,6 @@ const menuItems: MenuItem[] = [
       { path: '/operacao/estornos', icon: 'estornos', label: 'Estornos', roles: ['CASHIER', 'ADMIN'] },
       { path: '/operacao/catraca-leituras', icon: 'catraca', label: 'Leituras Catraca', roles: ['GATE', 'ADMIN'] },
       { path: '/operacao/catraca', icon: 'catraca', label: 'Comunicação Catraca', roles: ['GATE', 'ADMIN'] },
-      { path: '/gerenciar-ingressos', icon: 'ingressos', label: 'Ingressos', roles: ['ADMIN'] },
-      { path: '/cortesia', icon: 'cortesia', label: 'Cortesias', roles: ['ADMIN'] },
     ],
   },
   {
@@ -82,6 +80,7 @@ const menuItems: MenuItem[] = [
     children: [
       { path: '/gestao/modulos', icon: 'modulos', label: 'Módulos', roles: ['ADMIN'] },
       { path: '/inteligencia/visitantes-tempo-real', icon: 'dashboard', label: 'Visitantes Tempo Real', roles: ['ADMIN'] },
+      { path: '/cortesia', icon: 'cortesia', label: 'Cortesias', roles: ['ADMIN'] },
       { path: '/relatorios', icon: 'relatorios', label: 'Relatórios', roles: ['ADMIN'] },
       { path: '/relatorio/cortesias', icon: 'relatorio-cortesias', label: 'Cortesias', roles: ['ADMIN'] },
     ],
@@ -109,6 +108,7 @@ const menuItems: MenuItem[] = [
       { path: '/configuracoes/geral', icon: 'geral', label: 'Geral', roles: ['ADMIN'] },
       { path: '/configuracoes/operacional', icon: 'operacional', label: 'Operacional', roles: ['ADMIN'] },
       { path: '/configuracoes/ingressos', icon: 'ingressos', label: 'Ingressos', roles: ['ADMIN'] },
+      { path: '/gerenciar-ingressos', icon: 'ingressos', label: 'Gerenciar Ingressos', roles: ['ADMIN'] },
       { path: '/configuracoes/pagamentos', icon: 'pagamentos', label: 'Pagamentos', roles: ['ADMIN'] },
     ],
   },
