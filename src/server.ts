@@ -3844,15 +3844,31 @@ server.get('/caixa/fechamento/:id', { preHandler: [authenticateToken, requireCas
 
 // GET /orders/recent - Lista pedidos recentes para reimpressão
 server.get('/orders/recent', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
-  const query = request.query as { limit?: string; all?: string };
+  const query = request.query as { limit?: string; all?: string; date?: string; startDate?: string; endDate?: string };
   
   try {
     const limit = query.limit ? parseInt(query.limit) : 20;
+    const todayRange = getLocalDayUtcRange(new Date());
+    let startUtc = todayRange.startUtc;
+    let endUtcExclusive = todayRange.endUtcExclusive;
+
+    if (query.date && /^\d{4}-\d{2}-\d{2}$/.test(query.date)) {
+      const range = getUtcRangeForLocalDateKey(query.date, CHECKIN_TIMEZONE);
+      startUtc = range.startUtc;
+      endUtcExclusive = range.endUtcExclusive;
+    } else if (query.startDate || query.endDate) {
+      if (query.startDate && /^\d{4}-\d{2}-\d{2}$/.test(query.startDate)) {
+        startUtc = getUtcRangeForLocalDateKey(query.startDate, CHECKIN_TIMEZONE).startUtc;
+      }
+      if (query.endDate && /^\d{4}-\d{2}-\d{2}$/.test(query.endDate)) {
+        endUtcExclusive = getUtcRangeForLocalDateKey(query.endDate, CHECKIN_TIMEZONE).endUtcExclusive;
+      }
+    }
     
     // Se o usuário for ADMIN e passar ?all=true, lista todos os pedidos
     const result = request.user!.role === 'ADMIN' && query.all === 'true'
-      ? await ReprintService.getAllRecentOrders(limit)
-      : await ReprintService.getRecentOrders(request.user!.userId, limit);
+      ? await ReprintService.getAllRecentOrders(limit, startUtc, endUtcExclusive)
+      : await ReprintService.getRecentOrders(request.user!.userId, limit, startUtc, endUtcExclusive);
 
     const normalized = result.map((order: any) => {
       const txs = Array.isArray(order.Transaction) ? order.Transaction : [];

@@ -78,7 +78,9 @@ interface CancelReceiptResponse {
 
 export default function UltimasVendas({ onClose }: UltimasVendasProps) {
   const { token, user } = useAuth();
+  const getTodayDateInput = () => new Date().toLocaleDateString('en-CA');
   const [orders, setOrders] = useState<Order[]>([]);
+  const [filterDate, setFilterDate] = useState<string>(getTodayDateInput());
   const [loading, setLoading] = useState(true);
   const [reimprimindo, setReimprimindo] = useState<string | null>(null);
   const [ticketsToPrint, setTicketsToPrint] = useState<{ name: string; qrToken: string }[]>([]);
@@ -134,14 +136,20 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
   };
 
   useEffect(() => {
-    carregarPedidos();
+    carregarPedidos(filterDate);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [filterDate]);
 
-  const carregarPedidos = async () => {
+  const carregarPedidos = async (targetDate?: string) => {
     try {
       setLoading(true);
-      const response = await fetch(`${API_BASE_URL}/orders/recent?limit=20&all=true`, {
+      const effectiveDate = (targetDate || filterDate || '').trim();
+      const query = new URLSearchParams({
+        limit: '60',
+        all: 'true',
+      });
+      if (effectiveDate) query.set('date', effectiveDate);
+      const response = await fetch(`${API_BASE_URL}/orders/recent?${query.toString()}`, {
         headers: {
           'Authorization': `Bearer ${token}`,
         },
@@ -776,19 +784,41 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
         <div className="modal-header">
           <div className="modal-header-copy">
             <h2>Últimas Vendas</h2>
-            <p>Reimpressão, comprovantes e cancelamentos da operação recente.</p>
+            <p>Reimpressão, comprovantes e cancelamentos das vendas filtradas por data.</p>
           </div>
-          <button className="close-btn" onClick={onClose}>
-            ×
-          </button>
+          <div className="ultimas-vendas-header-actions">
+            <div className="ultimas-vendas-date-filter">
+              <label htmlFor="ultimas-vendas-date">Data</label>
+              <input
+                id="ultimas-vendas-date"
+                type="date"
+                value={filterDate}
+                max={new Date().toLocaleDateString('en-CA')}
+                onChange={(e) => setFilterDate(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn-reload-day"
+                onClick={() => carregarPedidos(filterDate)}
+                disabled={loading}
+              >
+                {loading ? 'Atualizando...' : 'Atualizar'}
+              </button>
+            </div>
+            <button className="close-btn" onClick={onClose}>
+              ×
+            </button>
+          </div>
         </div>
 
         <div className="modal-content">
           {!loading && orders.length > 0 && (
             <div className="ultimas-vendas-summary mb-4 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold">{orders.length} vendas recentes carregadas</span>
-                <span className="text-slate-500">Priorize reimpressões e confira comprovantes antes de cancelar uma venda.</span>
+                <span className="font-semibold">{orders.length} vendas carregadas</span>
+                <span className="text-slate-500">
+                  Exibindo dia {filterDate ? new Date(`${filterDate}T00:00:00`).toLocaleDateString('pt-BR') : 'atual'}.
+                </span>
               </div>
               <div className="ultimas-vendas-summary-grid">
                 <div className="ultimas-vendas-summary-card">
@@ -982,7 +1012,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
                 </div>
               </div>
             </div>
-              <div className="px-5 py-4 space-y-4">
+              <div className="cancel-modal-body px-5 py-4 space-y-4">
                 <div className="cancel-mode-grid">
                   <div className="cancel-mode-card">
                     <span className="cancel-mode-step">1</span>

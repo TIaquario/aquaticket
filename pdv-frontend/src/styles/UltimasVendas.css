@@ -48,6 +48,7 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   padding: 20px 25px;
   border-bottom: 2px solid #e5e7eb;
 }
@@ -69,6 +70,54 @@
   margin: 0;
   color: #64748b;
   font-size: 0.92rem;
+}
+
+.ultimas-vendas-header-actions {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.ultimas-vendas-date-filter {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.ultimas-vendas-date-filter label {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #64748b;
+  padding-bottom: 8px;
+}
+
+.ultimas-vendas-date-filter input {
+  height: 38px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  padding: 0 10px;
+  font-size: 0.84rem;
+  color: #0f172a;
+  background: #fff;
+}
+
+.btn-reload-day {
+  height: 38px;
+  border-radius: 8px;
+  border: 1px solid #1d4ed8;
+  background: #2563eb;
+  color: #fff;
+  font-size: 0.8rem;
+  font-weight: 700;
+  padding: 0 12px;
+  cursor: pointer;
+}
+
+.btn-reload-day:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
 }
 
 .close-btn {
@@ -428,8 +477,16 @@
 }
 
 .cancel-modal {
+  display: flex;
+  flex-direction: column;
   max-height: 92vh;
   overflow: hidden;
+}
+
+.cancel-modal-body {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
 }
 
 .cancel-modal-order-summary {
@@ -597,6 +654,10 @@
 
 .cancel-modal-footer {
   flex-wrap: wrap;
+  position: sticky;
+  bottom: 0;
+  background: #fff;
+  z-index: 2;
 }
 
 .cancel-action-btn {
@@ -621,6 +682,34 @@
   .modal-content {
     padding-left: 16px;
     padding-right: 16px;
+  }
+
+  .modal-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ultimas-vendas-header-actions {
+    width: 100%;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .ultimas-vendas-date-filter {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 120px;
+    gap: 8px;
+  }
+
+  .ultimas-vendas-date-filter label {
+    grid-column: 1 / -1;
+    padding-bottom: 0;
+  }
+
+  .ultimas-vendas-date-filter input,
+  .btn-reload-day {
+    width: 100%;
   }
 
   .ultimas-vendas-summary-grid {
@@ -676,6 +765,10 @@
   .cancel-modal-order-summary {
     width: 100%;
     align-items: flex-start;
+  }
+
+  .cancel-modal {
+    max-height: 96vh;
   }
 
   .cancel-action-btn,

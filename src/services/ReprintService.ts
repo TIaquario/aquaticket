@@ -3,14 +3,24 @@ import { PrismaClient } from '@prisma/client';
 const prisma = new PrismaClient();
 
 export class ReprintService {
+  private static buildCreatedAtFilter(startDate?: Date, endDate?: Date) {
+    if (!startDate && !endDate) return undefined;
+    const createdAt: { gte?: Date; lt?: Date } = {};
+    if (startDate) createdAt.gte = startDate;
+    if (endDate) createdAt.lt = endDate;
+    return createdAt;
+  }
+
   /**
    * Lista pedidos recentes do usuário
    */
-  static async getRecentOrders(userId: string, limit: number = 20) {
+  static async getRecentOrders(userId: string, limit: number = 20, startDate?: Date, endDate?: Date) {
+    const createdAt = this.buildCreatedAtFilter(startDate, endDate);
     return prisma.order.findMany({
       where: {
         userId,
         status: { in: ['PAID', 'CANCELED'] },
+        ...(createdAt ? { createdAt } : {}),
       },
       include: {
         User: {
@@ -32,10 +42,12 @@ export class ReprintService {
   /**
    * Lista todos os pedidos recentes (ADMIN)
    */
-  static async getAllRecentOrders(limit: number = 50) {
+  static async getAllRecentOrders(limit: number = 50, startDate?: Date, endDate?: Date) {
+    const createdAt = this.buildCreatedAtFilter(startDate, endDate);
     return prisma.order.findMany({
       where: {
         status: { in: ['PAID', 'CANCELED'] },
+        ...(createdAt ? { createdAt } : {}),
       },
       include: {
         User: {
