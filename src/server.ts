@@ -1406,6 +1406,23 @@ type ComboTempoRealMetrics = {
   }>;
 };
 
+type TicketTempoRealMetrics = {
+  totalItensVendidos: number;
+  totalEntradas: number;
+  totalEntradasConsumidas: number;
+  totalEntradasPendentes: number;
+  taxaConsumoPct: number;
+  porProduto: Array<{
+    ticketId: string;
+    ticketNome: string;
+    itensVendidos: number;
+    entradasTotais: number;
+    entradasConsumidas: number;
+    entradasPendentes: number;
+    taxaConsumoPct: number;
+  }>;
+};
+
 const resolveComboPeriodStart = (period: ComboPeriod): Date => {
   const base = getLocalDayUtcRange().startUtc;
   if (period === '7d') {
@@ -1497,6 +1514,83 @@ const computeComboTempoRealMetrics = async (startDate: Date): Promise<ComboTempo
   };
 };
 
+const computeTicketTempoRealMetrics = async (startDate: Date): Promise<TicketTempoRealMetrics> => {
+  const ticketsRaw = await prisma.$queryRaw<Array<{
+    ticket_id: string;
+    ticket_nome: string;
+    itens_vendidos: number;
+    entradas_totais: number;
+    entradas_consumidas: number;
+  }>>`
+    WITH tickets_sold AS (
+      SELECT
+        t.id AS ticket_id,
+        t.name AS ticket_nome,
+        SUM(oi.quantity)::int AS itens_vendidos,
+        SUM((oi.quantity * COALESCE(t."ticketsPerUnit", 1)))::int AS entradas_totais
+      FROM "Order" o
+      JOIN "OrderItem" oi ON oi."orderId" = o.id
+      JOIN "Ticket" t ON t.id = oi."ticketId"
+      WHERE o.status = 'PAID'
+        AND o."createdAt" >= ${startDate}
+      GROUP BY t.id, t.name
+    ),
+    tickets_used AS (
+      SELECT
+        oi."ticketId" AS ticket_id,
+        COALESCE(SUM(ti."usedCount"), 0)::int AS entradas_consumidas
+      FROM "Order" o
+      JOIN "OrderItem" oi ON oi."orderId" = o.id
+      JOIN "Ticket" t ON t.id = oi."ticketId"
+      JOIN "TicketInstance" ti ON ti."orderItemId" = oi.id
+      WHERE o.status = 'PAID'
+        AND o."createdAt" >= ${startDate}
+      GROUP BY oi."ticketId"
+    )
+    SELECT
+      ts.ticket_id,
+      ts.ticket_nome,
+      ts.itens_vendidos,
+      ts.entradas_totais,
+      COALESCE(tu.entradas_consumidas, 0)::int AS entradas_consumidas
+    FROM tickets_sold ts
+    LEFT JOIN tickets_used tu ON tu.ticket_id = ts.ticket_id
+    ORDER BY ts.entradas_totais DESC, ts.ticket_nome ASC
+  `;
+
+  const porProduto = ticketsRaw.map((row) => {
+    const itensVendidos = Number(row.itens_vendidos || 0);
+    const entradasTotais = Number(row.entradas_totais || 0);
+    const entradasConsumidas = Number(row.entradas_consumidas || 0);
+    const entradasPendentes = Math.max(0, entradasTotais - entradasConsumidas);
+    const taxaConsumoPct = entradasTotais > 0 ? Number(((entradasConsumidas / entradasTotais) * 100).toFixed(2)) : 0;
+    return {
+      ticketId: String(row.ticket_id),
+      ticketNome: String(row.ticket_nome),
+      itensVendidos,
+      entradasTotais,
+      entradasConsumidas,
+      entradasPendentes,
+      taxaConsumoPct,
+    };
+  });
+
+  const totalItensVendidos = porProduto.reduce((acc, row) => acc + row.itensVendidos, 0);
+  const totalEntradas = porProduto.reduce((acc, row) => acc + row.entradasTotais, 0);
+  const totalEntradasConsumidas = porProduto.reduce((acc, row) => acc + row.entradasConsumidas, 0);
+  const totalEntradasPendentes = Math.max(0, totalEntradas - totalEntradasConsumidas);
+  const taxaConsumoPct = totalEntradas > 0 ? Number(((totalEntradasConsumidas / totalEntradas) * 100).toFixed(2)) : 0;
+
+  return {
+    totalItensVendidos,
+    totalEntradas,
+    totalEntradasConsumidas,
+    totalEntradasPendentes,
+    taxaConsumoPct,
+    porProduto,
+  };
+};
+
 server.get<{ Querystring: { period?: ComboPeriod } }>(
   '/dashboard/combos-metrics',
   { preHandler: [authenticateToken, requireAdmin] },
@@ -1516,6 +1610,29 @@ server.get<{ Querystring: { period?: ComboPeriod } }>(
     } catch (error) {
       server.log.error(error);
       return reply.status(500).send({ error: 'Falha ao buscar metricas de combos.' });
+    }
+  }
+);
+
+server.get<{ Querystring: { period?: ComboPeriod } }>(
+  '/dashboard/tickets-metrics',
+  { preHandler: [authenticateToken, requireAdmin] },
+  async (request, reply) => {
+    try {
+      const period = (request.query?.period || 'today') as ComboPeriod;
+      if (!['today', '7d', '30d'].includes(period)) {
+        return reply.status(400).send({ error: 'Periodo invalido. Use: today, 7d ou 30d.' });
+      }
+      const startDate = resolveComboPeriodStart(period);
+      const metrics = await computeTicketTempoRealMetrics(startDate);
+      return reply.status(200).send({
+        period,
+        startDate: startDate.toISOString(),
+        ...metrics,
+      });
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({ error: 'Falha ao buscar metricas de ingressos.' });
     }
   }
 );
@@ -9920,18 +10037,9 @@ server.post('/payment/cancel', { preHandler: [authenticateToken, requireCashier]
     transactionId: string;
     orderId: string;
     reason?: string;
-    adminPassword?: string;
   };
-  const effectivePermissions = await UserAccessPolicyService.getEffectivePermissions(
-    request.user!.userId,
-    request.user!.role as 'ADMIN' | 'CASHIER' | 'GATE'
-  );
 
   try {
-    if (effectivePermissions.requirements.managerPasswordForCancelPayment && (!body.adminPassword || body.adminPassword.trim() === '')) {
-      return reply.status(400).send({ error: 'Senha gerencial obrigatoria para cancelar pagamento' });
-    }
-
     // Regra de estorno: nunca permitir cancelamento de pagamento
     // se houver qualquer ingresso já utilizado na venda.
     const orderForRefundGuard = await prisma.order.findUnique({
@@ -9961,20 +10069,10 @@ server.post('/payment/cancel', { preHandler: [authenticateToken, requireCashier]
       }
     }
 
-    let admin: { id: string } | null = null;
-    if (effectivePermissions.requirements.managerPasswordForCancelPayment) {
-      admin = await AuthService.verifyActiveAdminPassword(body.adminPassword!);
-      if (!admin) {
-        return reply.status(422).send({ error: 'Senha gerencial invalida' });
-      }
-    }
-
     const response = await paymentService.cancelPayment({
       transactionId: body.transactionId,
       orderId: body.orderId,
-      reason: admin
-        ? `${(body.reason || 'Cancelado pelo operador').trim()} | aprovado_por_admin:${admin.id}`
-        : (body.reason || 'Cancelado pelo operador').trim(),
+      reason: (body.reason || 'Cancelado pelo operador').trim(),
     });
     await auditRequest(request, {
       action: 'PDV_PAYMENT_CANCEL',
@@ -9983,7 +10081,7 @@ server.post('/payment/cancel', { preHandler: [authenticateToken, requireCashier]
       details: {
         orderId: body.orderId,
         reason: (body.reason || 'Cancelado pelo operador').trim(),
-        approvedByAdminId: admin?.id || null,
+        approvedByAdminId: null,
       },
     });
 

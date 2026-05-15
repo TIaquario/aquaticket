@@ -46,15 +46,15 @@ interface DashboardMetrics {
     quantidade: number;
   }>;
   combosTempoReal?: {
-    totalCombosVendidos: number;
-    totalEntradasCombo: number;
+    totalItensVendidos: number;
+    totalEntradas: number;
     totalEntradasConsumidas: number;
     totalEntradasPendentes: number;
     taxaConsumoPct: number;
     porProduto: Array<{
       ticketId: string;
       ticketNome: string;
-      combosVendidos: number;
+      itensVendidos: number;
       entradasTotais: number;
       entradasConsumidas: number;
       entradasPendentes: number;
@@ -125,15 +125,15 @@ type RankingWindow = 'today' | '7d' | '30d';
 type ComboWindow = 'today' | '7d' | '30d';
 
 type ComboTempoRealMetrics = {
-  totalCombosVendidos: number;
-  totalEntradasCombo: number;
+  totalItensVendidos: number;
+  totalEntradas: number;
   totalEntradasConsumidas: number;
   totalEntradasPendentes: number;
   taxaConsumoPct: number;
   porProduto: Array<{
     ticketId: string;
     ticketNome: string;
-    combosVendidos: number;
+    itensVendidos: number;
     entradasTotais: number;
     entradasConsumidas: number;
     entradasPendentes: number;
@@ -206,8 +206,8 @@ export function Admin() {
   const [operatorRankingPrev, setOperatorRankingPrev] = useState<OperadorRankingRow[]>([]);
   const [comboWindow, setComboWindow] = useState<ComboWindow>('today');
   const [comboMetrics, setComboMetrics] = useState<ComboTempoRealMetrics>({
-    totalCombosVendidos: 0,
-    totalEntradasCombo: 0,
+    totalItensVendidos: 0,
+    totalEntradas: 0,
     totalEntradasConsumidas: 0,
     totalEntradasPendentes: 0,
     taxaConsumoPct: 0,
@@ -264,7 +264,7 @@ export function Admin() {
         fetch(`${API_BASE_URL}/relatorios/vendas-operador?startDate=${range.previousStart}&endDate=${range.previousEnd}`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
-        fetch(apiUrl(`/dashboard/combos-metrics?period=${comboWindow}`), {
+        fetch(apiUrl(`/dashboard/tickets-metrics?period=${comboWindow}`), {
           headers: { Authorization: `Bearer ${token}` },
         }),
       ]);
@@ -284,8 +284,8 @@ export function Admin() {
       setOperatorRankingPrev(Array.isArray(operatorPrevData) ? operatorPrevData : []);
       if (comboData) {
         setComboMetrics({
-          totalCombosVendidos: Number(comboData.totalCombosVendidos || 0),
-          totalEntradasCombo: Number(comboData.totalEntradasCombo || 0),
+          totalItensVendidos: Number(comboData.totalItensVendidos || 0),
+          totalEntradas: Number(comboData.totalEntradas || 0),
           totalEntradasConsumidas: Number(comboData.totalEntradasConsumidas || 0),
           totalEntradasPendentes: Number(comboData.totalEntradasPendentes || 0),
           taxaConsumoPct: Number(comboData.taxaConsumoPct || 0),
@@ -645,7 +645,7 @@ export function Admin() {
 
     const rows = combosTempoReal.porProduto.map((row) => ({
       combo: row.ticketNome,
-      combos_vendidos: row.combosVendidos,
+      itens_vendidos: row.itensVendidos,
       entradas_totais: row.entradasTotais,
       entradas_consumidas: row.entradasConsumidas,
       entradas_pendentes: row.entradasPendentes,
@@ -654,8 +654,8 @@ export function Admin() {
 
     const resumoRows = [
       { indicador: 'Data', valor: new Date().toLocaleDateString('pt-BR') },
-      { indicador: 'Combos vendidos', valor: combosTempoReal.totalCombosVendidos },
-      { indicador: 'Entradas de combo', valor: combosTempoReal.totalEntradasCombo },
+      { indicador: 'Itens vendidos', valor: combosTempoReal.totalItensVendidos },
+      { indicador: 'Entradas totais', valor: combosTempoReal.totalEntradas },
       { indicador: 'Entradas consumidas', valor: combosTempoReal.totalEntradasConsumidas },
       { indicador: 'Entradas pendentes', valor: combosTempoReal.totalEntradasPendentes },
       { indicador: 'Taxa de consumo (%)', valor: Number(combosTempoReal.taxaConsumoPct.toFixed(2)) },
@@ -752,7 +752,7 @@ export function Admin() {
 
         <section className={card}>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-lg font-semibold text-slate-900">Combos em tempo real ({comboWindowLabel.toLowerCase()})</h2>
+            <h2 className="text-lg font-semibold text-slate-900">Ingressos em tempo real ({comboWindowLabel.toLowerCase()})</h2>
             <div className="flex items-center gap-2">
               <div className="overflow-hidden rounded-lg border border-slate-300 text-xs">
                 <button
@@ -792,11 +792,11 @@ export function Admin() {
           <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
             <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-3">
               <p className="text-xs text-indigo-700">Combos vendidos</p>
-              <p className="text-2xl font-bold text-indigo-700">{combosTempoReal.totalCombosVendidos}</p>
+              <p className="text-2xl font-bold text-indigo-700">{combosTempoReal.totalItensVendidos}</p>
             </div>
             <div className="rounded-lg border border-cyan-200 bg-cyan-50 p-3">
               <p className="text-xs text-cyan-700">Entradas de combo</p>
-              <p className="text-2xl font-bold text-cyan-700">{combosTempoReal.totalEntradasCombo}</p>
+              <p className="text-2xl font-bold text-cyan-700">{combosTempoReal.totalEntradas}</p>
             </div>
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
               <p className="text-xs text-emerald-700">Entradas consumidas</p>
@@ -831,7 +831,7 @@ export function Admin() {
                   combosTempoReal.porProduto.map((row) => (
                     <tr key={row.ticketId} className="border-t border-slate-100">
                       <td className="px-3 py-2 font-medium text-slate-800">{row.ticketNome}</td>
-                      <td className="px-3 py-2 text-right text-slate-700">{row.combosVendidos}</td>
+                      <td className="px-3 py-2 text-right text-slate-700">{row.itensVendidos}</td>
                       <td className="px-3 py-2 text-right text-slate-700">{row.entradasTotais}</td>
                       <td className="px-3 py-2 text-right text-emerald-700">{row.entradasConsumidas}</td>
                       <td className="px-3 py-2 text-right text-amber-700">{row.entradasPendentes}</td>
