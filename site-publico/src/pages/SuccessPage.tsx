@@ -1,5 +1,5 @@
 ﻿import { useEffect, useRef, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import axios from 'axios';
 import QRCode from 'qrcode';
@@ -39,14 +39,28 @@ interface Order {
     fiscalData?: Record<string, unknown> | null;
   }>;
 }
+interface PendingPaymentInfo {
+  method?: string;
+  status?: string;
+  transactionId?: string | null;
+  qrCode?: string | null;
+  qrCodeBase64?: string | null;
+  expiresAt?: string | null;
+  pending?: boolean;
+  message?: string | null;
+}
 
 export function SuccessPage() {
   const { orderId } = useParams<{ orderId: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const { customer } = useAuth();
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
   const [qrImages, setQrImages] = useState<Record<string, string>>({});
+  const [pendingPayment, setPendingPayment] = useState<PendingPaymentInfo | null>(null);
+  const [pendingQrImage, setPendingQrImage] = useState<string>('');
+  const [copiedPixKey, setCopiedPixKey] = useState(false);
   const [bannerErrors, setBannerErrors] = useState<Record<string, boolean>>({});
   const conversionSentRef = useRef(false);
   const API_KEY = import.meta.env.VITE_API_KEY;
@@ -55,6 +69,42 @@ export function SuccessPage() {
     if (orderId) loadOrder();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orderId]);
+
+  useEffect(() => {
+    const stateOrder = (location.state as { orderData?: any } | null)?.orderData;
+    const statePayment = stateOrder?.payment as PendingPaymentInfo | undefined;
+    if (!statePayment?.pending) return;
+    setPendingPayment(statePayment);
+
+    const base64 = String(statePayment.qrCodeBase64 || '').trim();
+    const qr = String(statePayment.qrCode || '').trim();
+    if (base64) {
+      setPendingQrImage(base64);
+      return;
+    }
+    if (qr) {
+      QRCode.toDataURL(qr, {
+        width: 240,
+        margin: 2,
+        color: {
+          dark: '#001428',
+          light: '#FFFFFF',
+        },
+      })
+        .then((dataUrl) => setPendingQrImage(dataUrl))
+        .catch(() => undefined);
+    }
+  }, [location.state]);
+
+  useEffect(() => {
+    if (!orderId) return;
+    if (!pendingPayment?.pending) return;
+    const timer = window.setTimeout(() => {
+      loadOrder();
+    }, 4000);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orderId, pendingPayment?.pending, pendingPayment?.status]);
 
   useEffect(() => {
     void fetch(`${API_BASE_URL}/api/public/theme-analytics`, {
@@ -72,13 +122,14 @@ export function SuccessPage() {
 
   useEffect(() => {
     if (!order || conversionSentRef.current) return;
+    if (pendingPayment?.pending) return;
     trackPurchaseConversion({
       value: Number(order.total || 0),
       currency: 'BRL',
       transactionId: String(order.id || ''),
     });
     conversionSentRef.current = true;
-  }, [order]);
+  }, [order, pendingPayment?.pending]);
 
   const loadOrder = async () => {
     try {
@@ -93,6 +144,8 @@ export function SuccessPage() {
       });
 
       const orderData = response.data.Order || response.data;
+      const paymentData = (response.data?.payment || null) as PendingPaymentInfo | null;
+      setPendingPayment(paymentData?.pending ? paymentData : null);
       setOrder(orderData);
 
       const allInstances = (orderData.OrderItem || []).flatMap((item: OrderItem) =>
@@ -113,10 +166,54 @@ export function SuccessPage() {
       }
 
       setQrImages(images);
+
+      if (paymentData?.pending && paymentData.qrCodeBase64) {
+        setPendingQrImage(String(paymentData.qrCodeBase64));
+      } else if (paymentData?.pending && paymentData.qrCode) {
+        const pendingQrDataUrl = await QRCode.toDataURL(String(paymentData.qrCode), {
+          width: 240,
+          margin: 2,
+          color: {
+            dark: '#001428',
+            light: '#FFFFFF',
+          },
+        });
+        setPendingQrImage(pendingQrDataUrl);
+      } else {
+        setPendingQrImage('');
+      }
     } catch (error) {
       console.error('Erro ao carregar pedido:', error);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const pendingPixCopyPaste = String(pendingPayment?.qrCode || '').trim();
+  const pendingStatusLabel = (() => {
+    const status = String(pendingPayment?.status || '').toUpperCase();
+    if (status === 'ATIVA' || status === 'PENDING' || status === 'PROCESSING') return 'Aguardando pagamento';
+    if (status === 'APPROVED') return 'Pagamento confirmado';
+    if (status === 'EXPIRED' || status === 'TIMEOUT') return 'Pagamento expirado';
+    if (status === 'CANCELED') return 'Pagamento cancelado';
+    return status || 'Aguardando pagamento';
+  })();
+  const pendingStatusMessage = (() => {
+    const message = String(pendingPayment?.message || '').trim();
+    const normalized = message.toUpperCase();
+    if (!message) return '';
+    if (normalized === 'ATIVA' || normalized === 'PENDING' || normalized === 'PROCESSING') return '';
+    if (normalized === pendingStatusLabel.toUpperCase()) return '';
+    return message;
+  })();
+  const copyPendingPixKey = async () => {
+    if (!pendingPixCopyPaste) return;
+    try {
+      await navigator.clipboard.writeText(pendingPixCopyPaste);
+      setCopiedPixKey(true);
+      window.setTimeout(() => setCopiedPixKey(false), 1800);
+    } catch (error) {
+      console.error('Erro ao copiar chave PIX:', error);
     }
   };
 
@@ -163,6 +260,7 @@ export function SuccessPage() {
   );
 
   const totalEntradas = allTickets.reduce((acc, ticket) => acc + Math.max(1, Number(ticket.maxUses || 1)), 0);
+  const isPendingPurchase = Boolean(pendingPayment?.pending) || totalEntradas === 0;
   const paymentInfos = (order.Transaction || []).map((tx) => {
     const fiscal =
       tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
@@ -180,20 +278,52 @@ export function SuccessPage() {
   return (
     <div className="public-shell min-h-screen text-slate-800">
       <PublicHeader
-        title="Compra realizada"
-        subtitle="Seus ingressos já estão prontos"
+        title={isPendingPurchase ? 'Aguardando pagamento' : 'Compra realizada'}
+        subtitle={isPendingPurchase ? 'Pagamento em andamento' : 'Seus ingressos já estão prontos'}
         printHidden
-        rightContent={
+        rightContent={!isPendingPurchase ? (
           <button
             onClick={() => window.print()}
             className="public-action rounded-xl bg-emerald-400 px-5 py-2.5 text-sm font-black uppercase tracking-wide text-emerald-950 transition hover:bg-emerald-300"
           >
             Imprimir ingressos
           </button>
-        }
+        ) : undefined}
       />
 
       <div className="container mx-auto px-3 py-7 sm:px-4 sm:py-8 print:p-0">
+        {isPendingPurchase ? (
+          <section className="mx-auto mb-6 max-w-3xl rounded-2xl border border-amber-300/50 bg-amber-50 p-5 text-amber-950 print:hidden">
+            <p className="text-xs font-bold uppercase tracking-[0.16em]">Pagamento em andamento</p>
+            <p className="mt-2 text-lg font-black">{pendingStatusLabel}</p>
+            <p className="mt-2 text-sm font-semibold">
+              {pendingStatusMessage || 'Aguardando confirmação do PIX. Esta tela atualiza automaticamente.'}
+            </p>
+            {pendingQrImage ? (
+              <div className="mt-4 flex justify-center">
+                <img src={pendingQrImage} alt="QR Code PIX pendente" className="h-56 w-56 rounded-xl border border-amber-300 bg-white p-2" />
+              </div>
+            ) : null}
+            {pendingPixCopyPaste ? (
+              <div className="mt-4 rounded-xl border border-amber-300 bg-white/80 p-3">
+                <p className="text-xs font-semibold uppercase tracking-[0.14em] text-amber-800">Ou copie a chave PIX:</p>
+                <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                  <code className="flex-1 break-all rounded-lg bg-amber-100/70 px-3 py-2 text-xs text-amber-900">
+                    {pendingPixCopyPaste}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void copyPendingPixKey()}
+                    className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-bold text-white transition hover:bg-amber-600"
+                  >
+                    {copiedPixKey ? 'Copiado!' : 'Copiar'}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+        {!isPendingPurchase ? (
         <section className="mx-auto mb-8 max-w-6xl overflow-hidden rounded-[1.8rem] border border-cyan-300/25 bg-[linear-gradient(135deg,rgba(8,33,59,0.94),rgba(7,18,34,0.94))] text-white shadow-[0_30px_100px_rgba(8,33,59,0.28)] sm:rounded-[32px] print:hidden">
           <div className="grid gap-0 lg:grid-cols-[1.12fr_0.88fr]">
             <div className="relative p-5 sm:p-8 lg:p-10">
@@ -261,9 +391,10 @@ export function SuccessPage() {
             </div>
           </div>
         </section>
+        ) : null}
 
         <div className="space-y-6 print:space-y-0">
-          {paymentInfos.length > 0 ? (
+          {!isPendingPurchase && paymentInfos.length > 0 ? (
             <section className="mx-auto max-w-5xl rounded-[1.4rem] border border-cyan-300/35 bg-white/90 p-5 shadow-sm print:hidden">
               <p className="text-xs font-bold uppercase tracking-[0.18em] text-cyan-700">Dados do pagamento</p>
               <div className="mt-3 space-y-2">
@@ -275,6 +406,7 @@ export function SuccessPage() {
               </div>
             </section>
           ) : null}
+          {!isPendingPurchase ? (
           <section className="mx-auto max-w-5xl rounded-[2rem] border border-cyan-300/35 bg-[linear-gradient(135deg,rgba(255,255,255,0.95),rgba(240,249,255,0.92))] p-6 shadow-[0_24px_70px_rgba(103,232,249,0.14)] print:hidden">
             <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
               <div>
@@ -289,7 +421,8 @@ export function SuccessPage() {
               </div>
             </div>
           </section>
-          {allTickets.map((ticket, index) => (
+          ) : null}
+          {!isPendingPurchase && allTickets.map((ticket, index) => (
             <article
               key={ticket.id}
               className="mx-auto max-w-5xl overflow-hidden rounded-[28px] border border-cyan-300/35 bg-white/95 shadow-[0_24px_80px_rgba(6,182,212,0.12)] print:mb-6 print:max-w-full print:break-inside-avoid print:rounded-none print:shadow-none"

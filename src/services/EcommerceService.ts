@@ -18,6 +18,8 @@ interface PurchaseRequest {
   paymentMethod: 'PIX' | 'CREDIT' | 'DEBIT';
   transactionId?: string;
   metadata?: Record<string, any>;
+  initialOrderStatus?: 'PENDING' | 'PAID';
+  issueTicketsOnCreate?: boolean;
 }
 
 interface PurchaseResponse {
@@ -32,6 +34,7 @@ interface PurchaseResponse {
     maxUses: number;
   }>;
   message: string;
+  orderStatus?: 'PENDING' | 'PAID';
 }
 
 export class EcommerceService {
@@ -98,6 +101,8 @@ export class EcommerceService {
 
   async createPublicOrder(request: PurchaseRequest): Promise<PurchaseResponse> {
     console.log('[Ecommerce] Recebendo pedido externo:', request);
+    const initialOrderStatus = request.initialOrderStatus === 'PENDING' ? 'PENDING' : 'PAID';
+    const issueTicketsOnCreate = request.issueTicketsOnCreate !== false;
     const visitDateFromMetadata =
       typeof request.metadata?.visitDate === 'string' && request.metadata.visitDate.trim()
         ? request.metadata.visitDate.trim()
@@ -191,7 +196,7 @@ export class EcommerceService {
       data: {
         userId: externalUser.id,
         total,
-        status: 'PAID',
+        status: initialOrderStatus,
         OrderItem: {
           create: ticketsData.map(({ ticket, quantity, unitPrice }) => ({
             ticketId: ticket!.id,
@@ -221,7 +226,7 @@ export class EcommerceService {
         orderId: order.id,
         paymentMethod: request.paymentMethod,
         amount: total,
-        status: 'approved',
+        status: initialOrderStatus === 'PAID' ? 'APPROVED' : 'PENDING',
         fiscalData: {
           customerName: request.customerName,
           customerEmail: request.customerEmail,
@@ -280,77 +285,79 @@ export class EcommerceService {
       status: string;
       maxUses: number;
     }> = [];
+    if (issueTicketsOnCreate && initialOrderStatus === 'PAID') {
+      for (const item of order.OrderItem) {
+        if (!item.Ticket) {
+          throw new Error(`Ticket nao encontrado para o item ${item.id}`);
+        }
 
-    for (const item of order.OrderItem) {
-      if (!item.Ticket) {
-        throw new Error(`Ticket nao encontrado para o item ${item.id}`);
-      }
+        const ticketsPerUnit = Math.max(1, Number(item.Ticket.ticketsPerUnit || 1));
+        const totalQrCodes = Math.max(1, Number(item.quantity || 1));
 
-      const ticketsPerUnit = Math.max(1, Number(item.Ticket.ticketsPerUnit || 1));
-      const totalQrCodes = Math.max(1, Number(item.quantity || 1));
+        for (let i = 0; i < totalQrCodes; i++) {
+          const ticketInstance = await prisma.ticketInstance.create({
+            data: {
+              orderItemId: item.id,
+              status: 'VALID',
+              maxUses: ticketsPerUnit,
+              usedCount: 0,
+            },
+          });
 
-      for (let i = 0; i < totalQrCodes; i++) {
-        const ticketInstance = await prisma.ticketInstance.create({
-          data: {
-            orderItemId: item.id,
-            status: 'VALID',
-            maxUses: ticketsPerUnit,
-            usedCount: 0,
-          },
-        });
+          const qrCode = this.accessControl.generateTicketToken(ticketInstance.id);
+          await prisma.ticketInstance.update({
+            where: { id: ticketInstance.id },
+            data: { qrCode },
+          });
 
-        const qrCode = this.accessControl.generateTicketToken(ticketInstance.id);
-        await prisma.ticketInstance.update({
-          where: { id: ticketInstance.id },
-          data: { qrCode },
-        });
-
-        generatedTickets.push({
-          id: ticketInstance.id,
-          qrCode,
-          ticketType: item.Ticket.name,
-          status: ticketInstance.status,
-          maxUses: ticketsPerUnit,
-        });
-
-        await this.redis.set(
-          `ticket:${qrCode}`,
-          JSON.stringify({
-            ticketInstanceId: ticketInstance.id,
-            orderId: order.id,
+          generatedTickets.push({
+            id: ticketInstance.id,
+            qrCode,
             ticketType: item.Ticket.name,
-            customerName: request.customerName,
-            customerEmail: request.customerEmail,
-            status: 'VALID',
+            status: ticketInstance.status,
             maxUses: ticketsPerUnit,
-            currentUses: 0,
-            createdAt: new Date().toISOString(),
-            source: 'external_api',
-          }),
-          'EX',
-          60 * 60 * 24 * 30
-        );
-      }
+          });
 
+          await this.redis.set(
+            `ticket:${qrCode}`,
+            JSON.stringify({
+              ticketInstanceId: ticketInstance.id,
+              orderId: order.id,
+              ticketType: item.Ticket.name,
+              customerName: request.customerName,
+              customerEmail: request.customerEmail,
+              status: 'VALID',
+              maxUses: ticketsPerUnit,
+              currentUses: 0,
+              createdAt: new Date().toISOString(),
+              source: 'external_api',
+            }),
+            'EX',
+            60 * 60 * 24 * 30
+          );
+        }
+      }
     }
 
     console.log(`[Ecommerce] Pedido externo criado: ${order.id} - ${generatedTickets.length} ingressos`);
 
-    try {
-      await emailService.sendTicketEmail({
-        to: request.customerEmail,
-        customerName: request.customerName,
-        orderId: order.id,
-        tickets: generatedTickets.map((t) => ({
-          qrCode: t.qrCode,
-          ticketType: t.ticketType,
-          ticketId: t.id,
-        })),
-        total,
-        paymentMethod: request.paymentMethod,
-      });
-    } catch (error) {
-      console.error('[Ecommerce] Erro ao enviar email:', error);
+    if (generatedTickets.length > 0) {
+      try {
+        await emailService.sendTicketEmail({
+          to: request.customerEmail,
+          customerName: request.customerName,
+          orderId: order.id,
+          tickets: generatedTickets.map((t) => ({
+            qrCode: t.qrCode,
+            ticketType: t.ticketType,
+            ticketId: t.id,
+          })),
+          total,
+          paymentMethod: request.paymentMethod,
+        });
+      } catch (error) {
+        console.error('[Ecommerce] Erro ao enviar email:', error);
+      }
     }
 
     return {
@@ -358,7 +365,11 @@ export class EcommerceService {
       orderId: order.id,
       total,
       tickets: generatedTickets,
-      message: `Pedido criado com sucesso! ${generatedTickets.length} QR Code(s) gerado(s).`,
+      message:
+        initialOrderStatus === 'PENDING'
+          ? 'Pedido criado e aguardando confirmação de pagamento.'
+          : `Pedido criado com sucesso! ${generatedTickets.length} QR Code(s) gerado(s).`,
+      orderStatus: initialOrderStatus,
     };
   }
 
@@ -479,6 +490,8 @@ export class EcommerceService {
     tickets: Array<{ ticketId: string; quantity: number }>;
     paymentMethod: string;
     metadata?: any;
+    initialOrderStatus?: 'PENDING' | 'PAID';
+    issueTicketsOnCreate?: boolean;
   }) {
     return ecommerceService.createPublicOrder({
       apiKey: data.apiKey,
@@ -489,6 +502,8 @@ export class EcommerceService {
       items: data.tickets,
       paymentMethod: data.paymentMethod as 'PIX' | 'CREDIT' | 'DEBIT',
       metadata: data.metadata,
+      initialOrderStatus: data.initialOrderStatus,
+      issueTicketsOnCreate: data.issueTicketsOnCreate,
     });
   }
 

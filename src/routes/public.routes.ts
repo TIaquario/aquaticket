@@ -6,8 +6,13 @@ import { authenticateCustomer } from '../middleware/customerAuth';
 import { PublicSiteThemeService } from '../services/PublicSiteThemeService';
 import { SettingsService } from '../services/SettingsService';
 import { PublicSiteThemeAnalyticsService } from '../services/PublicSiteThemeAnalyticsService';
+import { PaymentService } from '../services/payment/PaymentService';
+import { PaymentMethod, PaymentStatus } from '../services/payment/PaymentGateway';
+import { AccessControlEngine } from '../services/access/AccessControlEngine';
 
 const prisma = new PrismaClient();
+const publicPaymentService = new PaymentService();
+const publicAccessControl = new AccessControlEngine();
 const oauthStateStore = new Map<string, { provider: 'google' | 'facebook' | 'apple'; redirectTo: string; createdAt: number }>();
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 
@@ -114,6 +119,34 @@ export async function publicRoutes(server: FastifyInstance) {
     return normalized.length > 0 ? Array.from(new Set(normalized)) : ['PIX', 'CREDITO', 'DEBITO'];
   };
 
+  const getSiteCardConfig = async (): Promise<{
+    provider: string;
+    apiBaseUrl: string;
+    merchantId: string;
+    terminalId: string;
+    apiKey: string;
+    webhookSecret: string;
+    configured: boolean;
+  }> => {
+    const settings = (await SettingsService.getOperationalSettings()) as Record<string, unknown>;
+    const provider = String(settings.siteCardProvider || '').trim();
+    const apiBaseUrl = String(settings.siteCardApiBaseUrl || '').trim();
+    const merchantId = String(settings.siteCardMerchantId || '').trim();
+    const terminalId = String(settings.siteCardTerminalId || '').trim();
+    const apiKey = String(settings.siteCardApiKey || '').trim();
+    const webhookSecret = String(settings.siteCardWebhookSecret || '').trim();
+    const configured = Boolean(provider && apiBaseUrl && merchantId && terminalId && apiKey);
+    return {
+      provider,
+      apiBaseUrl,
+      merchantId,
+      terminalId,
+      apiKey,
+      webhookSecret,
+      configured,
+    };
+  };
+
   server.get('/api/public/site-theme', async (_request, reply) => {
     try {
       const theme = await PublicSiteThemeService.getTheme();
@@ -163,8 +196,9 @@ export async function publicRoutes(server: FastifyInstance) {
         status = await EcommerceService.getPublicSalesStatusNow();
       }
       const sitePaymentMethodsEnabled = await getEnabledSiteMethods();
+      const cardConfig = await getSiteCardConfig();
       const dateConstraints = await EcommerceService.getPublicDateConstraints();
-      return reply.send({ ...status, sitePaymentMethodsEnabled, dateConstraints });
+      return reply.send({ ...status, sitePaymentMethodsEnabled, dateConstraints, cardGatewayConfigured: cardConfig.configured });
     } catch (error) {
       server.log.error(error);
       return reply.status(500).send({
@@ -172,6 +206,7 @@ export async function publicRoutes(server: FastifyInstance) {
         reason: 'SITE_DISABLED',
         message: 'Nao foi possivel verificar disponibilidade de vendas online.',
         sitePaymentMethodsEnabled: ['PIX', 'CREDITO', 'DEBITO'],
+        cardGatewayConfigured: false,
         dateConstraints: {
           minDate: new Date().toISOString().slice(0, 10),
           maxDate: null,
@@ -735,6 +770,15 @@ export async function publicRoutes(server: FastifyInstance) {
       if (!enabledMethods.includes(normalizedForValidation)) {
         return reply.status(400).send({ error: 'Metodo de pagamento desabilitado para o site publico.' });
       }
+      if (normalizedForValidation === 'CREDITO' || normalizedForValidation === 'DEBITO') {
+        const cardConfig = await getSiteCardConfig();
+        if (!cardConfig.configured) {
+          return reply.status(400).send({
+            error:
+              'Cartao indisponivel no momento: configure o gateway em Pagamentos > Cartao (API) no painel administrativo.',
+          });
+        }
+      }
       const normalizedPaymentMethod =
         rawMethod === 'CREDIT_CARD' || rawMethod === 'CREDIT' || rawMethod === 'CREDITO'
           ? 'CREDIT'
@@ -750,8 +794,64 @@ export async function publicRoutes(server: FastifyInstance) {
         customerEmail: finalCustomerData.email,
         customerPhone: finalCustomerData.phone,
         customerDocument: finalCustomerData.document,
-        metadata: { customerId, visitDate: visitDate || null }
+        metadata: { customerId, visitDate: visitDate || null },
+        initialOrderStatus: normalizedPaymentMethod === 'PIX' ? 'PENDING' : 'PAID',
+        issueTicketsOnCreate: normalizedPaymentMethod === 'PIX' ? false : true,
       });
+
+      if (normalizedPaymentMethod === 'PIX') {
+        const paymentResponse = await publicPaymentService.initiatePayment({
+          orderId: result.orderId,
+          amount: Number(result.total || 0),
+          method: PaymentMethod.PIX,
+          description: `Pedido site publico ${result.orderId}`,
+          metadata: { channel: 'site_publico', customerId },
+        });
+
+        const txRows = await prisma.transaction.findMany({
+          where: { orderId: result.orderId, paymentMethod: 'PIX' },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        });
+        const tx = txRows[0];
+        if (tx) {
+          const fiscal =
+            tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+              ? (tx.fiscalData as Record<string, unknown>)
+              : {};
+          await prisma.transaction.update({
+            where: { id: tx.id },
+            data: {
+              status: 'PENDING',
+              fiscalData: {
+                ...fiscal,
+                paymentTransactionId: paymentResponse.transactionId,
+                providerTransactionId: paymentResponse.providerTransactionId || null,
+                paymentStatus: paymentResponse.status,
+                qrCode: paymentResponse.qrCode || null,
+                qrCodeBase64: paymentResponse.qrCodeBase64 || null,
+                expiresAt: paymentResponse.expiresAt || null,
+                source: 'payment_orchestrator',
+                channel: 'site_publico',
+              } as any,
+            },
+          });
+        }
+
+        server.log.info({ orderId: result.orderId }, 'Compra PIX criada e aguardando pagamento');
+        return reply.status(201).send({
+          ...result,
+          payment: {
+            method: 'PIX',
+            status: paymentResponse.status,
+            transactionId: paymentResponse.transactionId,
+            qrCode: paymentResponse.qrCode || null,
+            qrCodeBase64: paymentResponse.qrCodeBase64 || null,
+            expiresAt: paymentResponse.expiresAt || null,
+            message: paymentResponse.message || 'Aguardando pagamento PIX',
+          },
+        });
+      }
 
       server.log.info({ orderId: result.orderId }, 'Compra concluída com sucesso');
 
@@ -910,8 +1010,199 @@ export async function publicRoutes(server: FastifyInstance) {
         return reply.status(404).send({ error: 'Pedido não encontrado' });
       }
 
-      // Retornar o pedido completo com todos os dados
-      return reply.send({ Order: order.Order });
+      const pixTx = (order.Order?.Transaction || []).find((tx) => String(tx.paymentMethod || '').toUpperCase() === 'PIX');
+      const fiscalData =
+        pixTx?.fiscalData && typeof pixTx.fiscalData === 'object' && !Array.isArray(pixTx.fiscalData)
+          ? (pixTx.fiscalData as Record<string, unknown>)
+          : {};
+      const paymentTransactionId = String(
+        fiscalData.paymentTransactionId || fiscalData.transactionId || pixTx?.id || ''
+      ).trim();
+      const providerTransactionId = String(fiscalData.providerTransactionId || '').trim();
+      const qrCodeRaw = String(fiscalData.qrCode || '').trim();
+      const providerTxidFromQr = (() => {
+        if (!qrCodeRaw) return '';
+        const marker = '/qr/v2/';
+        const index = qrCodeRaw.indexOf(marker);
+        if (index < 0) return '';
+        const start = index + marker.length;
+        const rest = qrCodeRaw.slice(start);
+        const endByField = rest.indexOf('5204');
+        const candidate = (endByField >= 0 ? rest.slice(0, endByField) : rest).trim();
+        return candidate.replace(/[^a-zA-Z0-9]/g, '').slice(0, 35);
+      })();
+
+      let latestPaymentStatus: string | null = null;
+      let paymentMessage: string | null = null;
+
+      if (
+        String(order.Order?.status || '').toUpperCase() === 'PENDING' &&
+        (paymentTransactionId || providerTransactionId || providerTxidFromQr)
+      ) {
+        try {
+          const primaryTransactionRef = paymentTransactionId || providerTransactionId || providerTxidFromQr;
+          const paymentQuery = await publicPaymentService.queryPayment(primaryTransactionRef);
+          latestPaymentStatus = String(paymentQuery.status || '').toUpperCase();
+          paymentMessage = paymentQuery.message || null;
+
+          const providerRefs = [providerTransactionId, providerTxidFromQr]
+            .filter(Boolean)
+            .filter((ref, index, arr) => arr.indexOf(ref) === index)
+            .filter((ref) => ref !== primaryTransactionRef);
+          for (const ref of providerRefs) {
+            if (latestPaymentStatus === PaymentStatus.APPROVED) break;
+            const providerQuery = await publicPaymentService.queryPayment(ref);
+            const providerStatus = String(providerQuery.status || '').toUpperCase();
+            if (providerStatus === PaymentStatus.APPROVED) {
+              latestPaymentStatus = providerStatus;
+              paymentMessage = providerQuery.message || paymentMessage;
+            }
+          }
+
+          const hasApprovedTxInDb = (order.Order?.Transaction || []).some(
+            (tx) => String(tx.status || '').toUpperCase() === 'APPROVED'
+          );
+          if (hasApprovedTxInDb && latestPaymentStatus !== PaymentStatus.APPROVED) {
+            latestPaymentStatus = PaymentStatus.APPROVED;
+          }
+
+          if (latestPaymentStatus !== PaymentStatus.APPROVED) {
+            const refsToCheck = [paymentTransactionId, providerTransactionId].filter(Boolean);
+            for (const ref of refsToCheck) {
+              const orchestrated = await publicPaymentService.getOrchestratedPayment(ref);
+              const orchestratedStatus = String(orchestrated?.providerStatus || '').toUpperCase();
+              if (orchestratedStatus === PaymentStatus.APPROVED) {
+                latestPaymentStatus = PaymentStatus.APPROVED;
+                paymentMessage = orchestrated?.lastMessage || paymentMessage;
+                break;
+              }
+            }
+          }
+
+          if (latestPaymentStatus === PaymentStatus.APPROVED) {
+            await prisma.$transaction(async (txDb) => {
+              const locked = await txDb.order.findUnique({
+                where: { id },
+                include: {
+                  OrderItem: {
+                    include: {
+                      Ticket: true,
+                      TicketInstance: true,
+                    },
+                  },
+                  Transaction: true,
+                },
+              });
+              if (!locked) return;
+              if (String(locked.status || '').toUpperCase() === 'PAID') return;
+
+              await txDb.order.update({
+                where: { id: locked.id },
+                data: { status: 'PAID' },
+              });
+
+              for (const txItem of locked.Transaction) {
+                if (String(txItem.paymentMethod || '').toUpperCase() !== 'PIX') continue;
+                const txFiscal =
+                  txItem.fiscalData && typeof txItem.fiscalData === 'object' && !Array.isArray(txItem.fiscalData)
+                    ? (txItem.fiscalData as Record<string, unknown>)
+                    : {};
+                await txDb.transaction.update({
+                  where: { id: txItem.id },
+                  data: {
+                    status: 'APPROVED',
+                    fiscalData: {
+                      ...txFiscal,
+                      paymentStatus: PaymentStatus.APPROVED,
+                      approvedAt: new Date().toISOString(),
+                    } as any,
+                  },
+                });
+              }
+
+              for (const item of locked.OrderItem) {
+                if (!item.Ticket) continue;
+                const existingCount = (item.TicketInstance || []).filter(
+                  (instance) => String(instance.status || '').toUpperCase() !== 'INVALID'
+                ).length;
+                const expectedCount = Math.max(1, Number(item.quantity || 1));
+                const missingCount = Math.max(0, expectedCount - existingCount);
+                const ticketsPerUnit = Math.max(1, Number(item.Ticket.ticketsPerUnit || 1));
+
+                for (let i = 0; i < missingCount; i++) {
+                  const instance = await txDb.ticketInstance.create({
+                    data: {
+                      orderItemId: item.id,
+                      status: 'VALID',
+                      maxUses: ticketsPerUnit,
+                      usedCount: 0,
+                    },
+                  });
+                  const qrCode = publicAccessControl.generateTicketToken(instance.id);
+                  await txDb.ticketInstance.update({
+                    where: { id: instance.id },
+                    data: { qrCode },
+                  });
+                }
+              }
+            });
+
+            const refreshed = await prisma.customerOrder.findFirst({
+              where: {
+                orderId: id,
+                customerId,
+              },
+              include: {
+                Order: {
+                  include: {
+                    OrderItem: {
+                      include: {
+                        Ticket: true,
+                        TicketInstance: true,
+                      },
+                    },
+                    Transaction: true,
+                  },
+                },
+              },
+            });
+
+            if (refreshed?.Order) {
+              return reply.send({
+                Order: refreshed.Order,
+                payment: {
+                  method: 'PIX',
+                  status: PaymentStatus.APPROVED,
+                  transactionId: paymentTransactionId,
+                  pending: false,
+                },
+              });
+            }
+          }
+        } catch (paymentQueryError) {
+          server.log.warn(
+            { orderId: id, paymentTransactionId, paymentQueryError },
+            'Nao foi possivel consultar status PIX do pedido no site publico'
+          );
+        }
+      }
+
+      return reply.send({
+        Order: order.Order,
+        payment:
+          String(order.Order?.status || '').toUpperCase() === 'PENDING'
+            ? {
+                method: 'PIX',
+                status: latestPaymentStatus || String(fiscalData.paymentStatus || 'PENDING').toUpperCase(),
+                transactionId: paymentTransactionId || null,
+                qrCode: fiscalData.qrCode || null,
+                qrCodeBase64: fiscalData.qrCodeBase64 || null,
+                expiresAt: fiscalData.expiresAt || null,
+                pending: true,
+                message: paymentMessage || 'Aguardando confirmacao do pagamento PIX.',
+              }
+            : undefined,
+      });
     } catch (error) {
       server.log.error(error);
       return reply.status(500).send({ error: 'Erro ao buscar ingressos' });

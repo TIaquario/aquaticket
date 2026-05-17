@@ -88,7 +88,6 @@ export class BradescoPixProvider implements IPixProvider {
       this.sandboxStrict && this.createChargeMethod === 'PUT'
         ? this.sandboxExpectedTxid
         : generatedTxid;
-    const transactionId = `pix_${providerTxidCandidate}`;
     const expiresSeconds = this.sandboxStrict ? this.sandboxExpectedExpiracao : 15 * 60;
     const expiresAt = new Date(Date.now() + expiresSeconds * 1000);
 
@@ -140,7 +139,7 @@ export class BradescoPixProvider implements IPixProvider {
       });
     }
 
-    const providerTransactionId =
+    const providerTransactionIdFromCreate =
       typeof created?.txid === 'string' && created.txid.trim()
         ? created.txid.trim()
         : providerTxidCandidate;
@@ -157,6 +156,14 @@ export class BradescoPixProvider implements IPixProvider {
       });
       qrCodeFromLocation = this.extractQrCodeValue(locationResponse);
     }
+
+    const providerTransactionIdFromQr = this.extractTxidFromQrCodePayload(qrCodeFromLocation);
+    const providerTransactionId = (
+      providerTransactionIdFromQr ||
+      providerTransactionIdFromCreate ||
+      providerTxidCandidate
+    ).trim();
+    const transactionId = `pix_${providerTransactionId}`;
 
     const qrCodeBase64 = qrCodeFromLocation
       ? await QRCode.toDataURL(qrCodeFromLocation, {
@@ -289,6 +296,46 @@ export class BradescoPixProvider implements IPixProvider {
       return { success: false, message: 'Transacao PIX nao encontrada' };
     }
 
+    // Fallback defensivo aplicado apenas para e-commerce/site publico.
+    if (this.shouldApplyEcommerceFallback(request)) {
+      try {
+        const chargeSnapshot = await this.requestJson<any>({
+          method: 'GET',
+          url: `${this.baseUrl}${this.queryChargePath}/${trackedBase.providerTransactionId}`,
+          auth: true,
+        });
+        const chargeSettled = this.hasPixSettlementRecursive(chargeSnapshot);
+        if (chargeSettled) {
+          const refund: { success: boolean; message: string; cancellationId?: string } = await this.refundApprovedPix(
+            trackedBase.providerTransactionId,
+            request.amount
+          ).catch((error) => ({
+            success: false,
+            message: (error as Error).message || 'Falha ao solicitar devolucao PIX no banco.',
+          }));
+          if (refund.success) {
+            trackedBase.status = PaymentStatus.CANCELED;
+            trackedBase.lastMessage = refund.message || 'Devolucao PIX solicitada ao banco';
+            this.transactions.set(trackedBase.id, trackedBase);
+            return {
+              success: true,
+              message: trackedBase.lastMessage,
+              cancellationId: refund.cancellationId,
+            };
+          }
+          trackedBase.status = PaymentStatus.APPROVED;
+          trackedBase.lastMessage = refund.message || 'Pagamento aprovado sem devolucao concluida.';
+          this.transactions.set(trackedBase.id, trackedBase);
+          return {
+            success: false,
+            message: trackedBase.lastMessage,
+          };
+        }
+      } catch {
+        // segue fluxo normal
+      }
+    }
+
     if (trackedBase.status === PaymentStatus.APPROVED) {
       return {
         success: false,
@@ -311,12 +358,12 @@ export class BradescoPixProvider implements IPixProvider {
     }
 
     trackedBase.status = PaymentStatus.CANCELED;
-    trackedBase.lastMessage = 'Pagamento PIX cancelado';
+    trackedBase.lastMessage = 'Cobranca PIX cancelada (sem liquidacao confirmada).';
     this.transactions.set(trackedBase.id, trackedBase);
 
     return {
       success: true,
-      message: 'Pagamento PIX cancelado com sucesso',
+      message: 'Cobranca PIX cancelada (sem liquidacao).',
     };
   }
 
@@ -657,6 +704,19 @@ export class BradescoPixProvider implements IPixProvider {
     return undefined;
   }
 
+  private extractTxidFromQrCodePayload(qrCode: unknown): string {
+    const raw = String(qrCode || '').trim();
+    if (!raw) return '';
+    const marker = '/qr/v2/';
+    const index = raw.indexOf(marker);
+    if (index < 0) return '';
+    const start = index + marker.length;
+    const rest = raw.slice(start);
+    const endByField = rest.indexOf('5204');
+    const candidate = (endByField >= 0 ? rest.slice(0, endByField) : rest).trim();
+    return candidate.replace(/[^a-zA-Z0-9]/g, '').slice(0, 35);
+  }
+
   private extractLocationId(payload: any): string | undefined {
     if (!payload || typeof payload !== 'object') return undefined;
     const loc = payload.loc || payload.location || null;
@@ -669,6 +729,7 @@ export class BradescoPixProvider implements IPixProvider {
     const statusRaw = String(payload?.status || '').trim().toUpperCase();
     const pixRaw = payload?.pix;
     const pixList = Array.isArray(pixRaw) ? pixRaw : pixRaw ? [pixRaw] : [];
+    const hasPixSettlementDeep = this.hasPixSettlementRecursive(payload);
     const hasPixSettlement = pixList.some((entry: any) => {
       if (!entry || typeof entry !== 'object') return false;
       const e2e = String(entry.endToEndId || '').trim();
@@ -685,13 +746,54 @@ export class BradescoPixProvider implements IPixProvider {
       statusRaw === 'PAGA' ||
       statusRaw === 'PAGO';
 
-    if (approvedLike || hasPixSettlement) return PaymentStatus.APPROVED;
+    if (approvedLike || hasPixSettlement || hasPixSettlementDeep) return PaymentStatus.APPROVED;
     if (statusRaw === 'ATIVA') return PaymentStatus.PENDING;
     if (statusRaw.startsWith('REMOVIDA')) return PaymentStatus.CANCELED;
     if (statusRaw === 'EXPIRADA') return PaymentStatus.TIMEOUT;
     if (statusRaw === 'NEGADA' || statusRaw === 'RECUSADA') return PaymentStatus.DECLINED;
     if (!statusRaw) return PaymentStatus.PENDING;
     return PaymentStatus.PROCESSING;
+  }
+
+  private hasPixSettlementRecursive(payload: unknown): boolean {
+    const stack: unknown[] = [payload];
+    const visited = new Set<unknown>();
+    while (stack.length > 0) {
+      const current = stack.pop();
+      if (!current || typeof current !== 'object') continue;
+      if (visited.has(current)) continue;
+      visited.add(current);
+
+      if (Array.isArray(current)) {
+        for (const item of current) stack.push(item);
+        continue;
+      }
+
+      const record = current as Record<string, unknown>;
+      const e2e = String(record.endToEndId || '').trim();
+      const horario = String(record.horario || '').trim();
+      const valor = String(record.valor || '').trim();
+      if (e2e || (horario && valor)) return true;
+
+      for (const value of Object.values(record)) stack.push(value);
+    }
+    return false;
+  }
+
+  private shouldApplyEcommerceFallback(request: CancelPaymentRequest): boolean {
+    const metadata =
+      request?.metadata && typeof request.metadata === 'object' && !Array.isArray(request.metadata)
+        ? (request.metadata as Record<string, unknown>)
+        : {};
+    const source = String(metadata.source || '').trim().toLowerCase();
+    const channel = String(metadata.channel || '').trim().toLowerCase();
+    return (
+      source === 'external_api' ||
+      source === 'site_publico' ||
+      channel === 'site_publico' ||
+      channel === 'ecommerce' ||
+      channel === 'site'
+    );
   }
 
   private extractStatusMessage(payload: any, status: PaymentStatus): string {

@@ -106,6 +106,12 @@ interface OperationalSettingsInput {
     oauthFacebookClientSecret?: string;
     oauthAppleClientId?: string;
     oauthAppleClientSecret?: string;
+    siteCardProvider?: string;
+    siteCardApiBaseUrl?: string;
+    siteCardMerchantId?: string;
+    siteCardTerminalId?: string;
+    siteCardApiKey?: string;
+    siteCardWebhookSecret?: string;
     enableTimeSlots?: boolean;
     slotDurationMinutes?: number;
     slotCapacity?: number;
@@ -458,6 +464,30 @@ export class SettingsService {
       ALTER TABLE "OperationalSettings"
       ADD COLUMN IF NOT EXISTS oauth_apple_client_secret TEXT NOT NULL DEFAULT ''
     `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS site_card_provider TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS site_card_api_base_url TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS site_card_merchant_id TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS site_card_terminal_id TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS site_card_api_key TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS site_card_webhook_secret TEXT NOT NULL DEFAULT ''
+    `);
   }
   /**
    * Buscar configurações da empresa
@@ -661,8 +691,14 @@ export class SettingsService {
       oauth_facebook_client_secret: unknown;
       oauth_apple_client_id: unknown;
       oauth_apple_client_secret: unknown;
+      site_card_provider: unknown;
+      site_card_api_base_url: unknown;
+      site_card_merchant_id: unknown;
+      site_card_terminal_id: unknown;
+      site_card_api_key: unknown;
+      site_card_webhook_secret: unknown;
     }>>(
-      `SELECT blocked_dates_pdv, blocked_dates_site, pdv_payment_methods_enabled, site_payment_methods_enabled, pdv_print_mode, pdv_receipt_copies, pdv_ticket_copies, pdv_pix_receipt_copies, pdv_tef_receipt_copies, pdv_allow_single_electronic_copy, pdv_receipt_font_size, pdv_tef_receipt_compact, pdv_ticket_separate_jobs, tef_sitef_ip, tef_sitef_codigo_loja, tef_sitef_terminal, tef_sitef_parametros_adicionais, tef_clisitef_dll_path, smart_tef_api_base_url, smart_tef_api_token, smart_tef_timeout_ms, smart_tef_target_mode, smart_tef_target_value, plugpag_bridge_base_url, plugpag_bridge_timeout_ms, pix_mode, pix_provider, pix_webhook_secret, bradesco_pix_base_url, bradesco_pix_oauth_url, bradesco_pix_client_id, bradesco_pix_client_secret, bradesco_pix_key, bradesco_pix_scope, bradesco_pix_development_key, bradesco_pix_cert_path, bradesco_pix_key_path, bradesco_pix_pfx_path, bradesco_pix_pfx_passphrase, bradesco_pix_timeout_ms, public_site_base_url, public_api_base_url, oauth_google_client_id, oauth_google_client_secret, oauth_facebook_client_id, oauth_facebook_client_secret, oauth_apple_client_id, oauth_apple_client_secret
+      `SELECT blocked_dates_pdv, blocked_dates_site, pdv_payment_methods_enabled, site_payment_methods_enabled, pdv_print_mode, pdv_receipt_copies, pdv_ticket_copies, pdv_pix_receipt_copies, pdv_tef_receipt_copies, pdv_allow_single_electronic_copy, pdv_receipt_font_size, pdv_tef_receipt_compact, pdv_ticket_separate_jobs, tef_sitef_ip, tef_sitef_codigo_loja, tef_sitef_terminal, tef_sitef_parametros_adicionais, tef_clisitef_dll_path, smart_tef_api_base_url, smart_tef_api_token, smart_tef_timeout_ms, smart_tef_target_mode, smart_tef_target_value, plugpag_bridge_base_url, plugpag_bridge_timeout_ms, pix_mode, pix_provider, pix_webhook_secret, bradesco_pix_base_url, bradesco_pix_oauth_url, bradesco_pix_client_id, bradesco_pix_client_secret, bradesco_pix_key, bradesco_pix_scope, bradesco_pix_development_key, bradesco_pix_cert_path, bradesco_pix_key_path, bradesco_pix_pfx_path, bradesco_pix_pfx_passphrase, bradesco_pix_timeout_ms, public_site_base_url, public_api_base_url, oauth_google_client_id, oauth_google_client_secret, oauth_facebook_client_id, oauth_facebook_client_secret, oauth_apple_client_id, oauth_apple_client_secret, site_card_provider, site_card_api_base_url, site_card_merchant_id, site_card_terminal_id, site_card_api_key, site_card_webhook_secret
        FROM "OperationalSettings" WHERE id = $1 LIMIT 1`,
       settings.id
     );
@@ -715,6 +751,12 @@ export class SettingsService {
       oauth_facebook_client_secret: '',
       oauth_apple_client_id: '',
       oauth_apple_client_secret: '',
+      site_card_provider: '',
+      site_card_api_base_url: '',
+      site_card_merchant_id: '',
+      site_card_terminal_id: '',
+      site_card_api_key: '',
+      site_card_webhook_secret: '',
     };
 
     return {
@@ -769,6 +811,12 @@ export class SettingsService {
       oauthFacebookClientSecret: String(blocked.oauth_facebook_client_secret || ''),
       oauthAppleClientId: String(blocked.oauth_apple_client_id || ''),
       oauthAppleClientSecret: String(blocked.oauth_apple_client_secret || ''),
+      siteCardProvider: String(blocked.site_card_provider || ''),
+      siteCardApiBaseUrl: String(blocked.site_card_api_base_url || ''),
+      siteCardMerchantId: String(blocked.site_card_merchant_id || ''),
+      siteCardTerminalId: String(blocked.site_card_terminal_id || ''),
+      siteCardApiKey: String(blocked.site_card_api_key || ''),
+      siteCardWebhookSecret: String(blocked.site_card_webhook_secret || ''),
     };
   }
 
@@ -833,6 +881,12 @@ export class SettingsService {
       oauthFacebookClientSecret: _oauthFacebookClientSecret,
       oauthAppleClientId: _oauthAppleClientId,
       oauthAppleClientSecret: _oauthAppleClientSecret,
+      siteCardProvider: _siteCardProvider,
+      siteCardApiBaseUrl: _siteCardApiBaseUrl,
+      siteCardMerchantId: _siteCardMerchantId,
+      siteCardTerminalId: _siteCardTerminalId,
+      siteCardApiKey: _siteCardApiKey,
+      siteCardWebhookSecret: _siteCardWebhookSecret,
       ...operationalBaseData
     } = data;
     const normalizedOpenDays = SettingsService.normalizeWeekDays(data.openWeekDays);
@@ -920,6 +974,12 @@ export class SettingsService {
       data.oauthAppleClientSecret,
       4096
     );
+    const normalizedSiteCardProvider = SettingsService.normalizeOptionalText(data.siteCardProvider, 128);
+    const normalizedSiteCardApiBaseUrl = SettingsService.normalizeOptionalText(data.siteCardApiBaseUrl, 1024);
+    const normalizedSiteCardMerchantId = SettingsService.normalizeOptionalText(data.siteCardMerchantId, 512);
+    const normalizedSiteCardTerminalId = SettingsService.normalizeOptionalText(data.siteCardTerminalId, 512);
+    const normalizedSiteCardApiKey = SettingsService.normalizeOptionalText(data.siteCardApiKey, 2048);
+    const normalizedSiteCardWebhookSecret = SettingsService.normalizeOptionalText(data.siteCardWebhookSecret, 1024);
     
     const saved = await prisma.operationalSettings.upsert({
       where: { id: existing?.id || '' },
@@ -1062,8 +1122,14 @@ export class SettingsService {
            oauth_facebook_client_id = $20::text,
            oauth_facebook_client_secret = $21::text,
            oauth_apple_client_id = $22::text,
-           oauth_apple_client_secret = $23::text
-       WHERE id = $24`,
+           oauth_apple_client_secret = $23::text,
+           site_card_provider = $24::text,
+           site_card_api_base_url = $25::text,
+           site_card_merchant_id = $26::text,
+           site_card_terminal_id = $27::text,
+           site_card_api_key = $28::text,
+           site_card_webhook_secret = $29::text
+       WHERE id = $30`,
       normalizedPixMode,
       normalizedPixProvider || 'mock',
       normalizedPixWebhookSecret ?? '',
@@ -1087,6 +1153,12 @@ export class SettingsService {
       normalizedOauthFacebookClientSecret ?? '',
       normalizedOauthAppleClientId ?? '',
       normalizedOauthAppleClientSecret ?? '',
+      normalizedSiteCardProvider ?? '',
+      normalizedSiteCardApiBaseUrl ?? '',
+      normalizedSiteCardMerchantId ?? '',
+      normalizedSiteCardTerminalId ?? '',
+      normalizedSiteCardApiKey ?? '',
+      normalizedSiteCardWebhookSecret ?? '',
       saved.id
     );
 

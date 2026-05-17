@@ -5,6 +5,14 @@ import fs from 'fs'
 import path from 'path'
 import type { ServerOptions } from 'https'
 
+const ALLOWED_HOSTS = [
+  'ticket.aquariodeubatuba.com.br',
+  'api-ticket.aquariodeubatuba.com.br',
+  '192.168.10.20',
+  'localhost',
+  '127.0.0.1',
+]
+
 function resolveHttps(): true | ServerOptions | undefined {
   const enabled = String(process.env.VITE_HTTPS || '').trim().toLowerCase() === 'true'
   if (!enabled) return undefined
@@ -53,6 +61,7 @@ export default defineConfig({
   server: {
     host: '0.0.0.0',
     port: 5173,
+    allowedHosts: ALLOWED_HOSTS,
     // vitest/config types narrow https to ServerOptions, but Vite runtime accepts `true`.
     https: resolveHttps() as unknown as ServerOptions,
     proxy: {
@@ -73,6 +82,7 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 5173,
     strictPort: true,
+    allowedHosts: ALLOWED_HOSTS,
     https: resolveHttps() as unknown as ServerOptions,
   },
   test: {

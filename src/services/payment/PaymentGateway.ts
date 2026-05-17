@@ -87,6 +87,7 @@ export interface CancelPaymentRequest {
   orderId: string;
   reason?: string;
   amount?: number;
+  metadata?: Record<string, any>;
 }
 
 export interface CancelPaymentResponse {

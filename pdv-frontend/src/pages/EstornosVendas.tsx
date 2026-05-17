@@ -103,6 +103,7 @@ export function EstornosVendas() {
   const [paidSearch, setPaidSearch] = useState('');
   const [historySearch, setHistorySearch] = useState('');
   const [cancelProtocols, setCancelProtocols] = useState<Record<string, string>>({});
+  const [retryingRefundOrderId, setRetryingRefundOrderId] = useState<string | null>(null);
 
   const notify = (type: 'success' | 'error', text: string) => {
     setNotice({ type, text });
@@ -429,6 +430,12 @@ export function EstornosVendas() {
     );
   }, [cancellationHistory, historySearch]);
 
+  const ordersById = useMemo(() => {
+    const map = new Map<string, Order>();
+    orders.forEach((order) => map.set(order.id, order));
+    return map;
+  }, [orders]);
+
   const kpis = useMemo(() => {
     const vendido = filteredPaidOrders.reduce((sum, o) => sum + toNumber(o.total), 0);
     const cancelado = filteredCanceledOrders.reduce((sum, o) => sum + toNumber(o.totalCanceled ?? o.total), 0);
@@ -594,6 +601,106 @@ function getTotalEntries(item: OrderItem) {
       hasUsed: used > 0,
     };
   }
+
+  const hasPendingRefundRetry = (order: Order) =>
+    (order.transactions || []).some((tx) => {
+      const fiscalMap =
+        tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>)
+          : {};
+      return String(fiscalMap.refundStatus || '').toUpperCase() === 'REFUND_PENDING';
+    });
+
+  const hasManualRefundAction = (order: Order) =>
+    (order.transactions || []).some((tx) => {
+      const paymentMethod = String(tx.paymentMethod || '').toUpperCase();
+      if (paymentMethod !== 'PIX') return false;
+      const fiscalMap =
+        tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>)
+          : {};
+      const refundStatus = String(fiscalMap.refundStatus || '').toUpperCase();
+      const alreadyManual = Boolean(fiscalMap.manualRefundRegisteredAt);
+      const refundMessage = String(fiscalMap.refundMessage || '').toLowerCase();
+      const looksLikeNoBankRefund =
+        refundMessage.includes('sem liquidacao') ||
+        refundMessage.includes('sem referencia') ||
+        refundMessage.includes('administrativo');
+      return refundStatus === 'CANCELED' && looksLikeNoBankRefund && !alreadyManual;
+    });
+
+  const retryPendingRefund = async (order: Order) => {
+    if (!token) return;
+    const adminPasswordInput = window.prompt('Informe a senha gerencial para retentar o estorno pendente:');
+    if (!adminPasswordInput || !adminPasswordInput.trim()) {
+      notify('error', 'Senha gerencial é obrigatória para retentar estorno.');
+      return;
+    }
+
+    setRetryingRefundOrderId(order.id);
+    try {
+      const response = await fetch(apiUrl(`/orders/${order.id}/refund/retry`), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          adminPassword: adminPasswordInput.trim(),
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || 'Falha ao retentar estorno pendente');
+
+      notify('success', String(data.message || 'Retentativa de estorno executada com sucesso.'));
+      await loadOrders();
+    } catch (error) {
+      notify('error', (error as Error).message);
+    } finally {
+      setRetryingRefundOrderId(null);
+    }
+  };
+
+  const registerManualRefund = async (order: Order) => {
+    if (!token) return;
+    const adminPasswordInput = window.prompt('Informe a senha gerencial para registrar devolução manual:');
+    if (!adminPasswordInput || !adminPasswordInput.trim()) {
+      notify('error', 'Senha gerencial é obrigatória.');
+      return;
+    }
+    const protocolInput = window.prompt('Informe o protocolo/comprovante da devolução no banco:');
+    if (!protocolInput || !protocolInput.trim()) {
+      notify('error', 'Protocolo da devolução manual é obrigatório.');
+      return;
+    }
+    const noteInput = window.prompt('Observação (opcional):', 'Devolução realizada manualmente no banco');
+
+    setRetryingRefundOrderId(order.id);
+    try {
+      const response = await fetch(apiUrl(`/orders/${order.id}/refund/manual-register`), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          adminPassword: adminPasswordInput.trim(),
+          protocol: protocolInput.trim(),
+          note: String(noteInput || '').trim(),
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || 'Falha ao registrar devolução manual');
+
+      notify('success', String(data.message || 'Devolução manual registrada.'));
+      await loadOrders();
+    } catch (error) {
+      notify('error', (error as Error).message);
+    } finally {
+      setRetryingRefundOrderId(null);
+    }
+  };
 
   const submitTotalCancel = async () => {
     if (!selected || !token) return;
@@ -927,6 +1034,7 @@ function getTotalEntries(item: OrderItem) {
         <div className="space-y-3 md:hidden">
           {pagedPaidOrders.map((order) => {
             const usage = getOrderUsageSummary(order);
+            const hasPendingRefund = hasPendingRefundRetry(order);
             return (
               <div key={`${order.id}-mobile`} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                 <div className="flex items-start justify-between gap-3">
@@ -977,14 +1085,25 @@ function getTotalEntries(item: OrderItem) {
                   </div>
                 </div>
 
-                <button
-                  onClick={() => openModal(order)}
-                  disabled={usage.hasUsed}
-                  title={usage.hasUsed ? 'Venda com ingresso já utilizado não pode ser estornada' : 'Estornar venda'}
-                  className="mt-4 w-full rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  Estornar
-                </button>
+                <div className="mt-4 grid grid-cols-1 gap-2">
+                  <button
+                    onClick={() => openModal(order)}
+                    disabled={usage.hasUsed}
+                    title={usage.hasUsed ? 'Venda com ingresso já utilizado não pode ser estornada' : 'Estornar venda'}
+                    className="w-full rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Estornar
+                  </button>
+                  {hasPendingRefund && (
+                    <button
+                      onClick={() => retryPendingRefund(order)}
+                      disabled={retryingRefundOrderId === order.id}
+                      className="w-full rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {retryingRefundOrderId === order.id ? 'Retentando...' : 'Retentar estorno pendente'}
+                    </button>
+                  )}
+                </div>
               </div>
             );
           })}
@@ -1010,6 +1129,7 @@ function getTotalEntries(item: OrderItem) {
             <tbody>
               {pagedPaidOrders.map((order) => {
                 const usage = getOrderUsageSummary(order);
+                const hasPendingRefund = hasPendingRefundRetry(order);
                 return (
                   <tr key={order.id} className="border-t border-slate-100">
                     <td className="px-3 py-2 font-semibold text-slate-800">#{order.id.slice(0, 8)}</td>
@@ -1045,14 +1165,25 @@ function getTotalEntries(item: OrderItem) {
                     </td>
                     <td className="px-3 py-2 text-right font-semibold text-slate-800">R$ {toNumber(order.total).toFixed(2)}</td>
                     <td className="px-3 py-2 text-right">
-                      <button
-                        onClick={() => openModal(order)}
-                        disabled={usage.hasUsed}
+                      <div className="flex justify-end gap-2">
+                        <button
+                          onClick={() => openModal(order)}
+                          disabled={usage.hasUsed}
                           title={usage.hasUsed ? 'Venda com ingresso já utilizado não pode ser estornada' : 'Estornar venda'}
-                        className="rounded-lg border border-amber-400 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        Estornar
-                      </button>
+                          className="rounded-lg border border-amber-400 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          Estornar
+                        </button>
+                        {hasPendingRefund && (
+                          <button
+                            onClick={() => retryPendingRefund(order)}
+                            disabled={retryingRefundOrderId === order.id}
+                            className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {retryingRefundOrderId === order.id ? 'Retentando...' : 'Retentar'}
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -1125,7 +1256,11 @@ function getTotalEntries(item: OrderItem) {
           </div>
         </div>
         <div className="space-y-3 md:hidden">
-          {pagedHistory.map((entry) => (
+          {pagedHistory.map((entry) => {
+            const orderFromHistory = ordersById.get(entry.orderId);
+            const hasPendingRefund = orderFromHistory ? hasPendingRefundRetry(orderFromHistory) : false;
+            const hasManualRefund = orderFromHistory ? hasManualRefundAction(orderFromHistory) : false;
+            return (
             <div key={`${entry.id}-mobile`} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
               <div className="flex items-start justify-between gap-3">
                 <div>
@@ -1160,8 +1295,30 @@ function getTotalEntries(item: OrderItem) {
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-rose-700">Valor</p>
                 <p className="text-base font-bold text-rose-700">R$ {toNumber(entry.amount).toFixed(2)}</p>
               </div>
+              {(hasPendingRefund || hasManualRefund) && orderFromHistory && (
+                <div className="mt-3 grid grid-cols-1 gap-2">
+                  {hasPendingRefund && (
+                    <button
+                      onClick={() => retryPendingRefund(orderFromHistory)}
+                      disabled={retryingRefundOrderId === entry.orderId}
+                      className="w-full rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {retryingRefundOrderId === entry.orderId ? 'Retentando...' : 'Retentar estorno pendente'}
+                    </button>
+                  )}
+                  {hasManualRefund && (
+                    <button
+                      onClick={() => registerManualRefund(orderFromHistory)}
+                      disabled={retryingRefundOrderId === entry.orderId}
+                      className="w-full rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-2 text-sm font-semibold text-indigo-800 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {retryingRefundOrderId === entry.orderId ? 'Salvando...' : 'Forçar devolução administrativa'}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
-          ))}
+          )})}
           {pagedHistory.length === 0 && (
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-5 text-center text-sm text-slate-500">
               Nenhum cancelamento no recorte atual.
@@ -1179,10 +1336,15 @@ function getTotalEntries(item: OrderItem) {
                 <th className="px-3 py-2 text-left">Motivo</th>
                 <th className="px-3 py-2 text-left">Protocolo</th>
                 <th className="px-3 py-2 text-right">Valor</th>
+                <th className="px-3 py-2 text-right">Ações</th>
               </tr>
             </thead>
             <tbody>
-              {pagedHistory.map((entry) => (
+              {pagedHistory.map((entry) => {
+                const orderFromHistory = ordersById.get(entry.orderId);
+                const hasPendingRefund = orderFromHistory ? hasPendingRefundRetry(orderFromHistory) : false;
+                const hasManualRefund = orderFromHistory ? hasManualRefundAction(orderFromHistory) : false;
+                return (
                 <tr key={entry.id} className="border-t border-slate-100">
                   <td className="px-3 py-2 font-semibold text-slate-800">#{entry.orderId.slice(0, 8)}</td>
                   <td className="px-3 py-2 text-slate-600">{new Date(entry.createdAt).toLocaleString('pt-BR')}</td>
@@ -1199,11 +1361,37 @@ function getTotalEntries(item: OrderItem) {
                   <td className="px-3 py-2 text-slate-600">{entry.reason || '-'}</td>
                   <td className="px-3 py-2 text-slate-700 font-mono text-xs">{entry.protocol || '-'}</td>
                   <td className="px-3 py-2 text-right font-semibold text-rose-700">R$ {toNumber(entry.amount).toFixed(2)}</td>
+                  <td className="px-3 py-2 text-right">
+                    {(hasPendingRefund || hasManualRefund) && orderFromHistory ? (
+                      <div className="flex justify-end gap-2">
+                        {hasPendingRefund && (
+                          <button
+                            onClick={() => retryPendingRefund(orderFromHistory)}
+                            disabled={retryingRefundOrderId === entry.orderId}
+                            className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {retryingRefundOrderId === entry.orderId ? 'Retentando...' : 'Retentar'}
+                          </button>
+                        )}
+                        {hasManualRefund && (
+                          <button
+                            onClick={() => registerManualRefund(orderFromHistory)}
+                            disabled={retryingRefundOrderId === entry.orderId}
+                            className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {retryingRefundOrderId === entry.orderId ? 'Salvando...' : 'Forçar devolução'}
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-xs text-slate-400">-</span>
+                    )}
+                  </td>
                 </tr>
-              ))}
+              )})}
               {pagedHistory.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="px-3 py-4 text-center text-slate-500">
+                  <td colSpan={8} className="px-3 py-4 text-center text-slate-500">
                     Nenhum cancelamento no recorte atual.
                   </td>
                 </tr>

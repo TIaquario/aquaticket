@@ -254,6 +254,78 @@ const extractPaymentTransactionId = (fiscalData: unknown): string | null => {
   return null;
 };
 
+const settlePendingOrderAfterPixApproval = async (orderId: string) => {
+  if (!orderId) return false;
+  const settled = await prisma.$transaction(async (txDb) => {
+    const locked = await txDb.order.findUnique({
+      where: { id: orderId },
+      include: {
+        OrderItem: {
+          include: {
+            Ticket: true,
+            TicketInstance: true,
+          },
+        },
+        Transaction: true,
+      },
+    });
+    if (!locked) return false;
+    if (String(locked.status || '').toUpperCase() === 'PAID') return true;
+
+    await txDb.order.update({
+      where: { id: locked.id },
+      data: { status: 'PAID' },
+    });
+
+    for (const txItem of locked.Transaction) {
+      if (String(txItem.paymentMethod || '').toUpperCase() !== 'PIX') continue;
+      const txFiscal =
+        txItem.fiscalData && typeof txItem.fiscalData === 'object' && !Array.isArray(txItem.fiscalData)
+          ? (txItem.fiscalData as Record<string, unknown>)
+          : {};
+      await txDb.transaction.update({
+        where: { id: txItem.id },
+        data: {
+          status: 'APPROVED',
+          fiscalData: {
+            ...txFiscal,
+            paymentStatus: PaymentStatus.APPROVED,
+            approvedAt: new Date().toISOString(),
+          } as any,
+        },
+      });
+    }
+
+    for (const item of locked.OrderItem) {
+      if (!item.Ticket) continue;
+      const existingCount = (item.TicketInstance || []).filter(
+        (instance) => String(instance.status || '').toUpperCase() !== 'INVALID'
+      ).length;
+      const expectedCount = Math.max(1, Number(item.quantity || 1));
+      const missingCount = Math.max(0, expectedCount - existingCount);
+      const ticketsPerUnit = Math.max(1, Number(item.Ticket.ticketsPerUnit || 1));
+
+      for (let i = 0; i < missingCount; i++) {
+        const instance = await txDb.ticketInstance.create({
+          data: {
+            orderItemId: item.id,
+            status: 'VALID',
+            maxUses: ticketsPerUnit,
+            usedCount: 0,
+          },
+        });
+        const qrCode = accessControl.generateTicketToken(instance.id);
+        await txDb.ticketInstance.update({
+          where: { id: instance.id },
+          data: { qrCode },
+        });
+      }
+    }
+    return true;
+  });
+  return settled;
+};
+
 const getPartialFinancialRefunded = (fiscalData: unknown): number => {
   if (!fiscalData || typeof fiscalData !== 'object' || Array.isArray(fiscalData)) return 0;
   const value = Number((fiscalData as Record<string, unknown>).partialFinancialRefunded || 0);
@@ -3121,6 +3193,10 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
             reason: admin
               ? `${reason.trim()} | aprovado_por_admin:${admin.id}`
               : reason.trim(),
+            metadata: {
+              source: String(fiscalData.source || ''),
+              channel: isEcommercePix ? 'site_publico' : 'pdv',
+            },
           });
         }
 
@@ -3305,6 +3381,11 @@ server.post('/orders/:id/refund/retry', { preHandler: [authenticateToken, requir
         paymentMethod === 'CREDIT' ||
         paymentMethod === 'DEBITO' ||
         paymentMethod === 'DEBIT';
+      const txFiscalData =
+        tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>)
+          : {};
+      const isEcommercePix = isEcommercePixFiscalData(paymentMethod, txFiscalData);
 
       if (!paymentTransactionId) {
         financialSync.push({
@@ -3326,6 +3407,10 @@ server.post('/orders/:id/refund/retry', { preHandler: [authenticateToken, requir
             transactionId: paymentTransactionId,
             orderId: id,
             reason: `Reprocessamento de estorno | aprovado_por_admin:${admin.id}`,
+            metadata: {
+              source: String(txFiscalData.source || ''),
+              channel: isEcommercePix ? 'site_publico' : 'pdv',
+            },
           });
         }
 
@@ -3376,6 +3461,139 @@ server.post('/orders/:id/refund/retry', { preHandler: [authenticateToken, requir
     });
   } catch (error) {
     server.log.error({ error, orderId: id }, 'Erro ao reprocessar estorno');
+    return reply.status(400).send({ error: (error as Error).message });
+  }
+});
+
+// POST /orders/:id/refund/manual-register - Registrar devolucao manual no banco (auditoria)
+server.post('/orders/:id/refund/manual-register', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
+  const { id } = request.params as { id: string };
+  const { adminPassword, protocol, note } = request.body as {
+    adminPassword?: string;
+    protocol?: string;
+    note?: string;
+  };
+
+  const canCancelOrder = await hasOperationalPermission(
+    request.user!.userId,
+    request.user!.role as 'ADMIN' | 'CASHIER' | 'GATE',
+    'pdv.cancel.order'
+  );
+  if (!canCancelOrder) {
+    return reply.status(403).send({ error: 'Perfil sem permissao para registrar devolucao manual.' });
+  }
+
+  if (!adminPassword || !adminPassword.trim()) {
+    return reply.status(400).send({ error: 'Senha gerencial obrigatoria para registrar devolucao manual.' });
+  }
+  if (!protocol || !protocol.trim()) {
+    return reply.status(400).send({ error: 'Protocolo da devolucao manual e obrigatorio.' });
+  }
+
+  const admin = await AuthService.verifyActiveAdminPassword(adminPassword.trim());
+  if (!admin) {
+    return reply.status(422).send({ error: 'Senha gerencial invalida' });
+  }
+
+  try {
+    const order = await prisma.order.findUnique({
+      where: { id },
+      include: { Transaction: true },
+    });
+    if (!order) {
+      return reply.status(404).send({ error: 'Pedido nao encontrado' });
+    }
+
+    const manualEligible = (order.Transaction || []).filter((tx) => {
+      const paymentMethod = String(tx.paymentMethod || '').toUpperCase();
+      if (paymentMethod !== 'PIX') return false;
+      const fiscalData =
+        tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>)
+          : {};
+      const refundStatus = String(fiscalData.refundStatus || '').toUpperCase();
+      const refundMessage = String(fiscalData.refundMessage || '').toLowerCase();
+      const alreadyManual = Boolean(fiscalData.manualRefundRegisteredAt);
+      const looksLikeNoBankRefund =
+        refundMessage.includes('sem liquidacao') ||
+        refundMessage.includes('sem referencia') ||
+        refundMessage.includes('administrativo');
+      return refundStatus === 'CANCELED' && looksLikeNoBankRefund && !alreadyManual;
+    });
+
+    if (!manualEligible.length) {
+      return reply.status(200).send({
+        message: 'Nao ha transacao elegivel para registro manual neste pedido.',
+        financialSync: [],
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const financialSync: Array<{
+      transactionId: string;
+      paymentMethod: string;
+      amount: number;
+      status: 'CANCELED';
+      message: string;
+      protocol: string;
+    }> = [];
+
+    for (const tx of manualEligible) {
+      const fiscalData =
+        tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>)
+          : {};
+      const prevMessage = String(fiscalData.refundMessage || '').trim();
+      const nextMessage = prevMessage
+        ? `${prevMessage} | Devolucao manual registrada no banco.`
+        : 'Devolucao manual registrada no banco.';
+
+      await prisma.transaction.update({
+        where: { id: tx.id },
+        data: {
+          status: 'CANCELED',
+          fiscalData: {
+            ...fiscalData,
+            refundStatus: 'CANCELED',
+            refundAt: nowIso,
+            refundMessage: nextMessage,
+            manualRefundRegisteredAt: nowIso,
+            manualRefundProtocol: protocol.trim(),
+            manualRefundNote: String(note || '').trim() || null,
+            manualRefundRegisteredByAdminId: admin.id,
+            manualRefundRegisteredByUserId: request.user!.userId,
+          } as any,
+        },
+      });
+
+      financialSync.push({
+        transactionId: tx.id,
+        paymentMethod: 'PIX',
+        amount: Number(tx.amount || 0),
+        status: 'CANCELED',
+        message: 'Devolucao manual registrada com sucesso.',
+        protocol: protocol.trim(),
+      });
+    }
+
+    await auditRequest(request, {
+      action: 'PDV_ORDER_REFUND_MANUAL_REGISTER',
+      entityType: 'ORDER',
+      entityId: id,
+      details: {
+        protocol: protocol.trim(),
+        note: String(note || '').trim() || null,
+        approvedByAdminId: admin.id,
+        financialSync,
+      },
+    });
+
+    return reply.status(200).send({
+      message: 'Registro de devolucao manual concluido.',
+      financialSync,
+    });
+  } catch (error) {
+    server.log.error({ error, orderId: id }, 'Erro ao registrar devolucao manual');
     return reply.status(400).send({ error: (error as Error).message });
   }
 });
@@ -4253,6 +4471,12 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
     }> = [];
 
     for (const entry of allocBase.filter((e) => e.allocate > 0)) {
+      const tx = txList.find((item) => item.id === entry.txId);
+      const txFiscalData =
+        tx?.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>)
+          : {};
+      const isEcommercePix = isEcommercePixFiscalData(entry.paymentMethod, txFiscalData);
       const isCash = entry.paymentMethod === 'DINHEIRO' || entry.paymentMethod === 'CASH';
       const isTef =
         entry.paymentMethod === 'CREDITO' ||
@@ -4276,6 +4500,10 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
                 orderId: id,
                 reason: `Estorno parcial | aprovado_por_admin:${admin?.id || request.user!.userId}`,
                 amount: entry.allocate,
+                metadata: {
+                  source: String(txFiscalData.source || ''),
+                  channel: isEcommercePix ? 'site_publico' : 'pdv',
+                },
               });
           status = cancelResponse.success ? 'CANCELED' : 'REFUND_PENDING';
           message = String(cancelResponse.message || '').trim() || message;
@@ -4285,7 +4513,6 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
         message = `Falha ao estornar parcela: ${(error as Error).message}`;
       }
 
-      const tx = txList.find((item) => item.id === entry.txId);
       if (tx) {
         const fiscalData =
           tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
@@ -10073,6 +10300,9 @@ server.post('/payment/cancel', { preHandler: [authenticateToken, requireCashier]
       transactionId: body.transactionId,
       orderId: body.orderId,
       reason: (body.reason || 'Cancelado pelo operador').trim(),
+      metadata: {
+        channel: 'pdv',
+      },
     });
     await auditRequest(request, {
       action: 'PDV_PAYMENT_CANCEL',
@@ -10587,7 +10817,37 @@ server.post('/payment/pix/webhook', async (request, reply) => {
     }
 
     await paymentService.handlePixWebhook(transactionId);
-    return reply.status(200).send({ success: true, eventId, transactionId });
+    const status = await paymentService.queryPayment(transactionId);
+    const normalizedTxid = transactionId.startsWith('pix_') ? transactionId.slice(4) : transactionId;
+    const refs = [transactionId, normalizedTxid].filter(Boolean);
+    let settledOrderId: string | null = null;
+
+    if (String(status.status || '').toUpperCase() === PaymentStatus.APPROVED) {
+      const rows = await prisma.$queryRawUnsafe<Array<{ order_id: string }>>(
+        `
+          SELECT order_id
+          FROM payment_orchestrations
+          WHERE transaction_id = ANY($1::text[])
+             OR provider_transaction_id = ANY($1::text[])
+          ORDER BY updated_at DESC
+          LIMIT 1
+        `,
+        refs
+      );
+      const orderId = rows?.[0]?.order_id || null;
+      if (orderId) {
+        const settled = await settlePendingOrderAfterPixApproval(orderId);
+        if (settled) settledOrderId = orderId;
+      }
+    }
+
+    return reply.status(200).send({
+      success: true,
+      eventId,
+      transactionId,
+      status: status.status,
+      settledOrderId,
+    });
   } catch (error) {
     server.log.error({ error }, 'Erro ao processar webhook PIX');
     return reply.status(500).send({ error: (error as Error).message });

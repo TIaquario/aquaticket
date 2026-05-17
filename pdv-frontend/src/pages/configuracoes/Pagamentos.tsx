@@ -146,6 +146,7 @@ type PagamentosTab =
   | 'plugpagConfig'
   | 'smartTefConfig'
   | 'pixConfig'
+  | 'cardConfig'
   | 'loginSocial'
   | 'tefAdmin'
   | 'conciliacao'
@@ -198,6 +199,12 @@ interface PaymentChannelSettings {
   oauthFacebookClientSecret: string;
   oauthAppleClientId: string;
   oauthAppleClientSecret: string;
+  siteCardProvider: string;
+  siteCardApiBaseUrl: string;
+  siteCardMerchantId: string;
+  siteCardTerminalId: string;
+  siteCardApiKey: string;
+  siteCardWebhookSecret: string;
 }
 
 const paymentMethodOptions = [
@@ -254,6 +261,12 @@ const defaultChannelSettings: PaymentChannelSettings = {
   oauthFacebookClientSecret: '',
   oauthAppleClientId: '',
   oauthAppleClientSecret: '',
+  siteCardProvider: '',
+  siteCardApiBaseUrl: '',
+  siteCardMerchantId: '',
+  siteCardTerminalId: '',
+  siteCardApiKey: '',
+  siteCardWebhookSecret: '',
 };
 
 const card =
@@ -445,6 +458,12 @@ export function Pagamentos() {
         oauthFacebookClientSecret: String(data?.oauthFacebookClientSecret || ''),
         oauthAppleClientId: String(data?.oauthAppleClientId || ''),
         oauthAppleClientSecret: String(data?.oauthAppleClientSecret || ''),
+        siteCardProvider: String(data?.siteCardProvider || ''),
+        siteCardApiBaseUrl: String(data?.siteCardApiBaseUrl || ''),
+        siteCardMerchantId: String(data?.siteCardMerchantId || ''),
+        siteCardTerminalId: String(data?.siteCardTerminalId || ''),
+        siteCardApiKey: String(data?.siteCardApiKey || ''),
+        siteCardWebhookSecret: String(data?.siteCardWebhookSecret || ''),
       });
     } catch (error: unknown) {
       notify('error', `Erro ao carregar métodos de pagamento: ${getErrorMessage(error)}`);
@@ -548,6 +567,12 @@ export function Pagamentos() {
           oauthFacebookClientSecret: channelSettings.oauthFacebookClientSecret.trim(),
           oauthAppleClientId: channelSettings.oauthAppleClientId.trim(),
           oauthAppleClientSecret: channelSettings.oauthAppleClientSecret.trim(),
+          siteCardProvider: channelSettings.siteCardProvider.trim(),
+          siteCardApiBaseUrl: channelSettings.siteCardApiBaseUrl.trim(),
+          siteCardMerchantId: channelSettings.siteCardMerchantId.trim(),
+          siteCardTerminalId: channelSettings.siteCardTerminalId.trim(),
+          siteCardApiKey: channelSettings.siteCardApiKey.trim(),
+          siteCardWebhookSecret: channelSettings.siteCardWebhookSecret.trim(),
         }),
       });
       const data = await res.json().catch(() => null);
@@ -1176,6 +1201,7 @@ export function Pagamentos() {
             { id: 'plugpagConfig', label: 'PlugPag Windows' },
             { id: 'smartTefConfig', label: 'Smart TEF' },
             { id: 'pixConfig', label: 'PIX (API)' },
+            { id: 'cardConfig', label: 'Cartão (API)' },
             { id: 'loginSocial', label: 'Login Social' },
             { id: 'tefAdmin', label: 'A\u00e7\u00f5es TEF' },
             { id: 'conciliacao', label: 'Concilia\u00e7\u00e3o' },
@@ -2022,6 +2048,85 @@ export function Pagamentos() {
             <code>/api/public/auth/oauth/google/callback</code>,
             <code> /api/public/auth/oauth/facebook/callback</code>,
             <code> /api/public/auth/oauth/apple/callback</code>.
+          </div>
+        </section>
+      )}
+
+      {activeTab === 'cardConfig' && (
+        <section className={card}>
+          <h2 className="text-lg font-semibold text-gray-800">Configuração de Cartão (Site Público)</h2>
+          <p className="text-sm text-gray-600">
+            Configure os parâmetros do provedor de cartão para uso no site público. O PIX do site reutiliza a mesma configuração da aba <strong>PIX (API)</strong>.
+          </p>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className={label}>Provedor de cartão</label>
+              <input
+                className={input}
+                placeholder="Ex.: limber, gateway-cartao"
+                value={channelSettings.siteCardProvider}
+                onChange={(e) => setChannelSettings((prev) => ({ ...prev, siteCardProvider: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className={label}>URL base da API de cartão</label>
+              <input
+                className={input}
+                placeholder="https://api.cartao.exemplo"
+                value={channelSettings.siteCardApiBaseUrl}
+                onChange={(e) => setChannelSettings((prev) => ({ ...prev, siteCardApiBaseUrl: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className={label}>Merchant / estabelecimento</label>
+              <input
+                className={input}
+                placeholder="ID da loja no provedor"
+                value={channelSettings.siteCardMerchantId}
+                onChange={(e) => setChannelSettings((prev) => ({ ...prev, siteCardMerchantId: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className={label}>Terminal</label>
+              <input
+                className={input}
+                placeholder="ID do terminal/ponto"
+                value={channelSettings.siteCardTerminalId}
+                onChange={(e) => setChannelSettings((prev) => ({ ...prev, siteCardTerminalId: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className={label}>API Key / Token</label>
+              <input
+                type="password"
+                className={input}
+                value={channelSettings.siteCardApiKey}
+                onChange={(e) => setChannelSettings((prev) => ({ ...prev, siteCardApiKey: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className={label}>Segredo do webhook (opcional)</label>
+              <input
+                type="password"
+                className={input}
+                placeholder="x-signature secret"
+                value={channelSettings.siteCardWebhookSecret}
+                onChange={(e) =>
+                  setChannelSettings((prev) => ({ ...prev, siteCardWebhookSecret: e.target.value }))
+                }
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-3">
+            <button
+              onClick={savePaymentChannelSettings}
+              disabled={methodsSaving}
+              className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 disabled:opacity-60"
+            >
+              {methodsSaving ? 'Salvando...' : 'Salvar configuração de Cartão'}
+            </button>
           </div>
         </section>
       )}

@@ -27,7 +27,6 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
   const [imageErrors, setImageErrors] = useState<Record<string, boolean>>({});
   const [uiNotice, setUiNotice] = useState<string>('');
   const [showFinalConfirmation, setShowFinalConfirmation] = useState(false);
-  const [showCardSimulation, setShowCardSimulation] = useState(false);
   const [buyerConfirmed, setBuyerConfirmed] = useState(false);
   const { operationalStatus, loadingOperationalStatus } = usePublicOperationalStatus(visitDate);
   const publicTheme = getCurrentPublicTheme();
@@ -157,21 +156,7 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
       return;
     }
     setShowFinalConfirmation(false);
-    if (paymentMethod === 'CREDIT' || paymentMethod === 'DEBIT') {
-      setShowCardSimulation(true);
-      return;
-    }
     await processSubmit();
-  };
-
-  const handleSimulatedCardApproved = async () => {
-    setShowCardSimulation(false);
-    await processSubmit();
-  };
-
-  const handleSimulatedCardDeclined = () => {
-    setShowCardSimulation(false);
-    setUiNotice('Pagamento com cartao recusado na simulacao. Tente novamente ou escolha outra forma.');
   };
 
     if (cart.length === 0 || !customer) {
@@ -541,54 +526,6 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
         </div>
       )}
 
-      {showCardSimulation && (
-        <div className="fixed inset-0 z-[96] flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-cyan-300/45 bg-white p-6 shadow-2xl">
-            <h3 className="text-2xl font-black text-cyan-900">Simulacao de cartao</h3>
-            <p className="mt-1 text-sm text-slate-600">
-              Ambiente de teste do site publico. Escolha o resultado da autorizacao.
-            </p>
-
-            <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">
-              <p>
-                <span className="font-semibold">Metodo:</span>{' '}
-                {paymentMethod === 'CREDIT' ? 'Cartao de Credito' : 'Cartao de Debito'}
-              </p>
-              <p className="mt-1">
-                <span className="font-semibold">Valor:</span> R$ {total.toFixed(2)}
-              </p>
-            </div>
-
-            <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={handleSimulatedCardApproved}
-                disabled={loading}
-                className="rounded-xl bg-emerald-500 px-4 py-3 text-sm font-black text-emerald-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                Aprovar pagamento
-              </button>
-              <button
-                type="button"
-                onClick={handleSimulatedCardDeclined}
-                disabled={loading}
-                className="rounded-xl bg-rose-500 px-4 py-3 text-sm font-black text-white transition hover:bg-rose-400 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                Recusar pagamento
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setShowCardSimulation(false)}
-              disabled={loading}
-              className="mt-3 w-full rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              Voltar ao checkout
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
