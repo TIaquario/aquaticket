@@ -20,6 +20,11 @@
   --public-radius-md: 0.9rem;
   --public-radius-lg: 1.25rem;
   --public-shadow: 0 16px 36px rgba(8, 47, 73, 0.14);
+  --public-shadow-soft: 0 10px 24px rgba(8, 47, 73, 0.1);
+  --public-shadow-strong: 0 24px 52px rgba(8, 47, 73, 0.18);
+  --public-ease-premium: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --public-dur-fast: 160ms;
+  --public-dur-mid: 220ms;
 }
 
 * {
@@ -46,6 +51,7 @@ body {
     linear-gradient(155deg, var(--public-bg-1) 0%, var(--public-bg-2) 55%, var(--public-bg-3) 100%);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 .public-shell h1,
@@ -301,22 +307,34 @@ body {
 .public-panel {
   border: 1px solid color-mix(in srgb, var(--public-secondary) 26%, white 74%);
   background: color-mix(in srgb, white 82%, transparent 18%);
-  box-shadow: 0 18px 34px rgba(8, 47, 73, 0.12);
+  box-shadow: var(--public-shadow);
   backdrop-filter: blur(10px);
+  transition:
+    transform var(--public-dur-mid) var(--public-ease-premium),
+    box-shadow var(--public-dur-mid) var(--public-ease-premium),
+    border-color var(--public-dur-mid) var(--public-ease-premium);
 }
 
 .public-panel-soft {
   border: 1px solid color-mix(in srgb, var(--public-secondary) 18%, white 82%);
   background: color-mix(in srgb, white 88%, transparent 12%);
-  box-shadow: 0 12px 26px rgba(8, 47, 73, 0.1);
+  box-shadow: var(--public-shadow-soft);
   backdrop-filter: blur(8px);
+  transition:
+    transform var(--public-dur-mid) var(--public-ease-premium),
+    box-shadow var(--public-dur-mid) var(--public-ease-premium),
+    border-color var(--public-dur-mid) var(--public-ease-premium);
 }
 
 .public-input {
   border: 1px solid color-mix(in srgb, var(--public-secondary) 36%, white 64%);
   background: rgba(255, 255, 255, 0.94);
   color: #0b2238;
-  transition: box-shadow 0.2s ease, border-color 0.2s ease, background-color 0.2s ease;
+  transition:
+    box-shadow var(--public-dur-mid) var(--public-ease-premium),
+    border-color var(--public-dur-mid) var(--public-ease-premium),
+    background-color var(--public-dur-mid) var(--public-ease-premium),
+    transform var(--public-dur-fast) var(--public-ease-premium);
 }
 
 .public-input::placeholder {
@@ -328,15 +346,20 @@ body {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--public-primary) 22%, transparent 78%);
   outline: none;
   background: #fff;
+  transform: translateY(-1px);
 }
 
 .public-action {
-  transition: transform 0.2s ease, filter 0.2s ease, box-shadow 0.2s ease;
+  transition:
+    transform var(--public-dur-mid) var(--public-ease-premium),
+    filter var(--public-dur-fast) var(--public-ease-premium),
+    box-shadow var(--public-dur-mid) var(--public-ease-premium);
 }
 
 .public-action:hover {
   transform: translateY(-1px);
   filter: brightness(1.03);
+  box-shadow: var(--public-shadow-soft);
 }
 
 .public-action:active {
@@ -352,6 +375,31 @@ body {
 
 .public-shell a {
   text-underline-offset: 3px;
+}
+
+.public-shell h1,
+.public-shell h2 {
+  line-height: 1.03;
+}
+
+.public-shell h3,
+.public-shell h4 {
+  line-height: 1.1;
+}
+
+.public-shell p {
+  line-height: 1.55;
+}
+
+.ticket-card,
+.public-panel,
+.public-panel-soft {
+  will-change: transform;
+}
+
+.ticket-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--public-shadow-strong);
 }
 
 .public-shell ::selection {
