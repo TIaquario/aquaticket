@@ -8,6 +8,37 @@ import { API_BASE_URL } from '../lib/apiBase';
 
 type SocialProvider = 'google' | 'facebook' | 'apple';
 
+function GoogleIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className="h-5 w-5">
+      <path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.6 3.9-5.5 3.9-3.3 0-6-2.8-6-6.1s2.7-6.1 6-6.1c1.9 0 3.1.8 3.8 1.5l2.6-2.6C16.7 3 14.6 2 12 2 6.9 2 2.8 6.1 2.8 11.2S6.9 20.4 12 20.4c6.9 0 9.2-4.8 9.2-7.3 0-.5 0-.9-.1-1.3H12z" />
+      <path fill="#34A853" d="M2.8 11.2c0 1.6.4 3.1 1.1 4.4l3.6-2.8c-.3-.5-.5-1.1-.5-1.8s.2-1.3.5-1.8L3.9 6.8c-.7 1.3-1.1 2.8-1.1 4.4z" />
+      <path fill="#FBBC05" d="M12 20.4c2.5 0 4.7-.8 6.2-2.3l-3-2.4c-.8.6-1.8 1-3.2 1-2.5 0-4.6-1.7-5.4-4l-3.7 2.9C4.6 18.6 8 20.4 12 20.4z" />
+      <path fill="#4285F4" d="M21.2 11.1H12V15h5.3c-.3 1.2-1.2 2.2-2.2 2.9l3 2.4c1.8-1.6 3.1-4.1 3.1-7.1 0-.7-.1-1.4-.2-2.1z" />
+    </svg>
+  );
+}
+
+function FacebookIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className="h-5 w-5">
+      <path fill="#1877F2" d="M24 12a12 12 0 1 0-13.9 11.9v-8.4H7v-3.5h3.1V9.3c0-3.1 1.9-4.8 4.6-4.8 1.3 0 2.7.2 2.7.2v3h-1.5c-1.5 0-1.9.9-1.9 1.8v2.2h3.3l-.5 3.5h-2.8v8.4A12 12 0 0 0 24 12z" />
+      <path fill="#fff" d="M16.8 15.5l.5-3.5H14v-2.2c0-1 .5-1.8 1.9-1.8h1.5v-3s-1.4-.2-2.7-.2c-2.8 0-4.6 1.7-4.6 4.8v2.7H7v3.5h3.1v8.4c.6.1 1.3.2 1.9.2.7 0 1.3-.1 1.9-.2v-8.4h2.9z" />
+    </svg>
+  );
+}
+
+function AppleIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className="h-5 w-5">
+      <path
+        fill="currentColor"
+        d="M16.9 12.7c0-2 1.7-3 1.8-3.1-1-1.5-2.6-1.7-3.1-1.8-1.3-.1-2.5.8-3.2.8-.6 0-1.7-.8-2.8-.8-1.4 0-2.8.8-3.5 2-.7 1.2-1.5 3.4-.4 5.9.6 1.3 1.3 2.7 2.3 2.7s1.3-.6 2.5-.6 1.5.6 2.5.6c1 0 1.6-1.3 2.2-2.7.7-1.5 1-3 1-3zm-2.3-6.3c.5-.6.8-1.4.7-2.2-.7 0-1.6.4-2.1 1-.5.5-.9 1.3-.8 2.1.8.1 1.6-.3 2.2-.9z"
+      />
+    </svg>
+  );
+}
+
 export function LoginPage() {
   const navigate = useNavigate();
   const { login, completeOAuthSession } = useAuth();
@@ -142,22 +173,25 @@ export function LoginPage() {
             <button
               type="button"
               onClick={() => handleSocialLogin('google')}
-              className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-900 transition hover:bg-slate-50"
+              className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-slate-900 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-cyan-300"
             >
+              <GoogleIcon />
               Entrar com o Google
             </button>
             <button
               type="button"
               onClick={() => handleSocialLogin('facebook')}
-              className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-900 transition hover:bg-slate-50"
+              className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-[#1877F2] bg-[#1877F2] px-4 text-sm font-bold text-white transition hover:bg-[#166FE5] focus:outline-none focus:ring-2 focus:ring-cyan-300"
             >
+              <FacebookIcon />
               Entrar com o Facebook
             </button>
             <button
               type="button"
               onClick={() => handleSocialLogin('apple')}
-              className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-bold text-slate-900 transition hover:bg-slate-50"
+              className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-black bg-black px-4 text-sm font-bold text-white transition hover:bg-zinc-900 focus:outline-none focus:ring-2 focus:ring-cyan-300"
             >
+              <AppleIcon />
               Entrar com o Apple ID
             </button>
           </div>
@@ -179,4 +213,3 @@ export function LoginPage() {
     </div>
   );
 }
-

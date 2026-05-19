@@ -47,7 +47,11 @@ export function usePublicOperationalStatus(targetDate?: string | null) {
         const params = targetDate ? { date: targetDate } : undefined;
         const response = await axios.get(`${API_BASE_URL}/api/public/operational-status`, {
           params,
-          headers: { 'x-api-key': API_KEY },
+          headers: {
+            'x-api-key': API_KEY,
+            'Cache-Control': 'no-cache',
+            Pragma: 'no-cache',
+          },
         });
 
         if (!mounted) return;
@@ -107,7 +111,14 @@ export function usePublicOperationalStatus(targetDate?: string | null) {
       const API_KEY = import.meta.env.VITE_API_KEY;
       const params = targetDate ? { date: targetDate } : undefined;
       return axios
-        .get(`${API_BASE_URL}/api/public/operational-status`, { params, headers: { 'x-api-key': API_KEY } })
+        .get(`${API_BASE_URL}/api/public/operational-status`, {
+          params,
+          headers: {
+            'x-api-key': API_KEY,
+            'Cache-Control': 'no-cache',
+            Pragma: 'no-cache',
+          },
+        })
         .then((response) => {
           setOperationalStatus({
             isOpen: !!response.data?.isOpen,

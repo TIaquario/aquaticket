@@ -205,6 +205,14 @@ interface PaymentChannelSettings {
   siteCardTerminalId: string;
   siteCardApiKey: string;
   siteCardWebhookSecret: string;
+  siteCardAcquirer: string;
+  siteCardEnvironment: string;
+  siteCardAuthorization: string;
+  siteCardEncryptionKey: string;
+  siteCardAntifraudDisablePassword: string;
+  siteCardEnableAntifraud: boolean;
+  siteCardRequireBrandCollection: boolean;
+  siteCardEnableDebit: boolean;
 }
 
 const paymentMethodOptions = [
@@ -267,6 +275,14 @@ const defaultChannelSettings: PaymentChannelSettings = {
   siteCardTerminalId: '',
   siteCardApiKey: '',
   siteCardWebhookSecret: '',
+  siteCardAcquirer: 'PAGBANK',
+  siteCardEnvironment: 'PRODUCAO',
+  siteCardAuthorization: '',
+  siteCardEncryptionKey: '',
+  siteCardAntifraudDisablePassword: '',
+  siteCardEnableAntifraud: false,
+  siteCardRequireBrandCollection: false,
+  siteCardEnableDebit: false,
 };
 
 const card =
@@ -464,6 +480,14 @@ export function Pagamentos() {
         siteCardTerminalId: String(data?.siteCardTerminalId || ''),
         siteCardApiKey: String(data?.siteCardApiKey || ''),
         siteCardWebhookSecret: String(data?.siteCardWebhookSecret || ''),
+        siteCardAcquirer: String(data?.siteCardAcquirer || 'PAGBANK'),
+        siteCardEnvironment: String(data?.siteCardEnvironment || 'PRODUCAO'),
+        siteCardAuthorization: String(data?.siteCardAuthorization || ''),
+        siteCardEncryptionKey: String(data?.siteCardEncryptionKey || ''),
+        siteCardAntifraudDisablePassword: String(data?.siteCardAntifraudDisablePassword || ''),
+        siteCardEnableAntifraud: Boolean(data?.siteCardEnableAntifraud),
+        siteCardRequireBrandCollection: Boolean(data?.siteCardRequireBrandCollection),
+        siteCardEnableDebit: Boolean(data?.siteCardEnableDebit),
       });
     } catch (error: unknown) {
       notify('error', `Erro ao carregar métodos de pagamento: ${getErrorMessage(error)}`);
@@ -573,6 +597,14 @@ export function Pagamentos() {
           siteCardTerminalId: channelSettings.siteCardTerminalId.trim(),
           siteCardApiKey: channelSettings.siteCardApiKey.trim(),
           siteCardWebhookSecret: channelSettings.siteCardWebhookSecret.trim(),
+          siteCardAcquirer: channelSettings.siteCardAcquirer.trim(),
+          siteCardEnvironment: channelSettings.siteCardEnvironment.trim().toUpperCase(),
+          siteCardAuthorization: channelSettings.siteCardAuthorization.trim(),
+          siteCardEncryptionKey: channelSettings.siteCardEncryptionKey.trim(),
+          siteCardAntifraudDisablePassword: channelSettings.siteCardAntifraudDisablePassword.trim(),
+          siteCardEnableAntifraud: Boolean(channelSettings.siteCardEnableAntifraud),
+          siteCardRequireBrandCollection: Boolean(channelSettings.siteCardRequireBrandCollection),
+          siteCardEnableDebit: Boolean(channelSettings.siteCardEnableDebit),
         }),
       });
       const data = await res.json().catch(() => null);
@@ -2056,21 +2088,104 @@ export function Pagamentos() {
         <section className={card}>
           <h2 className="text-lg font-semibold text-gray-800">Configuração de Cartão (Site Público)</h2>
           <p className="text-sm text-gray-600">
-            Configure os parâmetros do provedor de cartão para uso no site público. O PIX do site reutiliza a mesma configuração da aba <strong>PIX (API)</strong>.
+            Campos no padrão Limber para facilitar replicar a mesma adquirente/configuração usada hoje.
           </p>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label className={label}>Provedor de cartão</label>
+              <label className={label}>Adquirente</label>
+              <select
+                className={input}
+                value={channelSettings.siteCardAcquirer}
+                onChange={(e) => setChannelSettings((prev) => ({ ...prev, siteCardAcquirer: e.target.value }))}
+              >
+                <option value="PAGBANK">PAGBANK</option>
+                <option value="CIELO">CIELO</option>
+                <option value="REDE">REDE</option>
+                <option value="STONE">STONE</option>
+                <option value="OUTRO">OUTRO</option>
+              </select>
+            </div>
+            <div>
+              <label className={label}>Ambiente</label>
+              <select
+                className={input}
+                value={channelSettings.siteCardEnvironment}
+                onChange={(e) => setChannelSettings((prev) => ({ ...prev, siteCardEnvironment: e.target.value }))}
+              >
+                <option value="PRODUCAO">Produção</option>
+                <option value="HOMOLOGACAO">Homologação</option>
+              </select>
+            </div>
+            <div>
+              <label className={label}>Authorization</label>
               <input
                 className={input}
-                placeholder="Ex.: limber, gateway-cartao"
+                value={channelSettings.siteCardAuthorization}
+                onChange={(e) => setChannelSettings((prev) => ({ ...prev, siteCardAuthorization: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label className={label}>Senha para desabilitar antifraude (opcional)</label>
+              <input
+                type="password"
+                className={input}
+                value={channelSettings.siteCardAntifraudDisablePassword}
+                onChange={(e) =>
+                  setChannelSettings((prev) => ({ ...prev, siteCardAntifraudDisablePassword: e.target.value }))
+                }
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className={label}>Encryption Key</label>
+              <input
+                className={input}
+                value={channelSettings.siteCardEncryptionKey}
+                onChange={(e) => setChannelSettings((prev) => ({ ...prev, siteCardEncryptionKey: e.target.value }))}
+              />
+            </div>
+
+            <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-3 gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-3">
+              <label className="inline-flex items-center gap-2 text-sm text-gray-700">
+                <input
+                  type="checkbox"
+                  checked={channelSettings.siteCardEnableAntifraud}
+                  onChange={(e) => setChannelSettings((prev) => ({ ...prev, siteCardEnableAntifraud: e.target.checked }))}
+                />
+                Preenche informações para Antifraude
+              </label>
+              <label className="inline-flex items-center gap-2 text-sm text-gray-700">
+                <input
+                  type="checkbox"
+                  checked={channelSettings.siteCardRequireBrandCollection}
+                  onChange={(e) =>
+                    setChannelSettings((prev) => ({ ...prev, siteCardRequireBrandCollection: e.target.checked }))
+                  }
+                />
+                Coleta bandeira obrigatoriamente
+              </label>
+              <label className="inline-flex items-center gap-2 text-sm text-gray-700">
+                <input
+                  type="checkbox"
+                  checked={channelSettings.siteCardEnableDebit}
+                  onChange={(e) => setChannelSettings((prev) => ({ ...prev, siteCardEnableDebit: e.target.checked }))}
+                />
+                Habilita pagamento com cartão de débito
+              </label>
+            </div>
+
+            <div>
+              <label className={label}>Provider técnico (interno)</label>
+              <input
+                className={input}
+                placeholder="Ex.: limber"
                 value={channelSettings.siteCardProvider}
                 onChange={(e) => setChannelSettings((prev) => ({ ...prev, siteCardProvider: e.target.value }))}
               />
             </div>
             <div>
-              <label className={label}>URL base da API de cartão</label>
+              <label className={label}>URL base da API de cartão (interno)</label>
               <input
                 className={input}
                 placeholder="https://api.cartao.exemplo"
@@ -2079,25 +2194,23 @@ export function Pagamentos() {
               />
             </div>
             <div>
-              <label className={label}>Merchant / estabelecimento</label>
+              <label className={label}>Merchant / estabelecimento (interno)</label>
               <input
                 className={input}
-                placeholder="ID da loja no provedor"
                 value={channelSettings.siteCardMerchantId}
                 onChange={(e) => setChannelSettings((prev) => ({ ...prev, siteCardMerchantId: e.target.value }))}
               />
             </div>
             <div>
-              <label className={label}>Terminal</label>
+              <label className={label}>Terminal (interno)</label>
               <input
                 className={input}
-                placeholder="ID do terminal/ponto"
                 value={channelSettings.siteCardTerminalId}
                 onChange={(e) => setChannelSettings((prev) => ({ ...prev, siteCardTerminalId: e.target.value }))}
               />
             </div>
             <div>
-              <label className={label}>API Key / Token</label>
+              <label className={label}>API Key / Token (interno)</label>
               <input
                 type="password"
                 className={input}
@@ -2106,15 +2219,12 @@ export function Pagamentos() {
               />
             </div>
             <div>
-              <label className={label}>Segredo do webhook (opcional)</label>
+              <label className={label}>Segredo do webhook (interno, opcional)</label>
               <input
                 type="password"
                 className={input}
-                placeholder="x-signature secret"
                 value={channelSettings.siteCardWebhookSecret}
-                onChange={(e) =>
-                  setChannelSettings((prev) => ({ ...prev, siteCardWebhookSecret: e.target.value }))
-                }
+                onChange={(e) => setChannelSettings((prev) => ({ ...prev, siteCardWebhookSecret: e.target.value }))}
               />
             </div>
           </div>

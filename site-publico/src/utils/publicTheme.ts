@@ -916,6 +916,7 @@ export const loadPublicTheme = async (): Promise<PublicSiteTheme> => {
   const apiKey = import.meta.env.VITE_API_KEY;
   try {
     const res = await fetch(`${api}/api/public/site-theme`, {
+      cache: 'no-store',
       headers: apiKey ? { 'x-api-key': apiKey } : undefined,
     });
     if (!res.ok) return applyPublicTheme();

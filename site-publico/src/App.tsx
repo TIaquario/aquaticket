@@ -43,6 +43,7 @@ function App() {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [visitDate, setVisitDate] = useState<string>(getTodayLocalDate());
   const [publicTheme, setPublicTheme] = useState<PublicSiteTheme>(getCurrentPublicTheme());
+  const [themeReady, setThemeReady] = useState(false);
   const cartRef = useRef<CartItem[]>([]);
 
   useEffect(() => {
@@ -62,12 +63,30 @@ function App() {
           debug: Boolean(theme.googleAds?.debug),
         });
         initGoogleAdsTag();
+        setThemeReady(true);
       }
+    }).catch(() => {
+      if (mounted) setThemeReady(true);
     });
     return () => {
       mounted = false;
     };
   }, []);
+
+  if (!themeReady) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-white text-slate-700">
+        <img
+          src="/branding/logo-aquaticket.png"
+          alt="Logomarca do Aquário de Ubatuba"
+          className="h-14 w-auto"
+          loading="eager"
+          decoding="async"
+        />
+        <span>Carregando...</span>
+      </div>
+    );
+  }
 
   const addToCart = (ticket: Ticket): boolean => {
     const currentCart = cartRef.current;
@@ -112,8 +131,15 @@ function App() {
       <BrowserRouter>
         <Suspense
           fallback={
-            <div className="flex min-h-screen items-center justify-center bg-white text-slate-700">
-              Carregando...
+            <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-white text-slate-700">
+              <img
+                src="/branding/logo-aquaticket.png"
+                alt="Logomarca do Aquário de Ubatuba"
+                className="h-14 w-auto"
+                loading="eager"
+                decoding="async"
+              />
+              <span>Carregando...</span>
             </div>
           }
         >

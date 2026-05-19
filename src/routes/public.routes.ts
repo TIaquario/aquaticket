@@ -1,4 +1,6 @@
-import { FastifyInstance, FastifyRequest } from 'fastify';
+import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import fs from 'fs';
+import path from 'path';
 import { PrismaClient } from '@prisma/client';
 import { EcommerceService } from '../services/EcommerceService';
 import { CustomerAuthService } from '../services/CustomerAuthService';
@@ -28,6 +30,70 @@ declare module 'fastify' {
  * Prefixo: /api/public
  */
 export async function publicRoutes(server: FastifyInstance) {
+  const sanitizePublicMediaUrl = (value: unknown): string => {
+    const raw = String(value || '').trim();
+    if (!raw) return '';
+    const lower = raw.toLowerCase();
+    if (lower.startsWith('data:')) return '';
+    return raw;
+  };
+
+  const sanitizePublicThemePayload = (theme: any) => {
+    if (!theme || typeof theme !== 'object') return theme;
+    const safe = { ...theme } as any;
+    // Mantemos logo/elementos de destaque do aquário como vieram do tema
+    // para não sumirem quando estiverem em data URL.
+    safe.logoUrl = safe.logoUrl;
+
+    // Cortamos apenas mídias pesadas no payload público inicial.
+    safe.heroVideoUrl = sanitizePublicMediaUrl(safe.heroVideoUrl);
+    safe.heroVideoUrls = Array.isArray(safe.heroVideoUrls)
+      ? safe.heroVideoUrls.map((v: unknown) => sanitizePublicMediaUrl(v)).filter(Boolean)
+      : [];
+    // Mantemos banners como vieram do tema (incluindo data URL),
+    // para não quebrar campanhas já cadastradas no admin.
+    safe.promoBanners = Array.isArray(safe.promoBanners)
+      ? safe.promoBanners.map((v: unknown) => String(v || '').trim()).filter(Boolean)
+      : [];
+    // Mantemos ticketImages sem sanitização de data: para não sumir imagem
+    // quando o cadastro do ingresso estiver em base64.
+    if (Array.isArray(safe.featureCards)) {
+      safe.featureCards = safe.featureCards.map((item: any) => ({
+        ...item,
+        imageUrl: item?.imageUrl || '',
+      }));
+    }
+    return safe;
+  };
+
+  const perfLogPath = path.join(process.cwd(), 'runtime', 'public-api-perf.log');
+  const appendPerfFile = (payload: Record<string, unknown>) => {
+    try {
+      const line = `${new Date().toISOString()} ${JSON.stringify(payload)}\n`;
+      fs.mkdirSync(path.dirname(perfLogPath), { recursive: true });
+      fs.appendFileSync(perfLogPath, line, 'utf8');
+    } catch {
+      // evita quebrar rota por falha de I/O de log
+    }
+  };
+
+  const setNoStore = (reply: FastifyReply) => {
+    reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    reply.header('Pragma', 'no-cache');
+    reply.header('Expires', '0');
+  };
+  const nowMs = () => Date.now();
+  const logPerf = (route: string, startedAt: number, extra?: Record<string, unknown>) => {
+    const payload = {
+      tag: 'PUBLIC_API_PERF',
+      route,
+      durationMs: nowMs() - startedAt,
+      ...(extra || {}),
+    };
+    server.log.info(payload, '[PUBLIC_API_PERF]');
+    appendPerfFile(payload);
+  };
+
   const cleanExpiredOauthStates = () => {
     const now = Date.now();
     for (const [key, value] of oauthStateStore.entries()) {
@@ -126,6 +192,10 @@ export async function publicRoutes(server: FastifyInstance) {
     terminalId: string;
     apiKey: string;
     webhookSecret: string;
+    acquirer: string;
+    environment: string;
+    authorization: string;
+    encryptionKey: string;
     configured: boolean;
   }> => {
     const settings = (await SettingsService.getOperationalSettings()) as Record<string, unknown>;
@@ -135,7 +205,13 @@ export async function publicRoutes(server: FastifyInstance) {
     const terminalId = String(settings.siteCardTerminalId || '').trim();
     const apiKey = String(settings.siteCardApiKey || '').trim();
     const webhookSecret = String(settings.siteCardWebhookSecret || '').trim();
-    const configured = Boolean(provider && apiBaseUrl && merchantId && terminalId && apiKey);
+    const acquirer = String(settings.siteCardAcquirer || '').trim();
+    const environment = String(settings.siteCardEnvironment || '').trim().toUpperCase() || 'PRODUCAO';
+    const authorization = String(settings.siteCardAuthorization || '').trim();
+    const encryptionKey = String(settings.siteCardEncryptionKey || '').trim();
+    const configuredLegacy = Boolean(provider && apiBaseUrl && merchantId && terminalId && apiKey);
+    const configuredLimberStyle = Boolean(acquirer && authorization && encryptionKey);
+    const configured = configuredLegacy || configuredLimberStyle;
     return {
       provider,
       apiBaseUrl,
@@ -143,16 +219,25 @@ export async function publicRoutes(server: FastifyInstance) {
       terminalId,
       apiKey,
       webhookSecret,
+      acquirer,
+      environment,
+      authorization,
+      encryptionKey,
       configured,
     };
   };
 
   server.get('/api/public/site-theme', async (_request, reply) => {
+    const startedAt = nowMs();
     try {
+      setNoStore(reply);
       const theme = await PublicSiteThemeService.getTheme();
-      return reply.send(theme);
+      const safeTheme = sanitizePublicThemePayload(theme);
+      logPerf('/api/public/site-theme', startedAt);
+      return reply.send(safeTheme);
     } catch (error) {
       server.log.error(error);
+      logPerf('/api/public/site-theme', startedAt, { error: true });
       return reply.status(500).send({ error: 'Erro ao carregar tema do site publico' });
     }
   });
@@ -173,7 +258,9 @@ export async function publicRoutes(server: FastifyInstance) {
   });
 
   server.get<{ Querystring: { date?: string } }>('/api/public/operational-status', async (request, reply) => {
+    const startedAt = nowMs();
     try {
+      setNoStore(reply);
       const queryDate = request.query?.date;
       let status;
       if (queryDate) {
@@ -198,9 +285,11 @@ export async function publicRoutes(server: FastifyInstance) {
       const sitePaymentMethodsEnabled = await getEnabledSiteMethods();
       const cardConfig = await getSiteCardConfig();
       const dateConstraints = await EcommerceService.getPublicDateConstraints();
+      logPerf('/api/public/operational-status', startedAt, { date: queryDate || null });
       return reply.send({ ...status, sitePaymentMethodsEnabled, dateConstraints, cardGatewayConfigured: cardConfig.configured });
     } catch (error) {
       server.log.error(error);
+      logPerf('/api/public/operational-status', startedAt, { error: true });
       return reply.status(500).send({
         isOpen: false,
         reason: 'SITE_DISABLED',
@@ -223,13 +312,23 @@ export async function publicRoutes(server: FastifyInstance) {
    * GET /api/public/tickets
    * Lista todos os ingressos disponíveis para venda
    */
-  server.get<{ Querystring: { date?: string } }>('/api/public/tickets', async (request, reply) => {
+  server.get<{ Querystring: { date?: string; compact?: string } }>('/api/public/tickets', async (request, reply) => {
+    const startedAt = nowMs();
     try {
+      setNoStore(reply);
       const queryDate = request.query?.date ? String(request.query.date).trim() : '';
-      const tickets = await EcommerceService.listAvailableTickets(queryDate || undefined);
+      const compactRaw = String(request.query?.compact || '').trim().toLowerCase();
+      const compact = compactRaw === '1' || compactRaw === 'true' || compactRaw === 'yes';
+      const tickets = await EcommerceService.listAvailableTickets(queryDate || undefined, { compact });
+      logPerf('/api/public/tickets', startedAt, {
+        date: queryDate || null,
+        compact,
+        count: Array.isArray(tickets) ? tickets.length : 0,
+      });
       return reply.send(tickets);
     } catch (error) {
       server.log.error(error);
+      logPerf('/api/public/tickets', startedAt, { error: true });
       return reply.status(500).send({ 
         error: 'Erro ao listar ingressos',
         message: error instanceof Error ? error.message : 'Erro desconhecido'

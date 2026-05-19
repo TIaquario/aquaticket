@@ -1,8 +1,27 @@
-import { Ticket, TicketBatch } from '@prisma/client';
-
 export type SalesChannelType = 'PDV' | 'SITE';
 
-type TicketWithBatches = Ticket & { TicketBatch?: TicketBatch[] };
+type TicketBatchLite = {
+  id: string;
+  name: string;
+  isActive: boolean;
+  price: number;
+  salesChannel: 'PDV' | 'SITE' | 'BOTH';
+  startsAt: Date;
+  endsAt: Date | null;
+  priority: number;
+};
+
+type TicketWithBatches = {
+  id: string;
+  name: string;
+  price: number;
+  isActive: boolean;
+  allowPdv: boolean;
+  allowSite: boolean;
+  saleStartAt: Date | null;
+  saleEndAt: Date | null;
+  TicketBatch?: TicketBatchLite[];
+};
 
 export interface ResolvedTicketPrice {
   unitPrice: number;

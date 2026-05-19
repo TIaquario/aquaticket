@@ -112,6 +112,14 @@ interface OperationalSettingsInput {
     siteCardTerminalId?: string;
     siteCardApiKey?: string;
     siteCardWebhookSecret?: string;
+    siteCardAcquirer?: string;
+    siteCardEnvironment?: string;
+    siteCardAuthorization?: string;
+    siteCardEncryptionKey?: string;
+    siteCardAntifraudDisablePassword?: string;
+    siteCardEnableAntifraud?: boolean;
+    siteCardRequireBrandCollection?: boolean;
+    siteCardEnableDebit?: boolean;
     enableTimeSlots?: boolean;
     slotDurationMinutes?: number;
     slotCapacity?: number;
@@ -488,6 +496,38 @@ export class SettingsService {
       ALTER TABLE "OperationalSettings"
       ADD COLUMN IF NOT EXISTS site_card_webhook_secret TEXT NOT NULL DEFAULT ''
     `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS site_card_acquirer TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS site_card_environment TEXT NOT NULL DEFAULT 'PRODUCAO'
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS site_card_authorization TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS site_card_encryption_key TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS site_card_antifraud_disable_password TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS site_card_enable_antifraud BOOLEAN NOT NULL DEFAULT false
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS site_card_require_brand_collection BOOLEAN NOT NULL DEFAULT false
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS site_card_enable_debit BOOLEAN NOT NULL DEFAULT false
+    `);
   }
   /**
    * Buscar configurações da empresa
@@ -697,9 +737,17 @@ export class SettingsService {
       site_card_terminal_id: unknown;
       site_card_api_key: unknown;
       site_card_webhook_secret: unknown;
+      site_card_acquirer: unknown;
+      site_card_environment: unknown;
+      site_card_authorization: unknown;
+      site_card_encryption_key: unknown;
+      site_card_antifraud_disable_password: unknown;
+      site_card_enable_antifraud: unknown;
+      site_card_require_brand_collection: unknown;
+      site_card_enable_debit: unknown;
     }>>(
-      `SELECT blocked_dates_pdv, blocked_dates_site, pdv_payment_methods_enabled, site_payment_methods_enabled, pdv_print_mode, pdv_receipt_copies, pdv_ticket_copies, pdv_pix_receipt_copies, pdv_tef_receipt_copies, pdv_allow_single_electronic_copy, pdv_receipt_font_size, pdv_tef_receipt_compact, pdv_ticket_separate_jobs, tef_sitef_ip, tef_sitef_codigo_loja, tef_sitef_terminal, tef_sitef_parametros_adicionais, tef_clisitef_dll_path, smart_tef_api_base_url, smart_tef_api_token, smart_tef_timeout_ms, smart_tef_target_mode, smart_tef_target_value, plugpag_bridge_base_url, plugpag_bridge_timeout_ms, pix_mode, pix_provider, pix_webhook_secret, bradesco_pix_base_url, bradesco_pix_oauth_url, bradesco_pix_client_id, bradesco_pix_client_secret, bradesco_pix_key, bradesco_pix_scope, bradesco_pix_development_key, bradesco_pix_cert_path, bradesco_pix_key_path, bradesco_pix_pfx_path, bradesco_pix_pfx_passphrase, bradesco_pix_timeout_ms, public_site_base_url, public_api_base_url, oauth_google_client_id, oauth_google_client_secret, oauth_facebook_client_id, oauth_facebook_client_secret, oauth_apple_client_id, oauth_apple_client_secret, site_card_provider, site_card_api_base_url, site_card_merchant_id, site_card_terminal_id, site_card_api_key, site_card_webhook_secret
-       FROM "OperationalSettings" WHERE id = $1 LIMIT 1`,
+      `SELECT blocked_dates_pdv, blocked_dates_site, pdv_payment_methods_enabled, site_payment_methods_enabled, pdv_print_mode, pdv_receipt_copies, pdv_ticket_copies, pdv_pix_receipt_copies, pdv_tef_receipt_copies, pdv_allow_single_electronic_copy, pdv_receipt_font_size, pdv_tef_receipt_compact, pdv_ticket_separate_jobs, tef_sitef_ip, tef_sitef_codigo_loja, tef_sitef_terminal, tef_sitef_parametros_adicionais, tef_clisitef_dll_path, smart_tef_api_base_url, smart_tef_api_token, smart_tef_timeout_ms, smart_tef_target_mode, smart_tef_target_value, plugpag_bridge_base_url, plugpag_bridge_timeout_ms, pix_mode, pix_provider, pix_webhook_secret, bradesco_pix_base_url, bradesco_pix_oauth_url, bradesco_pix_client_id, bradesco_pix_client_secret, bradesco_pix_key, bradesco_pix_scope, bradesco_pix_development_key, bradesco_pix_cert_path, bradesco_pix_key_path, bradesco_pix_pfx_path, bradesco_pix_pfx_passphrase, bradesco_pix_timeout_ms, public_site_base_url, public_api_base_url, oauth_google_client_id, oauth_google_client_secret, oauth_facebook_client_id, oauth_facebook_client_secret, oauth_apple_client_id, oauth_apple_client_secret, site_card_provider, site_card_api_base_url, site_card_merchant_id, site_card_terminal_id, site_card_api_key, site_card_webhook_secret, site_card_acquirer, site_card_environment, site_card_authorization, site_card_encryption_key, site_card_antifraud_disable_password, site_card_enable_antifraud, site_card_require_brand_collection, site_card_enable_debit
+        FROM "OperationalSettings" WHERE id = $1 LIMIT 1`,
       settings.id
     );
     const blocked = blockedRows[0] || {
@@ -757,6 +805,14 @@ export class SettingsService {
       site_card_terminal_id: '',
       site_card_api_key: '',
       site_card_webhook_secret: '',
+      site_card_acquirer: '',
+      site_card_environment: 'PRODUCAO',
+      site_card_authorization: '',
+      site_card_encryption_key: '',
+      site_card_antifraud_disable_password: '',
+      site_card_enable_antifraud: false,
+      site_card_require_brand_collection: false,
+      site_card_enable_debit: false,
     };
 
     return {
@@ -817,6 +873,16 @@ export class SettingsService {
       siteCardTerminalId: String(blocked.site_card_terminal_id || ''),
       siteCardApiKey: String(blocked.site_card_api_key || ''),
       siteCardWebhookSecret: String(blocked.site_card_webhook_secret || ''),
+      siteCardAcquirer: String(blocked.site_card_acquirer || ''),
+      siteCardEnvironment: String(blocked.site_card_environment || 'PRODUCAO'),
+      siteCardAuthorization: String(blocked.site_card_authorization || ''),
+      siteCardEncryptionKey: String(blocked.site_card_encryption_key || ''),
+      siteCardAntifraudDisablePassword: String(blocked.site_card_antifraud_disable_password || ''),
+      siteCardEnableAntifraud: blocked.site_card_enable_antifraud === true || String(blocked.site_card_enable_antifraud).toLowerCase() === 'true',
+      siteCardRequireBrandCollection:
+        blocked.site_card_require_brand_collection === true ||
+        String(blocked.site_card_require_brand_collection).toLowerCase() === 'true',
+      siteCardEnableDebit: blocked.site_card_enable_debit === true || String(blocked.site_card_enable_debit).toLowerCase() === 'true',
     };
   }
 
@@ -887,6 +953,14 @@ export class SettingsService {
       siteCardTerminalId: _siteCardTerminalId,
       siteCardApiKey: _siteCardApiKey,
       siteCardWebhookSecret: _siteCardWebhookSecret,
+      siteCardAcquirer: _siteCardAcquirer,
+      siteCardEnvironment: _siteCardEnvironment,
+      siteCardAuthorization: _siteCardAuthorization,
+      siteCardEncryptionKey: _siteCardEncryptionKey,
+      siteCardAntifraudDisablePassword: _siteCardAntifraudDisablePassword,
+      siteCardEnableAntifraud: _siteCardEnableAntifraud,
+      siteCardRequireBrandCollection: _siteCardRequireBrandCollection,
+      siteCardEnableDebit: _siteCardEnableDebit,
       ...operationalBaseData
     } = data;
     const normalizedOpenDays = SettingsService.normalizeWeekDays(data.openWeekDays);
@@ -980,6 +1054,25 @@ export class SettingsService {
     const normalizedSiteCardTerminalId = SettingsService.normalizeOptionalText(data.siteCardTerminalId, 512);
     const normalizedSiteCardApiKey = SettingsService.normalizeOptionalText(data.siteCardApiKey, 2048);
     const normalizedSiteCardWebhookSecret = SettingsService.normalizeOptionalText(data.siteCardWebhookSecret, 1024);
+    const normalizedSiteCardAcquirer = SettingsService.normalizeOptionalText(data.siteCardAcquirer, 128);
+    const normalizedSiteCardEnvironment = SettingsService.normalizeOptionalText(
+      String(data.siteCardEnvironment || '').trim().toUpperCase() || 'PRODUCAO',
+      32
+    );
+    const normalizedSiteCardAuthorization = SettingsService.normalizeOptionalText(data.siteCardAuthorization, 2048);
+    const normalizedSiteCardEncryptionKey = SettingsService.normalizeOptionalText(data.siteCardEncryptionKey, 8192);
+    const normalizedSiteCardAntifraudDisablePassword = SettingsService.normalizeOptionalText(
+      data.siteCardAntifraudDisablePassword,
+      256
+    );
+    const normalizedSiteCardEnableAntifraud =
+      data.siteCardEnableAntifraud === undefined ? undefined : Boolean(data.siteCardEnableAntifraud);
+    const normalizedSiteCardRequireBrandCollection =
+      data.siteCardRequireBrandCollection === undefined
+        ? undefined
+        : Boolean(data.siteCardRequireBrandCollection);
+    const normalizedSiteCardEnableDebit =
+      data.siteCardEnableDebit === undefined ? undefined : Boolean(data.siteCardEnableDebit);
     
     const saved = await prisma.operationalSettings.upsert({
       where: { id: existing?.id || '' },
@@ -1128,8 +1221,16 @@ export class SettingsService {
            site_card_merchant_id = $26::text,
            site_card_terminal_id = $27::text,
            site_card_api_key = $28::text,
-           site_card_webhook_secret = $29::text
-       WHERE id = $30`,
+           site_card_webhook_secret = $29::text,
+           site_card_acquirer = $30::text,
+           site_card_environment = $31::text,
+           site_card_authorization = $32::text,
+           site_card_encryption_key = $33::text,
+           site_card_antifraud_disable_password = $34::text,
+           site_card_enable_antifraud = $35::boolean,
+           site_card_require_brand_collection = $36::boolean,
+           site_card_enable_debit = $37::boolean
+       WHERE id = $38`,
       normalizedPixMode,
       normalizedPixProvider || 'mock',
       normalizedPixWebhookSecret ?? '',
@@ -1159,6 +1260,14 @@ export class SettingsService {
       normalizedSiteCardTerminalId ?? '',
       normalizedSiteCardApiKey ?? '',
       normalizedSiteCardWebhookSecret ?? '',
+      normalizedSiteCardAcquirer ?? '',
+      normalizedSiteCardEnvironment ?? 'PRODUCAO',
+      normalizedSiteCardAuthorization ?? '',
+      normalizedSiteCardEncryptionKey ?? '',
+      normalizedSiteCardAntifraudDisablePassword ?? '',
+      normalizedSiteCardEnableAntifraud ?? false,
+      normalizedSiteCardRequireBrandCollection ?? false,
+      normalizedSiteCardEnableDebit ?? false,
       saved.id
     );
 

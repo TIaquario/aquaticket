@@ -38,6 +38,11 @@ interface PurchaseResponse {
 }
 
 export class EcommerceService {
+  private static publicTicketsCache = new Map<
+    string,
+    { expiresAt: number; payload: Array<Record<string, unknown>> }
+  >();
+
   private redis: Redis;
   private accessControl: AccessControlEngine;
   private rateLimitCache: Map<string, { count: number; resetAt: number }>;
@@ -417,8 +422,21 @@ export class EcommerceService {
     });
   }
 
-  static async listAvailableTickets(visitDateRaw?: string | null) {
+  static async listAvailableTickets(
+    visitDateRaw?: string | null,
+    options?: { compact?: boolean }
+  ) {
+    const startedAt = Date.now();
     let referenceDate = new Date();
+    const cacheMsRaw = Number(process.env.PUBLIC_TICKETS_CACHE_MS || '4000');
+    const cacheMs = Number.isFinite(cacheMsRaw) && cacheMsRaw >= 0 ? cacheMsRaw : 4000;
+    const dateKey = visitDateRaw && String(visitDateRaw).trim() ? String(visitDateRaw).trim() : '__NOW__';
+    const cacheKey = `tickets:${dateKey}`;
+    const cached = EcommerceService.publicTicketsCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.payload as Array<Record<string, unknown>>;
+    }
+
     if (visitDateRaw && String(visitDateRaw).trim()) {
       const raw = String(visitDateRaw).trim();
       const [year, month, day] = raw.split('-').map((v) => Number(v));
@@ -440,20 +458,84 @@ export class EcommerceService {
         OR: [{ saleStartAt: null }, { saleStartAt: { lte: referenceDate } }],
         AND: [{ OR: [{ saleEndAt: null }, { saleEndAt: { gte: referenceDate } }] }],
       },
-      include: { TicketBatch: true },
+      select: {
+        id: true,
+        name: true,
+        category: true,
+        imageUrl: true,
+        imageFit: true,
+        description: true,
+        stock: true,
+        ticketsPerUnit: true,
+        minPerOrder: true,
+        maxPerOrder: true,
+        price: true,
+        isActive: true,
+        allowPdv: true,
+        allowSite: true,
+        saleStartAt: true,
+        saleEndAt: true,
+        TicketBatch: {
+          select: {
+            id: true,
+            name: true,
+            isActive: true,
+            salesChannel: true,
+            startsAt: true,
+            endsAt: true,
+            priority: true,
+            price: true,
+          },
+        },
+      },
       orderBy: { name: 'asc' },
     });
 
-    return tickets.map((ticket) => {
+    const compact = options?.compact === true;
+    const payload = tickets.map((ticket) => {
       const pricing = TicketPricingService.resolvePrice(ticket, 'SITE', referenceDate);
       return {
-        ...ticket,
+        id: ticket.id,
+        name: ticket.name,
+        category: ticket.category,
+        imageUrl: compact ? null : (ticket.imageUrl ? String(ticket.imageUrl).trim() : null),
+        imageFit: ticket.imageFit,
+        description: ticket.description
+          ? String(ticket.description).slice(0, compact ? 220 : 600)
+          : null,
+        stock: ticket.stock,
+        ticketsPerUnit: ticket.ticketsPerUnit,
+        minPerOrder: ticket.minPerOrder,
+        maxPerOrder: ticket.maxPerOrder,
         price: pricing.unitPrice,
         basePrice: ticket.price,
         activeBatchId: pricing.batchId,
         activeBatchName: pricing.batchName,
       };
     });
+    EcommerceService.publicTicketsCache.set(cacheKey, {
+      expiresAt: Date.now() + cacheMs,
+      payload: payload as Array<Record<string, unknown>>,
+    });
+    if (EcommerceService.publicTicketsCache.size > 25) {
+      const keys = Array.from(EcommerceService.publicTicketsCache.keys());
+      EcommerceService.publicTicketsCache.delete(keys[0]);
+    }
+
+    if (process.env.PUBLIC_PERF_LOG === '1') {
+      console.info(
+        '[PUBLIC_TICKETS_PERF]',
+        JSON.stringify({
+          cacheMs,
+          dateKey,
+          compact,
+          count: payload.length,
+          durationMs: Date.now() - startedAt,
+        })
+      );
+    }
+
+    return payload;
   }
 
   static async getTicketDetails(id: string) {

@@ -648,6 +648,8 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
         },
         headers: {
           'x-api-key': API_KEY,
+          'Cache-Control': 'no-cache',
+          Pragma: 'no-cache',
         },
       });
       setTickets(response.data);
