@@ -82,6 +82,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [filterDate, setFilterDate] = useState<string>(getTodayDateInput());
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [reimprimindo, setReimprimindo] = useState<string | null>(null);
   const [ticketsToPrint, setTicketsToPrint] = useState<{ name: string; qrToken: string; unitPrice?: number }[]>([]);
   const [orderIdToPrint, setOrderIdToPrint] = useState<string>('');
@@ -97,6 +98,8 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
   const [cancelFlow, setCancelFlow] = useState<CancelFlowState | null>(null);
   const [cancelProtocols, setCancelProtocols] = useState<Record<string, string>>({});
   const printModalRef = useRef<PrintModalRef>(null);
+  const cacheByDateRef = useRef<Map<string, { orders: Order[]; protocols: Record<string, string> }>>(new Map());
+  const fetchAbortRef = useRef<AbortController | null>(null);
 
   const getStepVisual = (status: CancelStepStatus) => {
     if (status === 'done') {
@@ -143,6 +146,15 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
   }, [filterDate]);
 
   useEffect(() => {
+    return () => {
+      if (fetchAbortRef.current) {
+        fetchAbortRef.current.abort();
+        fetchAbortRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     const loadPrintSettings = async () => {
       if (!token) return;
       try {
@@ -164,10 +176,62 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
     loadPrintSettings();
   }, [token]);
 
+  const loadCancelProtocols = async (
+    mappedOrders: Order[],
+    authToken: string,
+    signal?: AbortSignal
+  ): Promise<Record<string, string>> => {
+    const ordersWithCancellation = mappedOrders.filter((order) => hasCancellationReceipt(order));
+    if (!ordersWithCancellation.length) return {};
+
+    const protocolEntries = await Promise.all(
+      ordersWithCancellation.map(async (order) => {
+        try {
+          const receiptResp = await fetch(`${API_BASE_URL}/orders/${order.id}/cancel-receipt`, {
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+            },
+            signal,
+          });
+          const receiptData = (await receiptResp.json().catch(() => ({}))) as CancelReceiptResponse;
+          if (!receiptResp.ok || !receiptData.protocol) return null;
+          return [order.id, String(receiptData.protocol)] as const;
+        } catch {
+          return null;
+        }
+      })
+    );
+
+    const nextProtocols: Record<string, string> = {};
+    protocolEntries.forEach((entry) => {
+      if (!entry) return;
+      nextProtocols[entry[0]] = entry[1];
+    });
+    return nextProtocols;
+  };
+
   const carregarPedidos = async (targetDate?: string) => {
+    if (!token) return;
     try {
-      setLoading(true);
       const effectiveDate = (targetDate || filterDate || '').trim();
+      const cacheKey = effectiveDate || getTodayDateInput();
+      const cached = cacheByDateRef.current.get(cacheKey);
+
+      if (cached) {
+        setOrders(cached.orders);
+        setCancelProtocols(cached.protocols);
+        setLoading(false);
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+
+      if (fetchAbortRef.current) {
+        fetchAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      fetchAbortRef.current = controller;
+
       const query = new URLSearchParams({
         limit: '60',
         all: 'true',
@@ -177,6 +241,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
         headers: {
           'Authorization': `Bearer ${token}`,
         },
+        signal: controller.signal,
       });
 
       if (!response.ok) {
@@ -184,47 +249,22 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
       }
 
       const data = await response.json();
-      
-      // Mapear para garantir compatibilidade com PascalCase
       const mappedOrders = (Array.isArray(data) ? data : []).map(normalizeOrder);
-      
+
       setOrders(mappedOrders);
       setLoading(false);
+      setRefreshing(false);
 
-      const ordersWithCancellation = mappedOrders.filter((order) => hasCancellationReceipt(order));
-      if (!ordersWithCancellation.length) {
-        setCancelProtocols({});
-        return;
-      }
-
-      const protocolEntries = await Promise.all(
-        ordersWithCancellation.map(async (order) => {
-          try {
-            const receiptResp = await fetch(`${API_BASE_URL}/orders/${order.id}/cancel-receipt`, {
-              headers: {
-                Authorization: `Bearer ${token}`,
-              },
-            });
-            const receiptData = (await receiptResp.json().catch(() => ({}))) as CancelReceiptResponse;
-            if (!receiptResp.ok || !receiptData.protocol) return null;
-            return [order.id, String(receiptData.protocol)] as const;
-          } catch {
-            return null;
-          }
-        })
-      );
-
-      const nextProtocols: Record<string, string> = {};
-      protocolEntries.forEach((entry) => {
-        if (!entry) return;
-        nextProtocols[entry[0]] = entry[1];
-      });
+      const nextProtocols = await loadCancelProtocols(mappedOrders, token, controller.signal);
       setCancelProtocols(nextProtocols);
+      cacheByDateRef.current.set(cacheKey, { orders: mappedOrders, protocols: nextProtocols });
     } catch (error) {
+      if ((error as Error)?.name === 'AbortError') return;
       console.error('Erro ao carregar pedidos:', error);
       alert('Erro ao carregar últimas vendas');
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -832,9 +872,9 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
                 type="button"
                 className="btn-reload-day"
                 onClick={() => carregarPedidos(filterDate)}
-                disabled={loading}
+                disabled={loading || refreshing}
               >
-                {loading ? 'Atualizando...' : 'Atualizar'}
+                {loading || refreshing ? 'Atualizando...' : 'Atualizar'}
               </button>
             </div>
             <button className="close-btn" onClick={onClose}>
@@ -852,6 +892,11 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
                   Exibindo dia {filterDate ? new Date(`${filterDate}T00:00:00`).toLocaleDateString('pt-BR') : 'atual'}.
                 </span>
               </div>
+              {refreshing ? (
+                <div className="mt-2 text-xs font-semibold uppercase tracking-[0.08em] text-cyan-700">
+                  Atualizando em segundo plano...
+                </div>
+              ) : null}
               <div className="ultimas-vendas-summary-grid">
                 <div className="ultimas-vendas-summary-card">
                   <span className="ultimas-vendas-summary-label">Pagas</span>
