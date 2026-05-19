@@ -39,9 +39,34 @@ const getTodayLocalDate = () => {
   return `${yyyy}-${mm}-${dd}`;
 };
 
+const CART_STORAGE_KEY = '@Ticket:public:cart';
+const VISIT_DATE_STORAGE_KEY = '@Ticket:public:visitDate';
+
+const loadStoredCart = (): CartItem[] => {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(CART_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item) => item && typeof item === 'object' && typeof item.id === 'string' && Number(item.quantity) > 0)
+      .map((item) => ({ ...item, quantity: Number(item.quantity) })) as CartItem[];
+  } catch {
+    return [];
+  }
+};
+
+const loadStoredVisitDate = (): string => {
+  if (typeof window === 'undefined') return getTodayLocalDate();
+  const raw = String(localStorage.getItem(VISIT_DATE_STORAGE_KEY) || '').trim();
+  if (!raw) return getTodayLocalDate();
+  return raw;
+};
+
 function App() {
-  const [cart, setCart] = useState<CartItem[]>([]);
-  const [visitDate, setVisitDate] = useState<string>(getTodayLocalDate());
+  const [cart, setCart] = useState<CartItem[]>(() => loadStoredCart());
+  const [visitDate, setVisitDate] = useState<string>(() => loadStoredVisitDate());
   const [publicTheme, setPublicTheme] = useState<PublicSiteTheme>(getCurrentPublicTheme());
   const [themeReady, setThemeReady] = useState(false);
   const cartRef = useRef<CartItem[]>([]);
@@ -49,6 +74,22 @@ function App() {
   useEffect(() => {
     cartRef.current = cart;
   }, [cart]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+    } catch {
+      // noop
+    }
+  }, [cart]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(VISIT_DATE_STORAGE_KEY, visitDate);
+    } catch {
+      // noop
+    }
+  }, [visitDate]);
 
   useEffect(() => {
     let mounted = true;

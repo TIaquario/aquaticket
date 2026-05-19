@@ -925,6 +925,7 @@ export async function publicRoutes(server: FastifyInstance) {
               fiscalData: {
                 ...fiscal,
                 paymentTransactionId: paymentResponse.transactionId,
+                transactionId: paymentResponse.transactionId,
                 providerTransactionId: paymentResponse.providerTransactionId || null,
                 paymentStatus: paymentResponse.status,
                 qrCode: paymentResponse.qrCode || null,
@@ -1109,14 +1110,21 @@ export async function publicRoutes(server: FastifyInstance) {
         return reply.status(404).send({ error: 'Pedido não encontrado' });
       }
 
-      const pixTx = (order.Order?.Transaction || []).find((tx) => String(tx.paymentMethod || '').toUpperCase() === 'PIX');
+      const pixTransactions = (order.Order?.Transaction || [])
+        .filter((tx) => String(tx.paymentMethod || '').toUpperCase() === 'PIX')
+        .sort(
+          (a, b) =>
+            new Date((b as any).createdAt || 0).getTime() -
+            new Date((a as any).createdAt || 0).getTime()
+        );
+      const approvedPixTx = pixTransactions.find((tx) => String(tx.status || '').toUpperCase() === 'APPROVED');
+      const pixTx = approvedPixTx || pixTransactions[0];
       const fiscalData =
         pixTx?.fiscalData && typeof pixTx.fiscalData === 'object' && !Array.isArray(pixTx.fiscalData)
           ? (pixTx.fiscalData as Record<string, unknown>)
           : {};
-      const paymentTransactionId = String(
-        fiscalData.paymentTransactionId || fiscalData.transactionId || pixTx?.id || ''
-      ).trim();
+      const paymentTransactionId = String(fiscalData.paymentTransactionId || '').trim();
+      const fiscalTransactionId = String(fiscalData.transactionId || '').trim();
       const providerTransactionId = String(fiscalData.providerTransactionId || '').trim();
       const qrCodeRaw = String(fiscalData.qrCode || '').trim();
       const providerTxidFromQr = (() => {
@@ -1136,25 +1144,103 @@ export async function publicRoutes(server: FastifyInstance) {
 
       if (
         String(order.Order?.status || '').toUpperCase() === 'PENDING' &&
-        (paymentTransactionId || providerTransactionId || providerTxidFromQr)
+        (paymentTransactionId || fiscalTransactionId || providerTransactionId || providerTxidFromQr)
       ) {
         try {
-          const primaryTransactionRef = paymentTransactionId || providerTransactionId || providerTxidFromQr;
-          const paymentQuery = await publicPaymentService.queryPayment(primaryTransactionRef);
-          latestPaymentStatus = String(paymentQuery.status || '').toUpperCase();
-          paymentMessage = paymentQuery.message || null;
+          const refsFromAllPixTransactions = pixTransactions
+            .flatMap((tx) => {
+              const txFiscal =
+                tx?.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+                  ? (tx.fiscalData as Record<string, unknown>)
+                  : {};
+              const txPaymentId = String(txFiscal.paymentTransactionId || '').trim();
+              const txFiscalTransactionId = String(txFiscal.transactionId || '').trim();
+              const txProviderId = String(txFiscal.providerTransactionId || '').trim();
+              const txQrRaw = String(txFiscal.qrCode || '').trim();
+              const txProviderFromQr = (() => {
+                if (!txQrRaw) return '';
+                const marker = '/qr/v2/';
+                const index = txQrRaw.indexOf(marker);
+                if (index < 0) return '';
+                const start = index + marker.length;
+                const rest = txQrRaw.slice(start);
+                const endByField = rest.indexOf('5204');
+                const candidate = (endByField >= 0 ? rest.slice(0, endByField) : rest).trim();
+                return candidate.replace(/[^a-zA-Z0-9]/g, '').slice(0, 35);
+              })();
+              return [txPaymentId, txFiscalTransactionId, txProviderId, txProviderFromQr].filter(Boolean);
+            })
+            .filter((ref, index, arr) => arr.indexOf(ref) === index);
 
-          const providerRefs = [providerTransactionId, providerTxidFromQr]
+          const isLikelyProviderTxid = (value: string) => /^[a-zA-Z0-9]{26,35}$/.test(value);
+          const isLikelyInternalPixId = (value: string) => /^pix_[a-zA-Z0-9]{26,35}$/.test(value);
+          const isSafePixQueryRef = (value: string) => isLikelyProviderTxid(value) || isLikelyInternalPixId(value);
+          const isInvalidTxidError = (message: string) => {
+            const normalized = String(message || '').toUpperCase();
+            return (
+              normalized.includes('CONSULTAR.TXID') ||
+              normalized.includes('COBRANCA INVALIDA') ||
+              normalized.includes('COBRANÇA INVÁLIDA') ||
+              normalized.includes('NAO RESPEITA O SCHEMA') ||
+              normalized.includes('NÃO RESPEITA O SCHEMA')
+            );
+          };
+
+          const queryRefs = [
+            paymentTransactionId,
+            fiscalTransactionId,
+            providerTransactionId,
+            providerTxidFromQr,
+            ...refsFromAllPixTransactions,
+          ]
             .filter(Boolean)
+            .map((ref) => String(ref).trim())
             .filter((ref, index, arr) => arr.indexOf(ref) === index)
-            .filter((ref) => ref !== primaryTransactionRef);
-          for (const ref of providerRefs) {
-            if (latestPaymentStatus === PaymentStatus.APPROVED) break;
-            const providerQuery = await publicPaymentService.queryPayment(ref);
-            const providerStatus = String(providerQuery.status || '').toUpperCase();
-            if (providerStatus === PaymentStatus.APPROVED) {
-              latestPaymentStatus = providerStatus;
-              paymentMessage = providerQuery.message || paymentMessage;
+            .filter((ref) => isSafePixQueryRef(ref))
+            .filter((ref, index, arr) => arr.indexOf(ref) === index);
+
+          const isNotFoundQueryMessage = (message: string) =>
+            message.includes('TRANSACAO NAO ENCONTRADA') ||
+            message.includes('TRANSAÇÃO NAO ENCONTRADA') ||
+            message.includes('TRANSAÇÃO NÃO ENCONTRADA') ||
+            message.includes('TXID INFORMADO');
+
+          for (const ref of queryRefs) {
+            try {
+              const paymentQuery = await publicPaymentService.queryPayment(ref);
+              const status = String(paymentQuery.status || '').toUpperCase();
+              const normalizedMessage = String(paymentQuery.message || '').trim();
+              const normalizedMessageUpper = normalizedMessage.toUpperCase();
+              const notFoundByProvider = isNotFoundQueryMessage(normalizedMessageUpper);
+
+              if (status === PaymentStatus.APPROVED) {
+                latestPaymentStatus = status;
+                paymentMessage = normalizedMessage || paymentMessage;
+                break;
+              }
+
+              if (status === PaymentStatus.PENDING) {
+                if (!latestPaymentStatus || latestPaymentStatus === PaymentStatus.ERROR) {
+                  latestPaymentStatus = status;
+                }
+                if (normalizedMessage && !notFoundByProvider) {
+                  paymentMessage = normalizedMessage;
+                }
+                continue;
+              }
+
+              if (!latestPaymentStatus && status !== PaymentStatus.ERROR) {
+                latestPaymentStatus = status;
+              }
+              if (normalizedMessage && !notFoundByProvider) {
+                paymentMessage = normalizedMessage;
+              }
+            } catch (queryErr) {
+              const message = (queryErr as Error)?.message || '';
+              if (!isInvalidTxidError(message)) {
+                server.log.warn({ orderId: id, ref, queryErr }, 'Falha ao consultar referencia PIX durante polling publico');
+              }
+              continue;
             }
           }
 
@@ -1166,7 +1252,14 @@ export async function publicRoutes(server: FastifyInstance) {
           }
 
           if (latestPaymentStatus !== PaymentStatus.APPROVED) {
-            const refsToCheck = [paymentTransactionId, providerTransactionId].filter(Boolean);
+            const refsToCheck = [
+              paymentTransactionId,
+              providerTransactionId,
+              providerTxidFromQr,
+              ...refsFromAllPixTransactions,
+            ]
+              .filter(Boolean)
+              .filter((ref, index, arr) => arr.indexOf(ref) === index);
             for (const ref of refsToCheck) {
               const orchestrated = await publicPaymentService.getOrchestratedPayment(ref);
               const orchestratedStatus = String(orchestrated?.providerStatus || '').toUpperCase();
@@ -1272,7 +1365,7 @@ export async function publicRoutes(server: FastifyInstance) {
                 payment: {
                   method: 'PIX',
                   status: PaymentStatus.APPROVED,
-                  transactionId: paymentTransactionId,
+                  transactionId: paymentTransactionId || fiscalTransactionId || null,
                   pending: false,
                 },
               });
@@ -1293,7 +1386,7 @@ export async function publicRoutes(server: FastifyInstance) {
             ? {
                 method: 'PIX',
                 status: latestPaymentStatus || String(fiscalData.paymentStatus || 'PENDING').toUpperCase(),
-                transactionId: paymentTransactionId || null,
+                transactionId: paymentTransactionId || fiscalTransactionId || null,
                 qrCode: fiscalData.qrCode || null,
                 qrCodeBase64: fiscalData.qrCodeBase64 || null,
                 expiresAt: fiscalData.expiresAt || null,

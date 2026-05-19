@@ -38,7 +38,7 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
 
   useEffect(() => {
     if (!isAuthenticated) {
-      navigate('/login');
+      navigate('/login?redirectTo=%2Fcheckout', { replace: true });
     }
   }, [isAuthenticated, navigate]);
 

@@ -810,7 +810,16 @@ const corsOriginHandler = (origin: string | undefined, callback: (err: Error | n
 server.register(cors, {
   origin: corsOriginHandler,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'x-api-key', 'x-idempotency-key'],
+  allowedHeaders: [
+    'Content-Type',
+    'Authorization',
+    'x-api-key',
+    'x-idempotency-key',
+    'Cache-Control',
+    'Pragma',
+    'Expires',
+    'X-Requested-With',
+  ],
   credentials: true,
 });
 
@@ -4179,10 +4188,18 @@ server.get('/caixa/fechamento/:id', { preHandler: [authenticateToken, requireCas
 
 // GET /orders/recent - Lista pedidos recentes para reimpressão
 server.get('/orders/recent', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
-  const query = request.query as { limit?: string; all?: string; date?: string; startDate?: string; endDate?: string };
+  const query = request.query as {
+    limit?: string;
+    all?: string;
+    date?: string;
+    startDate?: string;
+    endDate?: string;
+    includeOnline?: string;
+  };
   
   try {
-    const limit = query.limit ? parseInt(query.limit) : 20;
+    const rawLimit = query.limit ? parseInt(query.limit) : 20;
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(rawLimit, 5000)) : 20;
     const todayRange = getLocalDayUtcRange(new Date());
     let startUtc = todayRange.startUtc;
     let endUtcExclusive = todayRange.endUtcExclusive;
@@ -4201,9 +4218,150 @@ server.get('/orders/recent', { preHandler: [authenticateToken, requireCashier] }
     }
     
     // Se o usuário for ADMIN e passar ?all=true, lista todos os pedidos
-    const result = request.user!.role === 'ADMIN' && query.all === 'true'
-      ? await ReprintService.getAllRecentOrders(limit, startUtc, endUtcExclusive)
-      : await ReprintService.getRecentOrders(request.user!.userId, limit, startUtc, endUtcExclusive);
+    const includeOnline = query.includeOnline === 'true';
+
+    const reconcilePendingOnlinePixInRange = async () => {
+      try {
+        const pendingOrders = await prisma.order.findMany({
+          where: {
+            status: 'PENDING',
+            createdAt: { gte: startUtc, lt: endUtcExclusive },
+            Transaction: {
+              some: {
+                paymentMethod: 'PIX',
+              },
+            },
+          },
+          include: {
+            Transaction: true,
+          },
+          take: 200,
+          orderBy: { createdAt: 'desc' },
+        });
+
+        for (const pendingOrder of pendingOrders) {
+          const pixTransactions = (pendingOrder.Transaction || []).filter(
+            (tx) => String(tx.paymentMethod || '').toUpperCase() === 'PIX'
+          );
+          if (!pixTransactions.length) continue;
+
+          const hasApprovedTx = pixTransactions.some(
+            (tx) => String(tx.status || '').toUpperCase() === 'APPROVED'
+          );
+
+          let shouldPromoteToPaid = hasApprovedTx;
+          if (!shouldPromoteToPaid) {
+            const refs = pixTransactions
+              .flatMap((tx) => {
+                const fiscal =
+                  tx?.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+                    ? (tx.fiscalData as Record<string, unknown>)
+                    : {};
+                const candidates = [
+                  String(fiscal.paymentTransactionId || '').trim(),
+                  String(fiscal.transactionId || '').trim(),
+                  String(fiscal.providerTransactionId || '').trim(),
+                  String(tx.id || '').trim(),
+                ];
+                return candidates.filter(Boolean);
+              })
+              .filter((value, index, arr) => arr.indexOf(value) === index);
+
+            for (const ref of refs) {
+              try {
+                const orchestrated = await paymentService.getOrchestratedPayment(ref);
+                const lifecycle = String(orchestrated?.lifecycleState || '').toUpperCase();
+                const providerStatus = String(orchestrated?.providerStatus || '').toUpperCase();
+                if (lifecycle === 'CAPTURED' || providerStatus === 'APPROVED') {
+                  shouldPromoteToPaid = true;
+                  break;
+                }
+
+                const queried = await paymentService.queryPayment(ref);
+                const queriedStatus = String(queried?.status || '').toUpperCase();
+                if (queriedStatus === 'APPROVED') {
+                  shouldPromoteToPaid = true;
+                  break;
+                }
+              } catch {
+                // Mantém pendente quando não houver evidência de captura.
+              }
+            }
+          }
+
+          if (!shouldPromoteToPaid) continue;
+
+          await prisma.$transaction(async (txDb) => {
+            const locked = await txDb.order.findUnique({
+              where: { id: pendingOrder.id },
+              include: { Transaction: true },
+            });
+            if (!locked) return;
+            if (String(locked.status || '').toUpperCase() !== 'PENDING') return;
+
+            await txDb.order.update({
+              where: { id: locked.id },
+              data: { status: 'PAID' },
+            });
+
+            for (const txItem of locked.Transaction) {
+              if (String(txItem.paymentMethod || '').toUpperCase() !== 'PIX') continue;
+              const fiscal =
+                txItem?.fiscalData && typeof txItem.fiscalData === 'object' && !Array.isArray(txItem.fiscalData)
+                  ? (txItem.fiscalData as Record<string, unknown>)
+                  : {};
+              await txDb.transaction.update({
+                where: { id: txItem.id },
+                data: {
+                  status: 'APPROVED',
+                  fiscalData: {
+                    ...fiscal,
+                    paymentStatus: 'APPROVED',
+                    approvedAt: String(fiscal.approvedAt || new Date().toISOString()),
+                  } as any,
+                },
+              });
+            }
+          });
+        }
+      } catch (error) {
+        request.log.warn(
+          { error: (error as Error).message },
+          '[orders/recent] falha ao reconciliar pendentes PIX online'
+        );
+      }
+    };
+
+    if (includeOnline || (request.user!.role === 'ADMIN' && query.all === 'true')) {
+      await reconcilePendingOnlinePixInRange();
+    }
+
+    const result =
+      request.user!.role === 'ADMIN' && query.all === 'true'
+        ? await ReprintService.getAllRecentOrders(limit, startUtc, endUtcExclusive)
+        : includeOnline
+          ? await (async () => {
+              // Busca mais amplo e filtra: operador atual OU venda online.
+              // Isso evita depender de um usuário fixo (ex.: ecommerce@aquaticket.com).
+              const broadFetchLimit = Math.max(limit * 20, 2000);
+              const broad = await ReprintService.getAllRecentOrders(broadFetchLimit, startUtc, endUtcExclusive);
+              const filtered = broad.filter((order: any) => {
+                const isOwner = String(order?.userId || '') === String(request.user!.userId || '');
+                const txs = Array.isArray(order?.Transaction) ? order.Transaction : [];
+                const isOnlineByTx = txs.some((tx: any) => {
+                  const fiscal =
+                    tx?.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+                      ? (tx.fiscalData as Record<string, unknown>)
+                      : {};
+                  const source = String(fiscal.source || '').trim().toLowerCase();
+                  const channel = String(fiscal.channel || '').trim().toLowerCase();
+                  return source === 'external_api' || source === 'site_publico' || channel === 'site_publico' || channel === 'ecommerce';
+                });
+                return isOwner || isOnlineByTx;
+              });
+              return filtered.slice(0, limit);
+            })()
+          : await ReprintService.getRecentOrders(request.user!.userId, limit, startUtc, endUtcExclusive);
 
     const normalized = result.map((order: any) => {
       const txs = Array.isArray(order.Transaction) ? order.Transaction : [];

@@ -40,6 +40,37 @@ export class ReprintService {
   }
 
   /**
+   * Lista pedidos recentes para múltiplos usuários (ex.: operador atual + e-commerce)
+   */
+  static async getRecentOrdersByUsers(userIds: string[], limit: number = 20, startDate?: Date, endDate?: Date) {
+    const createdAt = this.buildCreatedAtFilter(startDate, endDate);
+    const normalizedIds = Array.from(new Set((userIds || []).map((id) => String(id || '').trim()).filter(Boolean)));
+    if (!normalizedIds.length) return [];
+
+    return prisma.order.findMany({
+      where: {
+        userId: { in: normalizedIds },
+        status: { in: ['PAID', 'CANCELED'] },
+        ...(createdAt ? { createdAt } : {}),
+      },
+      include: {
+        User: {
+          select: { id: true, name: true, email: true },
+        },
+        OrderItem: {
+          include: {
+            Ticket: true,
+            TicketInstance: true,
+          },
+        },
+        Transaction: true,
+      },
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+    });
+  }
+
+  /**
    * Lista todos os pedidos recentes (ADMIN)
    */
   static async getAllRecentOrders(limit: number = 50, startDate?: Date, endDate?: Date) {

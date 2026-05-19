@@ -202,6 +202,9 @@ export function SuccessPage() {
     const message = String(pendingPayment?.message || '').trim();
     const normalized = message.toUpperCase();
     if (!message) return '';
+    if (normalized.includes('BRADESCO PIX HTTP 404') || normalized.includes('NAOENCONTRADO')) {
+      return '';
+    }
     if (normalized === 'ATIVA' || normalized === 'PENDING' || normalized === 'PROCESSING') return '';
     if (normalized === pendingStatusLabel.toUpperCase()) return '';
     return message;

@@ -49,9 +49,16 @@ export function LoginPage() {
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const getPostLoginRedirect = (): string => {
+    const params = new URLSearchParams(window.location.search);
+    const redirectTo = String(params.get('redirectTo') || '').trim();
+    if (redirectTo.startsWith('/')) return redirectTo;
+    return '/minha-conta';
+  };
 
   const handleSocialLogin = (provider: SocialProvider) => {
-    const redirectTo = encodeURIComponent('/login');
+    const postLoginRedirect = encodeURIComponent(getPostLoginRedirect());
+    const redirectTo = encodeURIComponent(`/login?redirectTo=${postLoginRedirect}`);
     window.location.href = `${API_BASE_URL}/api/public/auth/oauth/${provider}/start?redirectTo=${redirectTo}`;
   };
 
@@ -78,8 +85,9 @@ export function LoginPage() {
       const json = atob(customerEncoded.replace(/-/g, '+').replace(/_/g, '/'));
       const customer = JSON.parse(json);
       completeOAuthSession(token, customer);
-      window.history.replaceState({}, document.title, '/login');
-      navigate('/minha-conta');
+      const destination = getPostLoginRedirect();
+      window.history.replaceState({}, document.title, destination);
+      navigate(destination, { replace: true });
     } catch {
       setError('Nao foi possivel concluir o login social.');
       window.history.replaceState({}, document.title, '/login');
@@ -93,7 +101,7 @@ export function LoginPage() {
 
     try {
       await login(formData.email, formData.password);
-      navigate('/minha-conta');
+      navigate(getPostLoginRedirect(), { replace: true });
     } catch (err: unknown) {
       setError((err as { message?: string })?.message || 'Erro ao fazer login');
     } finally {

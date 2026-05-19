@@ -158,9 +158,11 @@ export class BradescoPixProvider implements IPixProvider {
     }
 
     const providerTransactionIdFromQr = this.extractTxidFromQrCodePayload(qrCodeFromLocation);
+    // Importante: o txid oficial da cobrança vem do create (created.txid).
+    // O valor extraído do payload QR (/qr/v2/...) pode não representar o txid consultável.
     const providerTransactionId = (
-      providerTransactionIdFromQr ||
       providerTransactionIdFromCreate ||
+      providerTransactionIdFromQr ||
       providerTxidCandidate
     ).trim();
     const transactionId = `pix_${providerTransactionId}`;
@@ -215,6 +217,20 @@ export class BradescoPixProvider implements IPixProvider {
       createdAt: new Date(),
     };
 
+    // Blindagem: nunca consultar Bradesco com txid inválido (ex.: ecommerce_<orderId>).
+    // Isso evita HTTP 400 por schema de txid e mantém o polling saudável até achar
+    // a referência bancária correta.
+    if (!/^[a-zA-Z0-9]{26,35}$/.test(providerTransactionId)) {
+      trackedBase.status = PaymentStatus.PENDING;
+      trackedBase.lastMessage = 'Aguardando confirmação do pagamento PIX.';
+      this.transactions.set(trackedBase.id, trackedBase);
+      return {
+        transactionId: trackedBase.id,
+        status: trackedBase.status,
+        message: trackedBase.lastMessage,
+      };
+    }
+
     try {
       const response = await this.requestJson<any>({
         method: 'GET',
@@ -239,6 +255,27 @@ export class BradescoPixProvider implements IPixProvider {
         message,
       };
     } catch (error) {
+      if (error instanceof BradescoHttpError) {
+        const bodyText = String(error.responseBody || '').toLowerCase();
+        const isNotFoundTxid =
+          error.statusCode === 404 &&
+          (bodyText.includes('naoencontrado') ||
+            bodyText.includes('não encontrado') ||
+            bodyText.includes('nao encontrado') ||
+            bodyText.includes('txid'));
+
+        if (isNotFoundTxid) {
+          trackedBase.status = PaymentStatus.PENDING;
+          trackedBase.lastMessage = 'Aguardando confirmação do pagamento PIX.';
+          this.transactions.set(trackedBase.id, trackedBase);
+          return {
+            transactionId: trackedBase.id,
+            status: trackedBase.status,
+            message: trackedBase.lastMessage,
+          };
+        }
+      }
+
       return {
         transactionId: trackedBase.id,
         status: trackedBase.status,

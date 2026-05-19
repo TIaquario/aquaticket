@@ -144,8 +144,17 @@ export function EstornosVendas() {
     if (!token) return;
     setLoading(true);
     try {
-      const query = user?.role === 'ADMIN' ? '?limit=180&all=true' : '?limit=180';
-      const response = await fetch(apiUrl(`/orders/recent${query}`), {
+      const params = new URLSearchParams();
+      params.set('limit', '2000');
+      if (user?.role === 'ADMIN') {
+        params.set('all', 'true');
+      } else {
+        params.set('includeOnline', 'true');
+      }
+      if (startDate) params.set('startDate', startDate);
+      if (endDate) params.set('endDate', endDate);
+
+      const response = await fetch(apiUrl(`/orders/recent?${params.toString()}`), {
         headers: { Authorization: `Bearer ${token}` },
       });
 
@@ -162,7 +171,7 @@ export function EstornosVendas() {
     } finally {
       setLoading(false);
     }
-  }, [token, user?.role, logout]);
+  }, [token, user?.role, logout, startDate, endDate]);
 
   useEffect(() => {
     const now = new Date();
