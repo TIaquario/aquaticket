@@ -15,6 +15,9 @@ interface CustomerOrder {
     id: string;
     status: string;
     total: number;
+    Transaction?: Array<{
+      fiscalData?: unknown;
+    }>;
     OrderItem: Array<{
       quantity: number;
       Ticket: {
@@ -28,6 +31,66 @@ interface CustomerOrder {
     }>;
   };
 }
+
+const parseVisitDateFromOrder = (order: CustomerOrder): string | null => {
+  const txs = order?.Order?.Transaction as Array<{ fiscalData?: unknown }> | undefined;
+  if (!Array.isArray(txs)) return null;
+
+  for (const tx of txs) {
+    const fiscal =
+      tx?.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+        ? (tx.fiscalData as Record<string, unknown>)
+        : null;
+    const metadata =
+      fiscal?.metadata && typeof fiscal.metadata === 'object' && !Array.isArray(fiscal.metadata)
+        ? (fiscal.metadata as Record<string, unknown>)
+        : null;
+    const raw = String(metadata?.visitDate || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  }
+
+  return null;
+};
+
+const onlyDigits = (value: string) => value.replace(/\D/g, '');
+
+const formatCpf = (value: string) => {
+  const digits = onlyDigits(value).slice(0, 11);
+  return digits
+    .replace(/^(\d{3})(\d)/, '$1.$2')
+    .replace(/^(\d{3})\.(\d{3})(\d)/, '$1.$2.$3')
+    .replace(/\.(\d{3})(\d)/, '.$1-$2');
+};
+
+const formatPhoneBr = (value: string) => {
+  const digits = onlyDigits(value).slice(0, 11);
+  if (digits.length <= 10) {
+    return digits
+      .replace(/^(\d{2})(\d)/, '($1) $2')
+      .replace(/(\d{4})(\d)/, '$1-$2');
+  }
+  return digits
+    .replace(/^(\d{2})(\d)/, '($1) $2')
+    .replace(/(\d{5})(\d)/, '$1-$2');
+};
+
+const isValidCpf = (value: string) => {
+  const cpf = onlyDigits(value);
+  if (cpf.length !== 11) return false;
+  if (/^(\d)\1{10}$/.test(cpf)) return false;
+
+  let sum = 0;
+  for (let i = 0; i < 9; i += 1) sum += Number(cpf[i]) * (10 - i);
+  let first = (sum * 10) % 11;
+  if (first === 10) first = 0;
+  if (first !== Number(cpf[9])) return false;
+
+  sum = 0;
+  for (let i = 0; i < 10; i += 1) sum += Number(cpf[i]) * (11 - i);
+  let second = (sum * 10) % 11;
+  if (second === 10) second = 0;
+  return second === Number(cpf[10]);
+};
 
 const isTicketInstanceUsed = (instance: { status?: string; usedCount?: number }) =>
   String(instance.status || '').toUpperCase() === 'USED' || Number(instance.usedCount || 0) > 0;
@@ -68,6 +131,7 @@ export function MyAccountPage() {
     document: '',
   });
   const [uiNotice, setUiNotice] = useState<string>('');
+  const [retryingOrderId, setRetryingOrderId] = useState<string | null>(null);
 
   const filteredOrders = orders.filter((order) => {
     if (periodFilter === 'ALL') return true;
@@ -147,7 +211,7 @@ export function MyAccountPage() {
 
       const response = await axios.get(`${API_BASE_URL}/api/public/orders`, {
         headers: {
-          'x-api-key': API_KEY,
+          ...(API_KEY ? { 'x-api-key': API_KEY } : {}),
           Authorization: `Bearer ${token}`,
         },
       });
@@ -164,10 +228,14 @@ export function MyAccountPage() {
     e.preventDefault();
 
     try {
+      if (formData.document && !isValidCpf(formData.document)) {
+        setUiNotice('CPF inválido. Confira os números informados.');
+        return;
+      }
       await updateProfile({
         name: formData.name,
-        phone: formData.phone,
-        document: formData.document,
+        phone: formatPhoneBr(formData.phone),
+        document: formatCpf(formData.document),
       });
       setEditMode(false);
       setUiNotice('Perfil atualizado com sucesso!');
@@ -194,6 +262,44 @@ export function MyAccountPage() {
         {labels[status] || labels.PENDING}
       </span>
     );
+  };
+
+  const retryPendingPayment = async (orderId: string, paymentMethod?: 'PIX' | 'CREDIT' | 'DEBIT') => {
+    try {
+      setRetryingOrderId(orderId);
+      const API_KEY = import.meta.env.VITE_API_KEY;
+      const token = localStorage.getItem('@AquaTicket:token');
+
+      await axios.post(
+        `${API_BASE_URL}/api/public/orders/${orderId}/retry-payment`,
+        paymentMethod ? { paymentMethod } : {},
+        {
+          headers: {
+            ...(API_KEY ? { 'x-api-key': API_KEY } : {}),
+            Authorization: `Bearer ${token}`,
+          },
+        }
+      );
+
+      setUiNotice(
+        paymentMethod
+          ? `Pagamento reaberto com ${paymentMethod === 'PIX' ? 'PIX' : paymentMethod === 'CREDIT' ? 'cartao de credito' : 'cartao de debito'}.`
+          : 'Pagamento pendente reaberto com sucesso.'
+      );
+      navigate(`/sucesso/${orderId}`);
+    } catch (error: unknown) {
+      const payload =
+        (error as { response?: { data?: { error?: string; details?: string; message?: string } } })?.response?.data;
+      const message =
+        payload?.error ||
+        payload?.details ||
+        payload?.message ||
+        (error as { message?: string })?.message ||
+        'Nao foi possivel reabrir o pagamento pendente.';
+      setUiNotice(message);
+    } finally {
+      setRetryingOrderId(null);
+    }
   };
 
   if (!customer) return null;
@@ -293,8 +399,9 @@ export function MyAccountPage() {
                       type="tel"
                       name="phone"
                       value={formData.phone}
-                      onChange={(e) => setFormData({ ...formData, [e.target.name]: e.target.value })}
+                      onChange={(e) => setFormData({ ...formData, [e.target.name]: formatPhoneBr(e.target.value) })}
                       className="public-input w-full rounded-xl border border-cyan-300/50 bg-white px-3 py-2 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
+                      placeholder="(99) 99999-9999"
                     />
                   </div>
 
@@ -304,9 +411,10 @@ export function MyAccountPage() {
                       type="text"
                       name="document"
                       value={formData.document}
-                      onChange={(e) => setFormData({ ...formData, [e.target.name]: e.target.value })}
+                      onChange={(e) => setFormData({ ...formData, [e.target.name]: formatCpf(e.target.value) })}
                       className="public-input w-full rounded-xl border border-cyan-300/50 bg-white px-3 py-2 text-cyan-900 outline-none ring-cyan-300 transition focus:ring"
                       maxLength={14}
+                      placeholder="000.000.000-00"
                     />
                   </div>
 
@@ -336,13 +444,13 @@ export function MyAccountPage() {
                   {customer.phone && (
                     <div>
                       <p className="text-cyan-900/60">Telefone</p>
-                      <p className="font-bold text-cyan-900">{customer.phone}</p>
+                      <p className="font-bold text-cyan-900">{formatPhoneBr(customer.phone)}</p>
                     </div>
                   )}
                   {customer.document && (
                     <div>
                       <p className="text-cyan-900/60">CPF</p>
-                      <p className="font-bold text-cyan-900">{customer.document}</p>
+                      <p className="font-bold text-cyan-900">{formatCpf(customer.document)}</p>
                     </div>
                   )}
                 </div>
@@ -412,7 +520,7 @@ export function MyAccountPage() {
                           .filter((entry) => entry.quantity > 0);
                         return (
                           <>
-                      <div className="mb-3 flex items-start justify-between gap-3">
+                      <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                         <div>
                           <p className="font-black text-cyan-900">Pedido #{customerOrder.orderId.slice(0, 8)}</p>
                           <p className="text-sm text-cyan-900/60">
@@ -424,8 +532,33 @@ export function MyAccountPage() {
                               minute: '2-digit',
                             })}
                           </p>
+                          {(() => {
+                            const visitDate = parseVisitDateFromOrder(customerOrder);
+                            if (!visitDate) return null;
+                            const [year, month, day] = visitDate.split('-');
+                            const displayStatus = getOrderDisplayStatus(customerOrder);
+                            const isCanceled = displayStatus === 'CANCELED';
+                            return (
+                              <div className="mt-1">
+                                <span
+                                  className={`inline-flex items-center gap-2 rounded-full px-2.5 py-1 text-[11px] font-black uppercase tracking-wide ${
+                                    isCanceled
+                                      ? 'border border-slate-300/70 bg-slate-100 text-slate-700'
+                                      : 'border border-emerald-300/60 bg-emerald-50 text-emerald-800'
+                                  }`}
+                                >
+                                  <span
+                                    className={`inline-block h-1.5 w-1.5 rounded-full ${
+                                      isCanceled ? 'bg-slate-500' : 'bg-emerald-500'
+                                    }`}
+                                  />
+                                  {isCanceled ? 'Data de visita (histórico)' : 'Data ativa'}: {day}/{month}/{year}
+                                </span>
+                              </div>
+                            );
+                          })()}
                         </div>
-                        <div className="text-right">
+                        <div className="sm:text-right">
                           {getStatusBadge(displayStatus)}
                           <p className="mt-2 text-xl font-black text-cyan-700">R$ {displayTotal.toFixed(2)}</p>
                         </div>
@@ -485,6 +618,48 @@ export function MyAccountPage() {
                           >
                             Comprovante / PDF
                           </Link>
+                        </div>
+                      )}
+
+                      {displayStatus === 'PENDING' && (
+                        <div className="mt-3 border-t border-cyan-300/40 pt-3">
+                          <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-amber-800">
+                            Ação para pedido pendente
+                          </p>
+                          <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => retryPendingPayment(customerOrder.orderId)}
+                              disabled={retryingOrderId === customerOrder.orderId}
+                              className="rounded-lg bg-amber-400 px-3 py-2 text-xs font-bold uppercase tracking-wide text-amber-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                              {retryingOrderId === customerOrder.orderId ? 'Processando...' : 'Tentar novamente'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => retryPendingPayment(customerOrder.orderId, 'PIX')}
+                              disabled={retryingOrderId === customerOrder.orderId}
+                              className="rounded-lg border border-cyan-300/50 bg-white px-3 py-2 text-xs font-bold uppercase tracking-wide text-cyan-800 transition hover:bg-cyan-50 disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                              Pagar com PIX
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => retryPendingPayment(customerOrder.orderId, 'CREDIT')}
+                              disabled={retryingOrderId === customerOrder.orderId}
+                              className="rounded-lg border border-cyan-300/50 bg-white px-3 py-2 text-xs font-bold uppercase tracking-wide text-cyan-800 transition hover:bg-cyan-50 disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                              Cartão de crédito
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => retryPendingPayment(customerOrder.orderId, 'DEBIT')}
+                              disabled={retryingOrderId === customerOrder.orderId}
+                              className="rounded-lg border border-cyan-300/50 bg-white px-3 py-2 text-xs font-bold uppercase tracking-wide text-cyan-800 transition hover:bg-cyan-50 disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                              Cartão de débito
+                            </button>
+                          </div>
                         </div>
                       )}
                           </>

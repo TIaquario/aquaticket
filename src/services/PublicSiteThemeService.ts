@@ -123,6 +123,7 @@ export interface PublicSiteThemeSettings {
     meiaIdoso: string;
   };
   promoBanners: string[];
+  promoBannersMobile: string[];
   featureCards: Array<{
     title: string;
     description: string;
@@ -316,6 +317,12 @@ const DEFAULT_THEME: PublicSiteThemeSettings = {
     meiaIdoso: '/ingressos/meia-idoso.png',
   },
   promoBanners: [
+    '/branding/promo-meia-geral.png',
+    '/branding/promo-meia-jovem.png',
+    '/branding/promo-meia-pcd.png',
+    '/branding/promo-meia-professores.png',
+  ],
+  promoBannersMobile: [
     '/branding/promo-meia-geral.png',
     '/branding/promo-meia-jovem.png',
     '/branding/promo-meia-pcd.png',
@@ -1001,6 +1008,12 @@ export class PublicSiteThemeService {
         Array.isArray(source.promoBanners) && source.promoBanners.length > 0
           ? source.promoBanners.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim())
           : workingBase.promoBanners,
+      promoBannersMobile:
+        Array.isArray(source.promoBannersMobile) && source.promoBannersMobile.length > 0
+          ? source.promoBannersMobile
+              .filter((v) => typeof v === 'string' && v.trim())
+              .map((v) => v.trim())
+          : workingBase.promoBannersMobile,
       featureCards:
         Array.isArray(source.featureCards) && source.featureCards.length > 0
           ? source.featureCards

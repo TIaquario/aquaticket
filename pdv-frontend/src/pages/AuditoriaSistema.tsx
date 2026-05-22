@@ -1,7 +1,8 @@
 ﻿import { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { API_BASE_URL, apiUrl } from '../lib/apiBase';
+import { API_BASE_URL } from '../lib/apiBase';
+import { exportCustomPdf, exportCustomXlsx } from '../lib/reportExport';
 
 type AuditStatus = 'SUCCESS' | 'FAILURE';
 
@@ -299,33 +300,45 @@ export function AuditoriaSistema() {
         detalhes: JSON.stringify(row.details || {}),
       }));
 
-      const response = await fetch(apiUrl('/relatorios/catalogo/xlsx-custom'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
+      await exportCustomXlsx(
+        token,
+        {
           reportTitle: 'Auditoria do Sistema',
           data: rows,
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error('Falha ao exportar XLSX');
-      }
-
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `auditoria_sistema_${new Date().toISOString().slice(0, 10)}.xlsx`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+        },
+        `auditoria_sistema_${new Date().toISOString().slice(0, 10)}.xlsx`
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Falha ao exportar XLSX');
+    }
+  };
+
+  const exportPdf = async () => {
+    if (!token || !logs.length) return;
+    try {
+      const rows = logs.map((row) => ({
+        dataHora: new Date(row.created_at).toLocaleString('pt-BR'),
+        acao: row.action,
+        status: row.status,
+        entidade: row.entity_type,
+        idEntidade: row.entity_id || '',
+        usuario: row.user_email || '',
+        perfil: row.user_role || '',
+        ip: row.ip_address || '',
+        detalhes: JSON.stringify(row.details || {}),
+      }));
+      await exportCustomPdf(
+        token,
+        {
+          reportTitle: 'Auditoria do Sistema',
+          startDate: filters.startDate,
+          endDate: filters.endDate,
+          data: rows,
+        },
+        `auditoria_sistema_${new Date().toISOString().slice(0, 10)}.pdf`
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Falha ao exportar PDF');
     }
   };
 
@@ -385,6 +398,18 @@ export function AuditoriaSistema() {
     () => pdvSummary?.totals.total ?? logs.length,
     [logs.length, pdvSummary]
   );
+  const activeFilterChips = useMemo(() => {
+    const chips: string[] = [];
+    if (filters.startDate || filters.endDate) {
+      chips.push(`Periodo: ${filters.startDate || '...'} ate ${filters.endDate || '...'}`);
+    }
+    if (filters.action.trim()) chips.push(`Acao: ${filters.action.trim()}`);
+    if (filters.entityType.trim()) chips.push(`Entidade: ${filters.entityType.trim()}`);
+    if (filters.status !== 'ALL') chips.push(`Status: ${filters.status === 'SUCCESS' ? 'Sucesso' : 'Falha'}`);
+    if (filters.userId.trim()) chips.push(`Usuario: ${filters.userId.trim()}`);
+    if (filters.limit !== defaultFilters.limit) chips.push(`Limite: ${filters.limit}`);
+    return chips;
+  }, [filters]);
 
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
@@ -446,8 +471,25 @@ export function AuditoriaSistema() {
             <button onClick={exportXlsx} disabled={!logs.length} className="rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60">
               XLSX
             </button>
+            <button onClick={exportPdf} disabled={!logs.length} className="rounded-lg bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-60">
+              PDF
+            </button>
           </div>
         </div>
+
+        {activeFilterChips.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Filtros ativos:</span>
+            {activeFilterChips.map((chip) => (
+              <span
+                key={chip}
+                className="inline-flex rounded-full border border-cyan-200 bg-cyan-50 px-3 py-1 text-xs font-semibold text-cyan-800"
+              >
+                {chip}
+              </span>
+            ))}
+          </div>
+        )}
       </section>
 
       <section className={`${card} grid grid-cols-1 md:grid-cols-4 gap-3`}>

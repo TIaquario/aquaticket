@@ -81,6 +81,8 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
   const getTodayDateInput = () => new Date().toLocaleDateString('en-CA');
   const [orders, setOrders] = useState<Order[]>([]);
   const [filterDate, setFilterDate] = useState<string>(getTodayDateInput());
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PAID' | 'PENDING' | 'CANCELED'>('ALL');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [reimprimindo, setReimprimindo] = useState<string | null>(null);
@@ -790,6 +792,13 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
     }
   };
 
+  const getStatusLabel = (status: string) => {
+    const normalized = String(status || '').toUpperCase();
+    if (normalized === 'PAID') return 'Pago';
+    if (normalized === 'CANCELED') return 'Cancelado';
+    return 'Pendente';
+  };
+
   const getOrigemBadge = (order: Order) => {
     const isOnlineBySource = order.saleSource === 'ONLINE';
     const isOnlineByUser = order.user?.email === 'ecommerce@aquaticket.com';
@@ -847,8 +856,42 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
     : { items: 0, units: 0, value: 0 };
 
   const hasPartialSelection = partialSelection.units > 0;
-  const paidCount = orders.filter((order) => order.status === 'PAID').length;
-  const canceledCount = orders.filter((order) => order.status === 'CANCELED').length;
+  const filteredOrders = (() => {
+    const normalizedSearch = searchTerm.trim().toLowerCase();
+    return orders.filter((order) => {
+      const normalizedStatus = String(order.status || '').toUpperCase();
+      const statusOk =
+        statusFilter === 'ALL' ||
+        (statusFilter === 'PENDING'
+          ? normalizedStatus !== 'PAID' && normalizedStatus !== 'CANCELED'
+          : normalizedStatus === statusFilter);
+      if (!statusOk) return false;
+      if (!normalizedSearch) return true;
+      const paymentText = (order.transactions || [])
+        .map((tx) => normalizePaymentMethodLabel(tx.paymentMethod))
+        .join(' ')
+        .toLowerCase();
+      const itemText = (order.items || [])
+        .map((item) => item.ticket?.name || item.Ticket?.name || 'ingresso')
+        .join(' ')
+        .toLowerCase();
+      const haystack = [
+        order.id,
+        order.user?.name || '',
+        order.user?.email || '',
+        paymentText,
+        itemText,
+        getStatusLabel(order.status),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(normalizedSearch);
+    });
+  })();
+
+  const paidCount = filteredOrders.filter((order) => order.status === 'PAID').length;
+  const canceledCount = filteredOrders.filter((order) => order.status === 'CANCELED').length;
+  const pendingCount = filteredOrders.length - paidCount - canceledCount;
 
   return (
     <div className="ultimas-vendas-overlay">
@@ -877,6 +920,42 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
                 {loading || refreshing ? 'Atualizando...' : 'Atualizar'}
               </button>
             </div>
+            <div className="ultimas-vendas-date-filter">
+              <label htmlFor="ultimas-vendas-status">Status</label>
+              <select
+                id="ultimas-vendas-status"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as 'ALL' | 'PAID' | 'PENDING' | 'CANCELED')}
+                style={{ height: 38, borderRadius: 8, border: '1px solid #cbd5e1', padding: '0 10px', fontSize: '0.84rem' }}
+              >
+                <option value="ALL">Todos</option>
+                <option value="PAID">Pago</option>
+                <option value="PENDING">Pendente</option>
+                <option value="CANCELED">Cancelado</option>
+              </select>
+            </div>
+            <div className="ultimas-vendas-date-filter">
+              <label htmlFor="ultimas-vendas-search">Buscar</label>
+              <input
+                id="ultimas-vendas-search"
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="pedido, cliente, pagamento..."
+                style={{ height: 38, borderRadius: 8, border: '1px solid #cbd5e1', padding: '0 10px', fontSize: '0.84rem', minWidth: 220 }}
+              />
+            </div>
+            <button
+              type="button"
+              className="btn-reload-day"
+              onClick={() => {
+                setSearchTerm('');
+                setStatusFilter('ALL');
+              }}
+              style={{ background: '#fff', color: '#334155', borderColor: '#cbd5e1' }}
+            >
+              Limpar
+            </button>
             <button className="close-btn" onClick={onClose}>
               ×
             </button>
@@ -887,7 +966,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
           {!loading && orders.length > 0 && (
             <div className="ultimas-vendas-summary mb-4 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold">{orders.length} vendas carregadas</span>
+                <span className="font-semibold">{filteredOrders.length} de {orders.length} vendas exibidas</span>
                 <span className="text-slate-500">
                   Exibindo dia {filterDate ? new Date(`${filterDate}T00:00:00`).toLocaleDateString('pt-BR') : 'atual'}.
                 </span>
@@ -901,6 +980,10 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
                 <div className="ultimas-vendas-summary-card">
                   <span className="ultimas-vendas-summary-label">Pagas</span>
                   <strong>{paidCount}</strong>
+                </div>
+                <div className="ultimas-vendas-summary-card">
+                  <span className="ultimas-vendas-summary-label">Pendentes</span>
+                  <strong>{pendingCount}</strong>
                 </div>
                 <div className="ultimas-vendas-summary-card">
                   <span className="ultimas-vendas-summary-label">Canceladas</span>
@@ -918,13 +1001,13 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
               <div className="spinner"></div>
               <p>Carregando vendas...</p>
             </div>
-          ) : orders.length === 0 ? (
+          ) : filteredOrders.length === 0 ? (
             <div className="empty-state">
-              <p>Nenhuma venda encontrada</p>
+              <p>Nenhuma venda encontrada para os filtros selecionados</p>
             </div>
           ) : (
             <div className="orders-list">
-              {orders.map((order) => (
+              {filteredOrders.map((order) => (
                 <div key={order.id} className="order-card">
                   <div className="order-header">
                     <div>

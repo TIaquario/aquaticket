@@ -1,6 +1,7 @@
 ﻿import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiUrl } from '../lib/apiBase';
 import { useAuth } from '../contexts/AuthContext';
+import { exportCustomPdf, exportCustomXlsx } from '../lib/reportExport';
 
 interface DashboardMetrics {
   visitantesAtuais: number;
@@ -124,6 +125,12 @@ export function VisitantesTempoReal() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
+  const [startDate, setStartDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 30);
+    return toDateOnly(d);
+  });
+  const [endDate, setEndDate] = useState(() => toDateOnly(new Date()));
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
   const [visitorsByHour, setVisitorsByHour] = useState<VisitanteHoraRow[]>([]);
   const [forecast, setForecast] = useState<PrevisaoPublicoPayload | null>(null);
@@ -140,17 +147,11 @@ export function VisitantesTempoReal() {
   const fetchData = useCallback(async () => {
     if (!token) return;
     try {
-      const today = new Date();
-      const start = new Date(today);
-      start.setDate(today.getDate() - 30);
-      const startDate = toDateOnly(start);
-      const endDate = toDateOnly(today);
-
       const [metricsRes, hourRes, forecastRes, comboRes] = await Promise.all([
         fetch(apiUrl('/dashboard/metrics'), {
           headers: { Authorization: `Bearer ${token}` },
         }),
-        fetch(apiUrl(`/relatorios/visitantes-hora?startDate=${endDate}&endDate=${endDate}`), {
+        fetch(apiUrl(`/relatorios/visitantes-hora?startDate=${startDate}&endDate=${endDate}`), {
           headers: { Authorization: `Bearer ${token}` },
         }),
         fetch(
@@ -195,7 +196,43 @@ export function VisitantesTempoReal() {
     } finally {
       setLoading(false);
     }
-  }, [token, comboWindow]);
+  }, [token, comboWindow, startDate, endDate]);
+
+  const applyDatePreset = (mode: 'today' | 'yesterday' | 'last7' | 'last30' | 'month') => {
+    const now = new Date();
+    const toInput = (d: Date) => toDateOnly(d);
+    if (mode === 'today') {
+      const day = toInput(now);
+      setStartDate(day);
+      setEndDate(day);
+      return;
+    }
+    if (mode === 'yesterday') {
+      const dayDate = new Date(now);
+      dayDate.setDate(now.getDate() - 1);
+      const day = toInput(dayDate);
+      setStartDate(day);
+      setEndDate(day);
+      return;
+    }
+    if (mode === 'last7') {
+      const start = new Date(now);
+      start.setDate(now.getDate() - 6);
+      setStartDate(toInput(start));
+      setEndDate(toInput(now));
+      return;
+    }
+    if (mode === 'last30') {
+      const start = new Date(now);
+      start.setDate(now.getDate() - 29);
+      setStartDate(toInput(start));
+      setEndDate(toInput(now));
+      return;
+    }
+    const start = new Date(now.getFullYear(), now.getMonth(), 1);
+    setStartDate(toInput(start));
+    setEndDate(toInput(now));
+  };
 
   useEffect(() => {
     if (!token) return;
@@ -298,6 +335,7 @@ export function VisitantesTempoReal() {
     ];
 
     const payload = {
+      reportTitle: `Ingressos em tempo real (${comboWindowLabel})`,
       filename: `ingressos_tempo_real_${comboWindow}_${new Date().toISOString().slice(0, 10)}.xlsx`,
       sheets: [
         { sheetName: 'IngressosTempoReal', data: rows },
@@ -306,31 +344,53 @@ export function VisitantesTempoReal() {
     };
 
     try {
-      const response = await fetch(apiUrl('/relatorios/catalogo/xlsx-custom'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(payload),
-      });
-      if (!response.ok) {
-        throw new Error('Falha ao exportar XLSX de ingressos.');
-      }
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = payload.filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(url);
+      await exportCustomXlsx(token, payload, payload.filename);
     } catch (error) {
       console.error('Erro ao exportar XLSX de ingressos:', error);
       alert('Falha ao exportar XLSX de ingressos.');
     }
   }, [token, combosTempoReal, comboWindow]);
+
+  const exportTempoRealPdf = useCallback(async () => {
+    if (!token) return;
+
+    const rows = [
+      ...combosTempoReal.porProduto.map((row) => ({
+        tipo: 'Ingresso',
+        nome: row.ticketNome,
+        itensVendidos: row.itensVendidos,
+        entradasTotais: row.entradasTotais,
+        entradasConsumidas: row.entradasConsumidas,
+        entradasPendentes: row.entradasPendentes,
+        taxaConsumoPct: Number(row.taxaConsumoPct.toFixed(2)),
+      })),
+      {
+        tipo: 'Resumo',
+        nome: 'Totais do período',
+        itensVendidos: combosTempoReal.totalItensVendidos,
+        entradasTotais: combosTempoReal.totalEntradas,
+        entradasConsumidas: combosTempoReal.totalEntradasConsumidas,
+        entradasPendentes: combosTempoReal.totalEntradasPendentes,
+        taxaConsumoPct: Number(combosTempoReal.taxaConsumoPct.toFixed(2)),
+      },
+    ];
+
+    try {
+      await exportCustomPdf(
+        token,
+        {
+          reportTitle: `Visitantes em Tempo Real (${comboWindowLabel})`,
+          startDate,
+          endDate,
+          data: rows,
+        },
+        `visitantes_tempo_real_${comboWindow}_${new Date().toISOString().slice(0, 10)}.pdf`
+      );
+    } catch (error) {
+      console.error('Erro ao exportar PDF de ingressos:', error);
+      alert('Falha ao exportar PDF de ingressos.');
+    }
+  }, [token, combosTempoReal, comboWindowLabel, startDate, endDate, comboWindow]);
 
   return (
     <div className="space-y-4">
@@ -359,6 +419,40 @@ export function VisitantesTempoReal() {
           >
             Exportar ingressos XLSX
           </button>
+          <button
+            type="button"
+            className="rounded-lg bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700"
+            onClick={() => void exportTempoRealPdf()}
+          >
+            Exportar PDF
+          </button>
+        </div>
+        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5">
+          <div>
+            <label className="block text-xs font-semibold uppercase text-slate-500">Data início</label>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold uppercase text-slate-500">Data fim</label>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div className="xl:col-span-3 flex flex-wrap items-end gap-2">
+            <button onClick={() => applyDatePreset('today')} className="rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">Hoje</button>
+            <button onClick={() => applyDatePreset('yesterday')} className="rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">Ontem</button>
+            <button onClick={() => applyDatePreset('last7')} className="rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">Últimos 7 dias</button>
+            <button onClick={() => applyDatePreset('last30')} className="rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">Últimos 30 dias</button>
+            <button onClick={() => applyDatePreset('month')} className="rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">Mês atual</button>
+          </div>
         </div>
       </header>
 
@@ -506,7 +600,7 @@ export function VisitantesTempoReal() {
             </article>
 
             <article className={card}>
-              <h2 className="text-lg font-semibold text-slate-900">Visitantes por horário (hoje)</h2>
+              <h2 className="text-lg font-semibold text-slate-900">Visitantes por horário (período)</h2>
               <div className="mt-3 space-y-2">
                 {(horarioComMovimento.length ? horarioComMovimento : visitorsByHour.slice(0, 8)).map((row) => (
                   <div key={row.hora} className="grid grid-cols-[56px_1fr_36px] items-center gap-2 text-xs">
@@ -522,7 +616,7 @@ export function VisitantesTempoReal() {
                 ))}
               </div>
               <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
-                <p className="text-xs uppercase text-slate-500">Total de visitantes hoje</p>
+                <p className="text-xs uppercase text-slate-500">Total de visitantes no período</p>
                 <p className="mt-1 text-2xl font-bold text-slate-900">{visitantesHoje}</p>
               </div>
             </article>

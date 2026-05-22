@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1536" height="700" viewBox="0 0 1536 700">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#082f49"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+  </defs>
+  <rect width="1536" height="700" fill="url(#bg)"/>
+  <rect x="128" y="80" width="1280" height="540" fill="none" stroke="#22c55e" stroke-width="4" stroke-dasharray="14 10"/>
+  <rect x="0" y="0" width="1536" height="700" fill="none" stroke="#ef4444" stroke-width="6"/>
+  <text x="30" y="44" fill="#ffffff" font-size="30" font-family="Arial" font-weight="700">TABLET 1536x700</text>
+  <text x="138" y="116" fill="#22c55e" font-size="24" font-family="Arial" font-weight="700">ÁREA SEGURA (1280x540)</text>
+  <text x="138" y="148" fill="#d1fae5" font-size="18" font-family="Arial">Use composição central e texto de alto contraste</text>
+  <text x="768" y="370" text-anchor="middle" fill="#ffffff" font-size="46" font-family="Arial" font-weight="700" opacity="0.85">SEU BANNER AQUI</text>
+</svg>
+

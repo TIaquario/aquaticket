@@ -1,6 +1,7 @@
 ﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { apiUrl } from '../lib/apiBase';
+import { exportCustomPdf } from '../lib/reportExport';
 import '../styles/Relatorios.css';
 import { CenteredNotice } from '../components/CenteredNotice';
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -264,6 +265,16 @@ export function Relatorios() {
   const [page, setPage] = useState(1);
   const [useFilteredDataForExport, setUseFilteredDataForExport] = useState(true);
   const [selectedExportColumns, setSelectedExportColumns] = useState<string[]>([]);
+  const [pdfTemplate, setPdfTemplate] = useState<'operational' | 'director'>(() => {
+    try {
+      const stored = String(window.localStorage.getItem('report_pdf_default_template') || '')
+        .trim()
+        .toLowerCase();
+      return stored === 'operational' ? 'operational' : 'director';
+    } catch {
+      return 'director';
+    }
+  });
   const reportAlertedRef = useRef<Record<string, boolean>>({});
   const reportAlertStorageKey = useMemo(() => {
     const today = new Date().toISOString().slice(0, 10);
@@ -330,10 +341,26 @@ export function Relatorios() {
     }
   }, [reportAlerted, reportAlertStorageKey]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('report_pdf_default_template', pdfTemplate);
+    } catch {
+      // ignore
+    }
+  }, [pdfTemplate]);
+
   const activeReportType: TipoRelatorio = activeTab === 'executivo' ? 'resumoVendas' : activeTab;
   const activeMeta = reportMeta[activeTab];
+  const activeFilterChips = useMemo(() => {
+    const chips: string[] = [];
+    chips.push(`Módulo: ${activeMeta.title}`);
+    if (startDate || endDate) chips.push(`Período: ${startDate || '...'} até ${endDate || '...'}`);
+    if (activeReportType === 'vendas' || activeTab === 'executivo') chips.push(`Agrupar: ${agrupamento}`);
+    if (tableSearch.trim()) chips.push(`Busca na tabela: "${tableSearch.trim()}"`);
+    return chips;
+  }, [activeMeta.title, startDate, endDate, activeReportType, activeTab, agrupamento, tableSearch]);
 
-  const applyDatePreset = (mode: 'today' | 'last7' | 'month') => {
+  const applyDatePreset = (mode: 'today' | 'yesterday' | 'last7' | 'last30' | 'month') => {
     const now = new Date();
     const toInput = (d: Date) => d.toISOString().slice(0, 10);
     if (mode === 'today') {
@@ -342,9 +369,24 @@ export function Relatorios() {
       setEndDate(day);
       return;
     }
+    if (mode === 'yesterday') {
+      const dayDate = new Date(now);
+      dayDate.setDate(now.getDate() - 1);
+      const day = toInput(dayDate);
+      setStartDate(day);
+      setEndDate(day);
+      return;
+    }
     if (mode === 'last7') {
       const start = new Date(now);
       start.setDate(now.getDate() - 6);
+      setStartDate(toInput(start));
+      setEndDate(toInput(now));
+      return;
+    }
+    if (mode === 'last30') {
+      const start = new Date(now);
+      start.setDate(now.getDate() - 29);
       setStartDate(toInput(start));
       setEndDate(toInput(now));
       return;
@@ -608,6 +650,39 @@ export function Relatorios() {
       console.error('Erro:', error);
       triggerCriticalNotice('relatorio_export_xlsx_erro', 'Módulo de relatórios com erro de exportação XLSX.');
       notify('error', 'Erro ao exportar relatório.');
+    }
+  };
+
+  const handleExportarPDF = async () => {
+    if (!token || !startDate || !endDate || !data) {
+      notify('error', 'Selecione as datas, gere o relatório e tente novamente.');
+      return;
+    }
+
+    try {
+      let payloadData: any = data;
+      if (Array.isArray(data) && useFilteredDataForExport) {
+        payloadData = filteredSortedRows;
+      }
+
+      await exportCustomPdf(
+        token,
+        {
+          reportTitle: activeMeta.title,
+          startDate,
+          endDate,
+          data: payloadData,
+          selectedColumns: selectedExportColumns,
+          template: pdfTemplate,
+        },
+        `relatorio_${activeReportType}_${startDate}_${endDate}.pdf`
+      );
+
+      notify('success', 'PDF exportado com sucesso.');
+    } catch (error) {
+      console.error('Erro:', error);
+      triggerCriticalNotice('relatorio_export_pdf_erro', 'Módulo de relatórios com erro de exportação PDF.');
+      notify('error', 'Erro ao exportar PDF.');
     }
   };
 
@@ -1161,7 +1236,9 @@ export function Relatorios() {
         <div className="flex flex-wrap items-center gap-2 pt-2">
           <span className="text-xs font-semibold text-slate-500">Período rápido:</span>
           <button onClick={() => applyDatePreset('today')} className="rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">Hoje</button>
+          <button onClick={() => applyDatePreset('yesterday')} className="rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">Ontem</button>
           <button onClick={() => applyDatePreset('last7')} className="rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">Últimos 7 dias</button>
+          <button onClick={() => applyDatePreset('last30')} className="rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">Últimos 30 dias</button>
           <button onClick={() => applyDatePreset('month')} className="rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">Mês atual</button>
           <button
             onClick={() => {
@@ -1180,6 +1257,14 @@ export function Relatorios() {
               Última geração: {new Date(lastGeneratedAt).toLocaleString('pt-BR')}
             </span>
           )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Filtros ativos:</span>
+          {activeFilterChips.map((chip) => (
+            <span key={chip} className="inline-flex rounded-full border border-cyan-200 bg-cyan-50 px-3 py-1 text-xs font-semibold text-cyan-800">
+              {chip}
+            </span>
+          ))}
         </div>
 
         {data && (
@@ -1233,6 +1318,23 @@ export function Relatorios() {
             <div className="flex flex-wrap gap-2">
               <button onClick={handleExportarXLSX} className="bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 text-sm font-semibold shadow-sm">
                 Exportar XLSX
+              </button>
+              <div className="rounded-lg border border-slate-300 bg-white px-3 py-2">
+                <label className="block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Template PDF
+                </label>
+                <select
+                  value={pdfTemplate}
+                  onChange={(e) => setPdfTemplate(e.target.value as 'operational' | 'director')}
+                  className="w-full bg-transparent text-sm font-semibold text-slate-700 outline-none"
+                  title="Layout do PDF"
+                >
+                  <option value="director">Diretoria (capa + executivo)</option>
+                  <option value="operational">Operacional (enxuto)</option>
+                </select>
+              </div>
+              <button onClick={handleExportarPDF} className="bg-rose-600 text-white px-4 py-2 rounded-lg hover:bg-rose-700 text-sm font-semibold shadow-sm">
+                Exportar PDF
               </button>
             </div>
           </div>

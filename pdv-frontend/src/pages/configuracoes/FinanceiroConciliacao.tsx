@@ -2,7 +2,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { API_BASE_URL } from '../../lib/apiBase';
+import { API_BASE_URL } from '../../lib/apiBase';
+import { exportCustomPdf, exportCustomXlsx } from '../../lib/reportExport';
 import { CenteredNotice } from '../../components/CenteredNotice';
 
 interface SettlementBatch {
@@ -736,28 +737,14 @@ export function FinanceiroConciliacao() {
         statusProvedor: row.providerStatus || '',
       }));
 
-      const res = await fetch(`${api}/relatorios/catalogo/xlsx-custom`, {
-        method: 'POST',
-        headers: {
-          ...buildHeaders(),
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
+      await exportCustomXlsx(
+        token,
+        {
           reportTitle: 'Conciliacao Financeira',
           data: rows,
-        }),
-      });
-      if (!res.ok) throw new Error('Falha ao exportar XLSX');
-
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `conciliacao_financeira_${new Date().toISOString().slice(0, 10)}.xlsx`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+        },
+        `conciliacao_financeira_${new Date().toISOString().slice(0, 10)}.xlsx`
+      );
       notify('success', 'XLSX exportado.');
     } catch (error: unknown) {
       notify('error', `Erro ao exportar: ${getErrorMessage(error)}`);
@@ -828,28 +815,14 @@ export function FinanceiroConciliacao() {
         });
       });
 
-      const res = await fetch(`${api}/relatorios/catalogo/xlsx-custom`, {
-        method: 'POST',
-        headers: {
-          ...buildHeaders(),
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
+      await exportCustomXlsx(
+        token,
+        {
           reportTitle: 'DRE Operacional',
           data: rows,
-        }),
-      });
-      if (!res.ok) throw new Error('Falha ao exportar DRE XLSX');
-
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `dre_bilheteria_${new Date().toISOString().slice(0, 10)}.xlsx`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+        },
+        `dre_bilheteria_${new Date().toISOString().slice(0, 10)}.xlsx`
+      );
       notify('success', 'DRE XLSX exportado.');
     } catch (error: unknown) {
       notify('error', `Erro ao exportar DRE: ${getErrorMessage(error)}`);
@@ -1321,31 +1294,14 @@ export function FinanceiroConciliacao() {
         regra: row.matchRule || '',
       }));
 
-      const res = await fetch(`${api}/relatorios/catalogo/xlsx-custom`, {
-        method: 'POST',
-        headers: {
-          ...buildHeaders(),
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
+      await exportCustomXlsx(
+        token,
+        {
           reportTitle: 'Auditoria da Conciliacao Bancaria',
           data: rows,
-        }),
-      });
-      if (!res.ok) {
-        const txt = await res.text().catch(() => '');
-        throw new Error(txt || 'Falha ao exportar conciliação bancária');
-      }
-
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `conciliacao_bancaria_${conciliacaoBankFilters.startDate}_${conciliacaoBankFilters.endDate}.xlsx`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+        },
+        `conciliacao_bancaria_${conciliacaoBankFilters.startDate}_${conciliacaoBankFilters.endDate}.xlsx`
+      );
       notify('success', 'XLSX de auditoria da conciliação bancária exportado.');
     } catch (error: unknown) {
       notify('error', `Erro ao exportar conciliação bancária: ${getErrorMessage(error)}`);
@@ -1748,40 +1704,20 @@ export function FinanceiroConciliacao() {
         origem: row.sourceType,
       }));
 
-      const response = await fetch(`${api}/relatorios/catalogo/xlsx-custom`, {
-        method: 'POST',
-        headers: {
-          ...buildHeaders(),
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          reportTitle:
-            effectiveKind === 'RECEBER'
-              ? 'Contas a Receber'
-              : effectiveKind === 'PAGAR'
-              ? 'Contas a Pagar'
-              : 'Contas Financeiras',
-          data: rows,
-        }),
-      });
-      if (!response.ok) throw new Error('Falha ao exportar contas em XLSX');
-
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
       const stamp = new Date().toISOString().slice(0, 10);
-      if (effectiveKind === 'RECEBER') {
-        a.download = `financeiro_contas_receber_${stamp}.xlsx`;
-      } else if (effectiveKind === 'PAGAR') {
-        a.download = `financeiro_contas_pagar_${stamp}.xlsx`;
-      } else {
-        a.download = `financeiro_contas_${stamp}.xlsx`;
-      }
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      const reportTitle =
+        effectiveKind === 'RECEBER'
+          ? 'Contas a Receber'
+          : effectiveKind === 'PAGAR'
+          ? 'Contas a Pagar'
+          : 'Contas Financeiras';
+      const filename =
+        effectiveKind === 'RECEBER'
+          ? `financeiro_contas_receber_${stamp}.xlsx`
+          : effectiveKind === 'PAGAR'
+          ? `financeiro_contas_pagar_${stamp}.xlsx`
+          : `financeiro_contas_${stamp}.xlsx`;
+      await exportCustomXlsx(token, { reportTitle, data: rows }, filename);
       notify(
         'success',
         effectiveKind === 'RECEBER'
@@ -1794,6 +1730,198 @@ export function FinanceiroConciliacao() {
       notify('error', `Erro ao exportar XLSX: ${getErrorMessage(error)}`);
     } finally {
       setContasLoading(false);
+    }
+  };
+
+  const exportarContasPdf = async () => {
+    if (!token) {
+      notify('error', 'Sessão expirada. Faça login novamente.');
+      return;
+    }
+    if (!contasData?.rows?.length) {
+      notify('error', 'Carregue contas/fluxo antes de exportar.');
+      return;
+    }
+    setContasLoading(true);
+    try {
+      const effectiveKind = forcedKindByRoute || contaFilters.kind;
+      const rows = contasData.rows.map((row) => ({
+        tipo: row.kind,
+        descricao: row.description,
+        contraparte: row.counterparty || '',
+        categoria: row.category || '',
+        status: row.status,
+        valor: row.amount,
+        vencimento: row.dueDate,
+        pagoEm: row.paidAt || '',
+        valorPago: row.paidAmount || 0,
+        origem: row.sourceType,
+      }));
+      const stamp = new Date().toISOString().slice(0, 10);
+      const reportTitle =
+        effectiveKind === 'RECEBER'
+          ? 'Contas a Receber'
+          : effectiveKind === 'PAGAR'
+          ? 'Contas a Pagar'
+          : 'Contas Financeiras';
+      const filename =
+        effectiveKind === 'RECEBER'
+          ? `financeiro_contas_receber_${stamp}.pdf`
+          : effectiveKind === 'PAGAR'
+          ? `financeiro_contas_pagar_${stamp}.pdf`
+          : `financeiro_contas_${stamp}.pdf`;
+      await exportCustomPdf(
+        token,
+        {
+          reportTitle,
+          startDate: contaFilters.startDate,
+          endDate: contaFilters.endDate,
+          data: rows,
+        },
+        filename
+      );
+      notify(
+        'success',
+        effectiveKind === 'RECEBER'
+          ? 'PDF de contas a receber exportado.'
+          : effectiveKind === 'PAGAR'
+          ? 'PDF de contas a pagar exportado.'
+          : 'PDF de contas exportado.'
+      );
+    } catch (error: unknown) {
+      notify('error', `Erro ao exportar PDF: ${getErrorMessage(error)}`);
+    } finally {
+      setContasLoading(false);
+    }
+  };
+
+  const exportConciliacaoBancariaPdf = async () => {
+    if (!token) return;
+    if (!conciliacaoBankRows.length) {
+      notify('error', 'Nenhuma linha de conciliação bancária para exportar.');
+      return;
+    }
+    setConciliacaoBankLoading(true);
+    try {
+      const rows = conciliacaoBankRows.map((row) => ({
+        data: row.txDate,
+        descricao: row.description,
+        direcao: row.direction,
+        valor: row.amount,
+        documento: row.documentRef || '',
+        status: row.matchedContaId ? 'MATCHED' : 'UNMATCHED',
+        contaId: row.matchedContaId || '',
+        score: row.matchScore || 0,
+        regra: row.matchRule || '',
+      }));
+      await exportCustomPdf(
+        token,
+        {
+          reportTitle: 'Auditoria da Conciliacao Bancaria',
+          startDate: conciliacaoBankFilters.startDate,
+          endDate: conciliacaoBankFilters.endDate,
+          data: rows,
+        },
+        `conciliacao_bancaria_${conciliacaoBankFilters.startDate}_${conciliacaoBankFilters.endDate}.pdf`
+      );
+      notify('success', 'PDF de auditoria da conciliação bancária exportado.');
+    } catch (error: unknown) {
+      notify('error', `Erro ao exportar conciliação bancária em PDF: ${getErrorMessage(error)}`);
+    } finally {
+      setConciliacaoBankLoading(false);
+    }
+  };
+
+  const exportDrePdf = async () => {
+    if (!token) {
+      notify('error', 'Sessão expirada. Faça login novamente.');
+      return;
+    }
+    if (!dreData) {
+      notify('error', 'Gere o DRE antes de exportar.');
+      return;
+    }
+    setDreLoading(true);
+    try {
+      const rows: Array<Record<string, unknown>> = [
+        {
+          secao: 'Resumo',
+          receitaBruta: dreData.summary.grossRevenue,
+          cancelamentos: dreData.summary.cancellationsValue,
+          receitaLiquida: dreData.summary.netRevenue,
+          ingressosVendidos: dreData.summary.ticketsSold,
+          pedidosPagos: dreData.summary.paidOrders,
+          pedidosCancelados: dreData.summary.canceledOrders,
+          ticketMedio: dreData.summary.avgTicket,
+          resultadoOperacional: dreData.summary.netOperationalResult,
+          margemLiquidaPct: dreData.summary.netMarginPct,
+        },
+      ];
+      dreData.topTickets.forEach((ticket) => {
+        rows.push({
+          secao: 'Top ingressos',
+          ingresso: ticket.ticketName,
+          categoria: ticket.category,
+          quantidade: ticket.quantity,
+          faturamento: ticket.gross,
+        });
+      });
+      await exportCustomPdf(
+        token,
+        {
+          reportTitle: 'DRE Operacional',
+          startDate: dreFilters.startDate,
+          endDate: dreFilters.endDate,
+          data: rows,
+        },
+        `dre_bilheteria_${new Date().toISOString().slice(0, 10)}.pdf`
+      );
+      notify('success', 'DRE PDF exportado.');
+    } catch (error: unknown) {
+      notify('error', `Erro ao exportar DRE PDF: ${getErrorMessage(error)}`);
+    } finally {
+      setDreLoading(false);
+    }
+  };
+
+  const exportPdf = async () => {
+    if (!token) {
+      notify('error', 'Sessão expirada. Faça login novamente.');
+      return;
+    }
+    if (!data?.rows?.length) {
+      notify('error', 'Consulte a conciliação antes de exportar.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const rows = data.rows.map((row) => ({
+        pedido: row.orderId,
+        metodo: row.method,
+        valor: row.amount,
+        statusDB: row.dbStatus,
+        criadoEm: row.createdAt,
+        conciliacao: row.reconciliationStatus,
+        lote: row.batchId,
+        nsu: row.nsu || '',
+        autorizacao: row.authorizationCode || '',
+        statusProvedor: row.providerStatus || '',
+      }));
+      await exportCustomPdf(
+        token,
+        {
+          reportTitle: 'Conciliacao Financeira',
+          startDate: filters.startDate,
+          endDate: filters.endDate,
+          data: rows,
+        },
+        `conciliacao_financeira_${new Date().toISOString().slice(0, 10)}.pdf`
+      );
+      notify('success', 'PDF exportado.');
+    } catch (error: unknown) {
+      notify('error', `Erro ao exportar PDF: ${getErrorMessage(error)}`);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -2324,6 +2452,43 @@ export function FinanceiroConciliacao() {
     conciliacaoBankFilters.status,
   ]);
 
+  const contaActiveFilterChips = useMemo(() => {
+    const chips: string[] = [];
+    if (contaFilters.startDate || contaFilters.endDate) {
+      chips.push(`Periodo: ${contaFilters.startDate || '...'} ate ${contaFilters.endDate || '...'}`);
+    }
+    const effectiveKind = forcedKindByRoute || contaFilters.kind;
+    if (effectiveKind === 'RECEBER') chips.push('Tipo: Receber');
+    if (effectiveKind === 'PAGAR') chips.push('Tipo: Pagar');
+    if (contaFilters.status) {
+      const statusLabel: Record<string, string> = {
+        ABERTO: 'Aberto',
+        PAGO: 'Pago',
+        VENCIDO: 'Vencido',
+        CANCELADO: 'Cancelado',
+      };
+      chips.push(`Status: ${statusLabel[contaFilters.status] || contaFilters.status}`);
+    }
+    if (contaFilters.search.trim()) chips.push(`Busca: ${contaFilters.search.trim()}`);
+    return chips;
+  }, [contaFilters, forcedKindByRoute]);
+
+  const conciliacaoBankActiveFilterChips = useMemo(() => {
+    const chips: string[] = [];
+    if (conciliacaoBankFilters.startDate || conciliacaoBankFilters.endDate) {
+      chips.push(
+        `Periodo: ${conciliacaoBankFilters.startDate || '...'} ate ${conciliacaoBankFilters.endDate || '...'}`
+      );
+    }
+    if (conciliacaoBankFilters.status !== 'ALL') {
+      chips.push(`Status: ${conciliacaoBankFilters.status === 'MATCHED' ? 'Conciliados' : 'Pendentes'}`);
+    }
+    if ((conciliacaoBankFilters.limit || '').trim()) {
+      chips.push(`Limite: ${conciliacaoBankFilters.limit.trim()}`);
+    }
+    return chips;
+  }, [conciliacaoBankFilters]);
+
   return (
     <div className="p-3 sm:p-4 md:p-6 space-y-6">
       <div>
@@ -2573,6 +2738,13 @@ export function FinanceiroConciliacao() {
             >
               Exportar XLSX
             </button>
+            <button
+              onClick={exportarContasPdf}
+              disabled={contasLoading}
+              className="bg-rose-600 text-white px-4 py-2 rounded-lg hover:bg-rose-700 disabled:opacity-60 text-sm font-semibold"
+            >
+              Exportar PDF
+            </button>
           </div>
         </div>
 
@@ -2684,6 +2856,20 @@ export function FinanceiroConciliacao() {
             />
           </div>
         </div>
+
+        {contaActiveFilterChips.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Filtros ativos:</span>
+            {contaActiveFilterChips.map((chip) => (
+              <span
+                key={chip}
+                className="inline-flex rounded-full border border-cyan-200 bg-cyan-50 px-3 py-1 text-xs font-semibold text-cyan-800"
+              >
+                {chip}
+              </span>
+            ))}
+          </div>
+        )}
 
         {contasRouteMode === 'mixed' && (
         <div className="rounded-lg border border-cyan-200 bg-cyan-50 p-4 space-y-3">
@@ -3814,6 +4000,13 @@ export function FinanceiroConciliacao() {
                   >
                     Exportar auditoria XLSX
                   </button>
+                  <button
+                    onClick={exportConciliacaoBancariaPdf}
+                    disabled={conciliacaoBankLoading}
+                    className="bg-rose-600 text-white px-3 py-2 rounded-lg hover:bg-rose-700 disabled:opacity-60 text-xs font-semibold"
+                  >
+                    Exportar auditoria PDF
+                  </button>
                 </div>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-6 gap-2">
@@ -3945,6 +4138,20 @@ export function FinanceiroConciliacao() {
                   </label>
                 )}
               </div>
+
+              {conciliacaoBankActiveFilterChips.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Filtros ativos:</span>
+                  {conciliacaoBankActiveFilterChips.map((chip) => (
+                    <span
+                      key={chip}
+                      className="inline-flex rounded-full border border-cyan-200 bg-cyan-50 px-3 py-1 text-xs font-semibold text-cyan-800"
+                    >
+                      {chip}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-sm">
@@ -4333,6 +4540,13 @@ export function FinanceiroConciliacao() {
             >
               Exportar DRE XLSX
             </button>
+            <button
+              onClick={exportDrePdf}
+              disabled={dreLoading}
+              className="bg-rose-600 text-white px-4 py-2 rounded-lg hover:bg-rose-700 disabled:opacity-60 text-sm font-semibold"
+            >
+              Exportar DRE PDF
+            </button>
           </div>
         </div>
 
@@ -4540,6 +4754,13 @@ export function FinanceiroConciliacao() {
               className="bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 disabled:opacity-60 text-sm font-semibold"
             >
               Exportar XLSX
+            </button>
+            <button
+              onClick={exportPdf}
+              disabled={loading}
+              className="bg-rose-600 text-white px-4 py-2 rounded-lg hover:bg-rose-700 disabled:opacity-60 text-sm font-semibold"
+            >
+              Exportar PDF
             </button>
           </div>
         </div>

@@ -35,7 +35,9 @@ const AuditoriaSistema = React.lazy(() => import('./pages/AuditoriaSistema.tsx')
 const EstornosVendas = React.lazy(() => import('./pages/EstornosVendas.tsx').then((m) => ({ default: m.EstornosVendas })))
 const VisitantesTempoReal = React.lazy(() => import('./pages/VisitantesTempoReal.tsx').then((m) => ({ default: m.VisitantesTempoReal })))
 const AgendamentosRetaguarda = React.lazy(() => import('./pages/AgendamentosRetaguarda.tsx').then((m) => ({ default: m.AgendamentosRetaguarda })))
+const RemarcacaoVisitaEcommerce = React.lazy(() => import('./pages/RemarcacaoVisitaEcommerce.tsx').then((m) => ({ default: m.RemarcacaoVisitaEcommerce })))
 const CustomerConfirmationScreen = React.lazy(() => import('./pages/CustomerConfirmationScreen.tsx').then((m) => ({ default: m.CustomerConfirmationScreen })))
+const RelatorioDiarioAnexo = React.lazy(() => import('./pages/RelatorioDiarioAnexo.tsx').then((m) => ({ default: m.RelatorioDiarioAnexo })))
 
 // eslint-disable-next-line react-refresh/only-export-components
 const RouteFallback = () => (
@@ -58,6 +60,7 @@ const prefetchFinanceiro = () => import('./pages/configuracoes/FinanceiroConcili
 const prefetchPortaria = () => import('./pages/Portaria.tsx')
 const prefetchCatraca = () => import('./pages/CatracaComunicacao.tsx')
 const prefetchCatracaLeituras = () => import('./pages/CatracaLeituras.tsx')
+const prefetchRelatorioDiarioAnexo = () => import('./pages/RelatorioDiarioAnexo.tsx')
 
 const scheduleRoutePrefetch = () => {
   if (typeof window === 'undefined') return
@@ -70,7 +73,7 @@ const scheduleRoutePrefetch = () => {
     const importers: Array<() => Promise<unknown>> = [prefetchPdV, prefetchFechamento]
 
     if (role === 'ADMIN') {
-      importers.push(prefetchAdmin, prefetchUsers, prefetchFinanceiro, prefetchRelatorios)
+      importers.push(prefetchAdmin, prefetchUsers, prefetchFinanceiro, prefetchRelatorios, prefetchRelatorioDiarioAnexo)
     } else if (role === 'GATE') {
       importers.push(prefetchPortaria, prefetchCatraca, prefetchCatracaLeituras)
     } else {
@@ -214,6 +217,14 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
               }
             />
             <Route
+              path="/inteligencia/relatorio-diario"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN']}>
+                  <Layout>{withSuspense(<RelatorioDiarioAnexo />)}</Layout>
+                </ProtectedRoute>
+              }
+            />
+            <Route
               path="/gerenciar-ingressos"
               element={
                 <ProtectedRoute allowedRoles={['ADMIN']}>
@@ -290,6 +301,14 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
               element={
                 <ProtectedRoute allowedRoles={['CASHIER', 'ADMIN']}>
                   <Layout>{withSuspense(<AgendamentosRetaguarda />)}</Layout>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/operacao/remarcacoes"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN']}>
+                  <Layout>{withSuspense(<RemarcacaoVisitaEcommerce />)}</Layout>
                 </ProtectedRoute>
               }
             />

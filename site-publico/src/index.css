@@ -167,6 +167,10 @@ body {
 }
 
 .public-top-link {
+  min-height: 2.5rem;
+  display: inline-flex;
+  align-items: center;
+  touch-action: manipulation;
   font-size: 0.875rem;
   font-weight: 700;
   color: #0f5f90;
@@ -186,6 +190,8 @@ body {
 }
 
 .public-cta-button {
+  min-height: 2.5rem;
+  touch-action: manipulation;
   border: 1px solid color-mix(in srgb, var(--public-secondary) 70%, white 30%);
   border-radius: 0.8rem;
   padding: 0.42rem 0.82rem;
@@ -350,6 +356,8 @@ body {
 }
 
 .public-action {
+  min-height: 2.5rem;
+  touch-action: manipulation;
   transition:
     transform var(--public-dur-mid) var(--public-ease-premium),
     filter var(--public-dur-fast) var(--public-ease-premium),
@@ -377,6 +385,11 @@ body {
   text-underline-offset: 3px;
 }
 
+.public-shell img {
+  max-width: 100%;
+  height: auto;
+}
+
 .public-shell h1,
 .public-shell h2 {
   line-height: 1.03;
@@ -391,6 +404,12 @@ body {
   line-height: 1.55;
 }
 
+.public-shell code,
+.public-shell .font-mono {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .ticket-card,
 .public-panel,
 .public-panel-soft {
@@ -400,6 +419,19 @@ body {
 .ticket-card:hover {
   transform: translateY(-2px);
   box-shadow: var(--public-shadow-strong);
+}
+
+.ticket-card {
+  border-color: color-mix(in srgb, var(--public-secondary) 26%, white 74%);
+}
+
+.ticket-card h3 {
+  letter-spacing: 0.005em;
+}
+
+.ticket-card .public-action {
+  min-height: 2.75rem;
+  font-weight: 800;
 }
 
 .public-shell ::selection {
@@ -497,6 +529,47 @@ body {
   .ticket-modal-card {
     max-height: 92vh;
     overflow-y: auto;
+  }
+
+  .public-action:hover {
+    transform: none;
+    box-shadow: none;
+  }
+
+  .public-cta-button:hover,
+  .public-top-link:hover {
+    transform: none;
+    filter: none;
+  }
+
+  .public-shell .font-mono,
+  .public-shell code {
+    overflow-wrap: anywhere;
+    word-break: break-all;
+  }
+
+  .ticket-card {
+    padding: 0.9rem;
+  }
+
+  .ticket-card h3 {
+    font-size: 1.2rem;
+    line-height: 1.15;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .ticket-card:hover {
+    transform: none;
+    box-shadow: var(--public-shadow);
+  }
+
+  .public-action:hover,
+  .public-cta-button:hover,
+  .public-top-link:hover {
+    transform: none;
+    filter: none;
+    box-shadow: none;
   }
 }
 

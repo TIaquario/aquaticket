@@ -17,6 +17,7 @@ interface OperationalSettings {
   siteEndDate: string | null;
   blockedDatesPdv: string[];
   blockedDatesSite: string[];
+  reportPdfDefaultTemplate: 'operational' | 'director';
   enableTimeSlots: boolean;
   slotDurationMinutes: number;
   slotCapacity: number;
@@ -40,6 +41,7 @@ const defaults: OperationalSettings = {
   siteEndDate: null,
   blockedDatesPdv: [],
   blockedDatesSite: [],
+  reportPdfDefaultTemplate: 'director',
   enableTimeSlots: false,
   slotDurationMinutes: 60,
   slotCapacity: 100,
@@ -103,11 +105,21 @@ export function Operacional() {
           setData({
             ...defaults,
             ...json,
+            reportPdfDefaultTemplate:
+              String(json?.reportPdfDefaultTemplate || 'director').toLowerCase() === 'operational'
+                ? 'operational'
+                : 'director',
             pdvStartDate: json?.pdvStartDate ? toDateInput(json.pdvStartDate) : null,
             pdvEndDate: json?.pdvEndDate ? toDateInput(json.pdvEndDate) : null,
             siteStartDate: json?.siteStartDate ? toDateInput(json.siteStartDate) : null,
             siteEndDate: json?.siteEndDate ? toDateInput(json.siteEndDate) : null,
           });
+          window.localStorage.setItem(
+            'report_pdf_default_template',
+            String(json?.reportPdfDefaultTemplate || 'director').toLowerCase() === 'operational'
+              ? 'operational'
+              : 'director'
+          );
         }
       } catch (error) {
         console.error('Erro ao carregar operacional:', error);
@@ -208,6 +220,13 @@ export function Operacional() {
 
       const json = await res.json().catch(() => null);
       if (!res.ok) throw new Error(json?.error || 'Falha ao salvar operacional');
+      window.localStorage.setItem(
+        'report_pdf_default_template',
+        String(json?.reportPdfDefaultTemplate || data.reportPdfDefaultTemplate || 'director').toLowerCase() ===
+          'operational'
+          ? 'operational'
+          : 'director'
+      );
       notify('success', 'Configurações operacionais salvas com sucesso.');
     } catch (error: unknown) {
       notify('error', `Erro ao salvar operacional: ${getErrorMessage(error)}`);
@@ -263,6 +282,26 @@ export function Operacional() {
               <div>
                 <label className={label}>Fechamento geral</label>
                 <input type="time" className={input} value={data.closingTime} onChange={(e) => setData({ ...data, closingTime: e.target.value })} />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className={label}>Template PDF padrão dos relatórios</label>
+                <select
+                  className={input}
+                  value={data.reportPdfDefaultTemplate}
+                  onChange={(e) =>
+                    setData((prev) => ({
+                      ...prev,
+                      reportPdfDefaultTemplate:
+                        e.target.value === 'operational' ? 'operational' : 'director',
+                    }))
+                  }
+                >
+                  <option value="director">Diretoria (capa + executivo)</option>
+                  <option value="operational">Operacional (enxuto)</option>
+                </select>
               </div>
             </div>
 

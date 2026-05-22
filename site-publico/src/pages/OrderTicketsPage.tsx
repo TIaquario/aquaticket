@@ -61,6 +61,24 @@ type PaymentReceiptInfo = {
   authorizationCode: string;
 };
 
+const extractVisitDateFromOrder = (order: Order | null): string | null => {
+  const txs = order?.Order?.Transaction;
+  if (!Array.isArray(txs)) return null;
+  for (const tx of txs) {
+    const fiscal =
+      tx?.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+        ? (tx.fiscalData as Record<string, unknown>)
+        : null;
+    const metadata =
+      fiscal?.metadata && typeof fiscal.metadata === 'object' && !Array.isArray(fiscal.metadata)
+        ? (fiscal.metadata as Record<string, unknown>)
+        : null;
+    const raw = String(metadata?.visitDate || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  }
+  return null;
+};
+
 export function OrderTicketsPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -93,7 +111,7 @@ export function OrderTicketsPage() {
 
       const response = await axios.get(`${API_BASE_URL}/api/public/orders/${id}/tickets`, {
         headers: {
-          'x-api-key': API_KEY,
+          ...(API_KEY ? { 'x-api-key': API_KEY } : {}),
           Authorization: `Bearer ${token}`,
         },
       });
@@ -168,6 +186,8 @@ export function OrderTicketsPage() {
     }))
   );
   const totalEntradas = allTickets.reduce((acc, ticket) => acc + ticket.maxUses, 0);
+  const visitDate = extractVisitDateFromOrder(order);
+  const visitDateLabel = visitDate ? visitDate.split('-').reverse().join('/') : null;
   const paymentInfos: PaymentReceiptInfo[] = (order.Order?.Transaction || []).map((tx) => {
     const fiscal =
       tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
@@ -205,7 +225,7 @@ export function OrderTicketsPage() {
         rightContent={
           <button
             onClick={() => window.print()}
-            className="public-action rounded-xl bg-emerald-400 px-5 py-2.5 text-sm font-black uppercase tracking-wide text-emerald-950 transition hover:bg-emerald-300"
+            className="public-action w-full rounded-xl bg-emerald-400 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-emerald-950 transition hover:bg-emerald-300 sm:w-auto sm:px-5 sm:text-sm"
           >
             Imprimir / PDF
           </button>
@@ -224,6 +244,17 @@ export function OrderTicketsPage() {
             <div>
               <p className="text-cyan-900/60">Data</p>
               <p className="font-bold text-cyan-900">{new Date(order.Order?.createdAt || order.createdAt).toLocaleDateString('pt-BR')}</p>
+            </div>
+            <div>
+              <p className="text-cyan-900/60">Válido para</p>
+              {visitDateLabel ? (
+                <span className="inline-flex items-center gap-2 rounded-full border border-emerald-300/60 bg-emerald-50 px-3 py-1 text-xs font-black uppercase tracking-wide text-emerald-800">
+                  <span className="inline-block h-2 w-2 rounded-full bg-emerald-500" />
+                  Data ativa: {visitDateLabel}
+                </span>
+              ) : (
+                <p className="font-bold text-cyan-900">-</p>
+              )}
             </div>
             <div>
               <p className="text-cyan-900/60">Cliente</p>
@@ -248,13 +279,13 @@ export function OrderTicketsPage() {
             <h2 className="text-xl font-black text-cyan-900">Dados do pagamento</h2>
             <div className="mt-4 space-y-3">
               {paymentInfos.map((info, index) => (
-                <div key={`${info.paymentTransactionId}-${index}`} className="rounded-xl border border-cyan-300/35 bg-cyan-50/60 p-4">
+                <div key={`${info.paymentTransactionId}-${index}`} className="overflow-hidden rounded-xl border border-cyan-300/35 bg-cyan-50/60 p-4">
                   <div className="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
                     <p><span className="text-cyan-900/60">Método:</span> <span className="font-bold text-cyan-900">{info.method}</span></p>
                     <p><span className="text-cyan-900/60">Status:</span> <span className="font-bold text-cyan-900">{info.status}</span></p>
-                    <p><span className="text-cyan-900/60">Transação:</span> <span className="font-mono text-cyan-900">{info.paymentTransactionId}</span></p>
-                    <p><span className="text-cyan-900/60">NSU:</span> <span className="font-mono text-cyan-900">{info.nsu}</span></p>
-                    <p className="sm:col-span-2"><span className="text-cyan-900/60">Autorização:</span> <span className="font-mono text-cyan-900">{info.authorizationCode}</span></p>
+                    <p className="min-w-0"><span className="text-cyan-900/60">Transação:</span> <span className="block break-all font-mono text-xs text-cyan-900 sm:text-sm">{info.paymentTransactionId}</span></p>
+                    <p className="min-w-0"><span className="text-cyan-900/60">NSU:</span> <span className="block break-all font-mono text-xs text-cyan-900 sm:text-sm">{info.nsu}</span></p>
+                    <p className="min-w-0 sm:col-span-2"><span className="text-cyan-900/60">Autorização:</span> <span className="block break-all font-mono text-xs text-cyan-900 sm:text-sm">{info.authorizationCode}</span></p>
                   </div>
                 </div>
               ))}
@@ -308,6 +339,7 @@ export function OrderTicketsPage() {
 
               <div className="mt-5 rounded-xl border border-cyan-300/40 bg-cyan-50/80 p-3 text-sm text-cyan-900/75">
                 Válido para {ticket.maxUses} entrada(s). Restantes: {Math.max(0, ticket.maxUses - ticket.usedCount)}.
+                {visitDateLabel ? ` Data da visita: ${visitDateLabel}.` : ''}
               </div>
             </article>
           ))}

@@ -114,7 +114,7 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
         },
         {
           headers: {
-            'x-api-key': API_KEY,
+            ...(API_KEY ? { 'x-api-key': API_KEY } : {}),
             Authorization: `Bearer ${token}`,
           },
         }

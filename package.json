@@ -27,6 +27,8 @@
         "typecheck": "tsc --noEmit -p tsconfig.json",
         "db:seed": "ts-node prisma/seed.ts",
         "db:fix:ticket-codes": "node scripts/fix-ticket-codes-2-10-14-15.js",
+        "monitor:consistency": "node runtime/consistency-monitor.js",
+        "monitor:consistency:fix": "node runtime/consistency-monitor.js --fix",
         "fix:encoding": "node scripts/fix-encoding.js",
         "check:encoding": "node scripts/check-encoding.js",
         "encoding": "npm run fix:encoding && npm run check:encoding"

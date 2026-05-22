@@ -1,6 +1,7 @@
 ﻿import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { apiUrl } from '../lib/apiBase';
+import { exportCustomPdf, exportCustomXlsx } from '../lib/reportExport';
 
 type SchedulingKind = 'SOLICITACAO' | 'RESERVA' | 'AGENDAMENTO';
 type SchedulingStatus = 'SOLICITADO' | 'RESERVADO' | 'CONFIRMADO' | 'CANCELADO' | 'CONCLUIDO';
@@ -414,35 +415,55 @@ export function AgendamentosRetaguarda() {
         atualizado_em: row.updatedAt,
       }));
 
-      const response = await fetch(apiUrl('/relatorios/catalogo/xlsx-custom'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
+      await exportCustomXlsx(
+        token,
+        {
           reportTitle: 'Central de Agendamentos',
           data: rows,
-        }),
-      });
-
-      if (!response.ok) {
-        const payload = (await response.json()) as { error?: string };
-        throw new Error(payload.error || 'Falha ao exportar XLSX');
-      }
-
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `agendamentos_${new Date().toISOString().slice(0, 10)}.xlsx`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+        },
+        `agendamentos_${new Date().toISOString().slice(0, 10)}.xlsx`
+      );
       setSuccess('Exportação XLSX concluída.');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Erro ao exportar XLSX');
+    }
+  };
+
+  const exportPdf = async () => {
+    if (!token || items.length === 0) {
+      setError('Não há registros para exportar.');
+      return;
+    }
+    setError('');
+    setSuccess('');
+    try {
+      const rows = items.map((row) => ({
+        id: row.id,
+        tipo: row.kind,
+        status: row.status,
+        prioridade: row.priority,
+        origem: row.source,
+        responsavel: row.contactName,
+        telefone: row.contactPhone,
+        email: row.contactEmail || '',
+        data_desejada: row.preferredDate,
+        horario_desejado: row.preferredTime || '',
+        tamanho_grupo: row.groupSize,
+        atendente_responsavel: row.assignedTo || '',
+        sla_deadline: row.slaDeadline || '',
+        criado_em: row.createdAt,
+      }));
+      await exportCustomPdf(
+        token,
+        {
+          reportTitle: 'Central de Agendamentos',
+          data: rows,
+        },
+        `agendamentos_${new Date().toISOString().slice(0, 10)}.pdf`
+      );
+      setSuccess('Exportação PDF concluída.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Erro ao exportar PDF');
     }
   };
 
@@ -635,6 +656,13 @@ export function AgendamentosRetaguarda() {
             className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
           >
             Exportar XLSX
+          </button>
+          <button
+            type="button"
+            onClick={() => void exportPdf()}
+            className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700"
+          >
+            Exportar PDF
           </button>
         </div>
 

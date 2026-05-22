@@ -58,6 +58,7 @@ export class BradescoPixProvider implements IPixProvider {
   private readonly createChargePath = (process.env.BRADESCO_PIX_CREATE_CHARGE_PATH || '/v2/cob').trim();
   private readonly createChargeMethod = ((process.env.BRADESCO_PIX_CREATE_CHARGE_METHOD || 'PUT').trim().toUpperCase() as HttpMethod);
   private readonly queryChargePath = (process.env.BRADESCO_PIX_QUERY_CHARGE_PATH || '/v2/cob').trim();
+  private readonly queryPixByTxidPath = (process.env.BRADESCO_PIX_QUERY_PIX_BY_TXID_PATH || '/v2/pix').trim();
   private readonly refundPathTemplate = (process.env.BRADESCO_PIX_REFUND_PATH || '/v2/pix/{e2eid}/devolucao/{id}').trim();
   private readonly qrcodePathTemplate = (process.env.BRADESCO_PIX_QRCODE_PATH || '/v2/loc/{id}/qrcode').trim();
   private readonly timeoutMs = Number(process.env.BRADESCO_PIX_TIMEOUT_MS || 15000);
@@ -238,8 +239,16 @@ export class BradescoPixProvider implements IPixProvider {
         auth: true,
       });
 
-      const status = this.mapBradescoStatusToPaymentStatus(response);
-      const message = this.extractStatusMessage(response, status);
+      let status = this.mapBradescoStatusToPaymentStatus(response);
+      let message = this.extractStatusMessage(response, status);
+
+      if (status === PaymentStatus.PENDING) {
+        const settledViaPixList = await this.tryResolveSettlementByPixList(providerTransactionId);
+        if (settledViaPixList) {
+          status = PaymentStatus.APPROVED;
+          message = 'Pagamento aprovado';
+        }
+      }
 
       trackedBase.status = status;
       trackedBase.lastMessage = message;
@@ -281,6 +290,21 @@ export class BradescoPixProvider implements IPixProvider {
         status: trackedBase.status,
         message: (error as Error).message || trackedBase.lastMessage || 'Falha ao consultar PIX Bradesco',
       };
+    }
+  }
+
+  private async tryResolveSettlementByPixList(providerTransactionId: string): Promise<boolean> {
+    try {
+      const url = new URL(`${this.baseUrl}${this.queryPixByTxidPath}`);
+      url.searchParams.set('txid', providerTransactionId);
+      const response = await this.requestJson<any>({
+        method: 'GET',
+        url: url.toString(),
+        auth: true,
+      });
+      return this.hasPixSettlementRecursive(response);
+    } catch {
+      return false;
     }
   }
 

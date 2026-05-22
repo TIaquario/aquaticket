@@ -68,7 +68,7 @@ function App() {
   const [cart, setCart] = useState<CartItem[]>(() => loadStoredCart());
   const [visitDate, setVisitDate] = useState<string>(() => loadStoredVisitDate());
   const [publicTheme, setPublicTheme] = useState<PublicSiteTheme>(getCurrentPublicTheme());
-  const [themeReady, setThemeReady] = useState(false);
+  const themeReady = true;
   const cartRef = useRef<CartItem[]>([]);
 
   useEffect(() => {
@@ -93,7 +93,7 @@ function App() {
 
   useEffect(() => {
     let mounted = true;
-    loadPublicTheme().then((theme) => {
+    loadPublicTheme({ lite: true }).then((theme) => {
       if (mounted) {
         setPublicTheme(theme);
         configureGoogleAds({
@@ -104,11 +104,19 @@ function App() {
           debug: Boolean(theme.googleAds?.debug),
         });
         initGoogleAdsTag();
-        setThemeReady(true);
       }
-    }).catch(() => {
-      if (mounted) setThemeReady(true);
-    });
+      return loadPublicTheme();
+    }).then((fullTheme) => {
+      if (!mounted || !fullTheme) return;
+      setPublicTheme(fullTheme);
+      configureGoogleAds({
+        enabled: Boolean(fullTheme.googleAds?.enabled),
+        adsId: String(fullTheme.googleAds?.adsId || ''),
+        conversionLabelPurchase: String(fullTheme.googleAds?.conversionLabelPurchase || ''),
+        conversionLabelBeginCheckout: String(fullTheme.googleAds?.conversionLabelBeginCheckout || ''),
+        debug: Boolean(fullTheme.googleAds?.debug),
+      });
+    }).catch(() => undefined);
     return () => {
       mounted = false;
     };

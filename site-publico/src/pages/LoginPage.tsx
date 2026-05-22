@@ -114,7 +114,12 @@ export function LoginPage() {
       <div className="w-full max-w-md">
         <div className="mb-8 text-center">
           <Link to="/" className="inline-flex items-center justify-center rounded-xl border border-cyan-300/60 bg-cyan-50 p-3">
-            <img src="/branding/logo-aquaticket.png" alt="AquaTicket" className="h-10 w-auto" />
+            <img
+              src="/branding/logo-aquaticket.png"
+              alt="AquaTicket"
+              className="h-10 w-16 shrink-0 object-contain"
+              style={{ maxWidth: '64px', maxHeight: '40px' }}
+            />
           </Link>
           <h1 className="mt-4 text-3xl font-black text-slate-950">Bem-vindo de volta</h1>
           <p className="mt-2 text-slate-900">Acesse sua conta para continuar a planejar momentos que podem virar lembranças para a vida toda.</p>

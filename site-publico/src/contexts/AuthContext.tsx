@@ -68,7 +68,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isLoading] = useState(false);
 
   useEffect(() => {
-    axios.defaults.headers.common['x-api-key'] = API_KEY;
+    if (API_KEY) {
+      axios.defaults.headers.common['x-api-key'] = API_KEY;
+    } else {
+      delete axios.defaults.headers.common['x-api-key'];
+    }
     if (token) {
       axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
       return;
@@ -83,7 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         password,
       }, {
         headers: {
-          'x-api-key': API_KEY
+          ...(API_KEY ? { 'x-api-key': API_KEY } : {}),
         }
       });
 
@@ -107,7 +111,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const response = await axios.post(`${API_URL}/api/public/auth/register`, data, {
         headers: {
-          'x-api-key': API_KEY
+          ...(API_KEY ? { 'x-api-key': API_KEY } : {}),
         }
       });
 
@@ -142,7 +146,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const response = await axios.put(`${API_URL}/api/public/profile`, data, {
         headers: {
           'Authorization': `Bearer ${token}`,
-          'x-api-key': API_KEY
+          ...(API_KEY ? { 'x-api-key': API_KEY } : {}),
         }
       });
 

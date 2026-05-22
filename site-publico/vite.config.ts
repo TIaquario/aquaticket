@@ -1,6 +1,8 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
+const APP_BUILD_ID = new Date().toISOString()
+
 const ALLOWED_HOSTS = [
   'ticket.aquariodeubatuba.com.br',
   'api-ticket.aquariodeubatuba.com.br',
@@ -12,6 +14,9 @@ const ALLOWED_HOSTS = [
 // https://vitejs.dev/config/
 export default defineConfig({
   plugins: [react()],
+  define: {
+    __APP_VERSION__: JSON.stringify(APP_BUILD_ID),
+  },
   server: {
     port: 5174,
     host: true,

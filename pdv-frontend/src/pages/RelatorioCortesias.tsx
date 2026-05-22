@@ -1,6 +1,7 @@
 ﻿import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import { API_BASE_URL, apiUrl } from '../lib/apiBase';
+import { API_BASE_URL } from '../lib/apiBase';
+import { exportCustomPdf, exportCustomXlsx } from '../lib/reportExport';
 import { CenteredNotice } from '../components/CenteredNotice';
 
 interface CortesiaItem {
@@ -37,6 +38,9 @@ export function RelatorioCortesias() {
   const [relatorio, setRelatorio] = useState<RelatorioCortesiasData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [filtro, setFiltro] = useState<Filtro>('todos');
+  const [search, setSearch] = useState('');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
   const [activeTab, setActiveTab] = useState<CortesiaTab>('resumo');
   const [notice, setNotice] = useState<Notice>(null);
 
@@ -73,17 +77,51 @@ export function RelatorioCortesias() {
     }
   };
 
+  const applyDatePreset = (mode: 'today' | 'last7' | 'last30' | 'month') => {
+    const now = new Date();
+    const toInput = (d: Date) => d.toISOString().slice(0, 10);
+    if (mode === 'today') {
+      const day = toInput(now);
+      setStartDate(day);
+      setEndDate(day);
+      return;
+    }
+    if (mode === 'last7') {
+      const start = new Date(now);
+      start.setDate(now.getDate() - 6);
+      setStartDate(toInput(start));
+      setEndDate(toInput(now));
+      return;
+    }
+    if (mode === 'last30') {
+      const start = new Date(now);
+      start.setDate(now.getDate() - 29);
+      setStartDate(toInput(start));
+      setEndDate(toInput(now));
+      return;
+    }
+    const start = new Date(now.getFullYear(), now.getMonth(), 1);
+    setStartDate(toInput(start));
+    setEndDate(toInput(now));
+  };
+
   const cortesiasFiltradas = useMemo(
     () =>
       relatorio?.cortesias.filter((c) => {
         const totalUsados = c.items.reduce((sum, i) => sum + i.usado, 0);
         const totalIngressos = c.items.reduce((sum, i) => sum + i.ticketsGerados, 0);
+        const text = `${c.id} ${c.observacao || ''} ${c.items.map((i) => i.tipo).join(' ')}`.toLowerCase();
+        const matchesSearch = !search.trim() || text.includes(search.trim().toLowerCase());
 
-        if (filtro === 'usados') return totalUsados === totalIngressos;
-        if (filtro === 'pendentes') return totalUsados < totalIngressos;
-        return true;
+        const dataISO = new Date(c.data).toISOString().slice(0, 10);
+        const matchesStart = !startDate || dataISO >= startDate;
+        const matchesEnd = !endDate || dataISO <= endDate;
+
+        if (filtro === 'usados') return totalUsados === totalIngressos && matchesSearch && matchesStart && matchesEnd;
+        if (filtro === 'pendentes') return totalUsados < totalIngressos && matchesSearch && matchesStart && matchesEnd;
+        return matchesSearch && matchesStart && matchesEnd;
       }) || [],
-    [relatorio, filtro]
+    [relatorio, filtro, search, startDate, endDate]
   );
 
   const resumo = useMemo(() => {
@@ -95,6 +133,36 @@ export function RelatorioCortesias() {
     return { total, ingressos, usados, pendentes, taxaUso };
   }, [relatorio]);
 
+  const activeFilterChips = useMemo(() => {
+    const chips: string[] = [];
+    if (search.trim()) chips.push(`Busca: "${search.trim()}"`);
+    if (startDate || endDate) chips.push(`Período: ${startDate || '...'} até ${endDate || '...'}`);
+    if (filtro === 'pendentes') chips.push('Status: Pendentes');
+    if (filtro === 'usados') chips.push('Status: Usados');
+    if (filtro === 'todos') chips.push('Status: Todos');
+    return chips;
+  }, [search, startDate, endDate, filtro]);
+
+  const buildExportRows = () =>
+    cortesiasFiltradas.map((cortesia) => {
+      const totalUsados = cortesia.items.reduce((sum, i) => sum + i.usado, 0);
+      const totalIngressos = cortesia.items.reduce((sum, i) => sum + i.ticketsGerados, 0);
+      const pendentes = totalIngressos - totalUsados;
+      const status = totalUsados === totalIngressos ? 'USADO' : totalUsados > 0 ? 'PARCIAL' : 'PENDENTE';
+      const tipos = cortesia.items.map((item) => item.tipo).join(' | ');
+
+      return {
+        data: new Date(cortesia.data).toLocaleString('pt-BR'),
+        pedido: cortesia.id,
+        tipos,
+        quantidadeTotal: totalIngressos,
+        usadosTotal: totalUsados,
+        pendentesTotal: pendentes,
+        status,
+        observacao: (cortesia.observacao || '').replace(/[\r\n]+/g, ' '),
+      };
+    });
+
   const exportXlsx = async () => {
     if (!cortesiasFiltradas.length) {
       notify('error', 'Não há dados para exportar XLSX.');
@@ -103,53 +171,46 @@ export function RelatorioCortesias() {
     if (!token) return;
 
     try {
-      const rows = cortesiasFiltradas.map((cortesia) => {
-        const totalUsados = cortesia.items.reduce((sum, i) => sum + i.usado, 0);
-        const totalIngressos = cortesia.items.reduce((sum, i) => sum + i.ticketsGerados, 0);
-        const pendentes = totalIngressos - totalUsados;
-        const status = totalUsados === totalIngressos ? 'USADO' : totalUsados > 0 ? 'PARCIAL' : 'PENDENTE';
-        const tipos = cortesia.items.map((item) => item.tipo).join(' | ');
-
-        return {
-          data: new Date(cortesia.data).toLocaleString('pt-BR'),
-          pedido: cortesia.id,
-          tipos,
-          quantidadeTotal: totalIngressos,
-          usadosTotal: totalUsados,
-          pendentesTotal: pendentes,
-          status,
-          observacao: (cortesia.observacao || '').replace(/[\r\n]+/g, ' '),
-        };
-      });
-
-      const response = await fetch(apiUrl('/relatorios/catalogo/xlsx-custom'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
+      const rows = buildExportRows();
+      await exportCustomXlsx(
+        token,
+        {
           reportTitle: 'Relatório de Cortesias',
           data: rows,
-        }),
-      });
-
-      if (!response.ok) throw new Error('Erro ao exportar XLSX de cortesias');
-
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `relatorio_cortesias_${new Date().toISOString().slice(0, 10)}.xlsx`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+        },
+        `relatorio_cortesias_${new Date().toISOString().slice(0, 10)}.xlsx`
+      );
 
       notify('success', 'XLSX de cortesias exportado.');
     } catch (error) {
       console.error('Erro ao exportar XLSX de cortesias:', error);
       notify('error', 'Falha ao exportar XLSX de cortesias.');
+    }
+  };
+
+  const exportPdf = async () => {
+    if (!cortesiasFiltradas.length) {
+      notify('error', 'Não há dados para exportar PDF.');
+      return;
+    }
+    if (!token) return;
+
+    try {
+      const rows = buildExportRows();
+      await exportCustomPdf(
+        token,
+        {
+          reportTitle: 'Relatório de Cortesias',
+          startDate: startDate || undefined,
+          endDate: endDate || undefined,
+          data: rows,
+        },
+        `relatorio_cortesias_${new Date().toISOString().slice(0, 10)}.pdf`
+      );
+      notify('success', 'PDF de cortesias exportado.');
+    } catch (error) {
+      console.error('Erro ao exportar PDF de cortesias:', error);
+      notify('error', 'Falha ao exportar PDF de cortesias.');
     }
   };
 
@@ -187,12 +248,67 @@ export function RelatorioCortesias() {
       </section>
 
       <section className={card}>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5">
+          <div className="xl:col-span-2">
+            <label className="block text-sm font-medium text-gray-700 mb-1">Busca</label>
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+              placeholder="Pedido, observação ou tipo de cortesia"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Data início</label>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Data fim</label>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+            />
+          </div>
+          <div className="flex items-end">
+            <button
+              onClick={fetchRelatorio}
+              className="w-full bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 text-sm font-semibold"
+            >
+              Atualizar dados
+            </button>
+          </div>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={fetchRelatorio}
-            className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 text-sm font-semibold"
+            onClick={() => applyDatePreset('today')}
+            className="px-3 py-1 rounded-md border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
-            Atualizar dados
+            Hoje
+          </button>
+          <button
+            onClick={() => applyDatePreset('last7')}
+            className="px-3 py-1 rounded-md border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Últimos 7 dias
+          </button>
+          <button
+            onClick={() => applyDatePreset('last30')}
+            className="px-3 py-1 rounded-md border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Últimos 30 dias
+          </button>
+          <button
+            onClick={() => applyDatePreset('month')}
+            className="px-3 py-1 rounded-md border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Mês atual
           </button>
           <button
             onClick={() => setFiltro('todos')}
@@ -218,6 +334,25 @@ export function RelatorioCortesias() {
           >
             Usados
           </button>
+          <button
+            onClick={() => {
+              setSearch('');
+              setStartDate('');
+              setEndDate('');
+              setFiltro('todos');
+            }}
+            className="px-3 py-1 rounded-md border border-rose-300 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+          >
+            Limpar filtros
+          </button>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Filtros ativos:</span>
+          {activeFilterChips.map((chip) => (
+            <span key={chip} className="inline-flex rounded-full border border-cyan-200 bg-cyan-50 px-3 py-1 text-xs font-semibold text-cyan-800">
+              {chip}
+            </span>
+          ))}
         </div>
       </section>
 
@@ -323,6 +458,12 @@ export function RelatorioCortesias() {
               className="bg-emerald-600 text-white px-4 py-2 rounded-lg hover:bg-emerald-700 text-sm font-semibold"
             >
               Exportar XLSX
+            </button>
+            <button
+              onClick={exportPdf}
+              className="bg-rose-600 text-white px-4 py-2 rounded-lg hover:bg-rose-700 text-sm font-semibold"
+            >
+              Exportar PDF
             </button>
           </div>
         </section>

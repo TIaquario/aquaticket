@@ -49,6 +49,7 @@ const menuItems: MenuItem[] = [
     children: [
       { path: '/', icon: 'pdv', label: 'PDV Bilheteria', roles: ['CASHIER', 'ADMIN'] },
       { path: '/operacao/agendamentos', icon: 'agendamentos', label: 'Agendamentos', roles: ['CASHIER', 'ADMIN'] },
+      { path: '/operacao/remarcacoes', icon: 'agendamentos', label: 'Remarcação E-commerce', roles: ['ADMIN'] },
       { path: '/portaria', icon: 'gate', label: 'Portaria', roles: ['GATE', 'ADMIN'] },
       { path: '/fechamento-caixa', icon: 'caixa', label: 'Caixa', roles: ['CASHIER', 'ADMIN'] },
       { path: '/operacao/estornos', icon: 'estornos', label: 'Estornos', roles: ['CASHIER', 'ADMIN'] },
@@ -78,8 +79,10 @@ const menuItems: MenuItem[] = [
     description: 'Relatórios e visão executiva',
     roles: ['ADMIN'],
     children: [
+      { path: '/admin', icon: 'dashboard', label: 'Painel Executivo', roles: ['ADMIN'] },
       { path: '/gestao/modulos', icon: 'modulos', label: 'Módulos', roles: ['ADMIN'] },
       { path: '/inteligencia/visitantes-tempo-real', icon: 'dashboard', label: 'Visitantes Tempo Real', roles: ['ADMIN'] },
+      { path: '/inteligencia/relatorio-diario', icon: 'relatorios', label: 'Relatório Diário', roles: ['ADMIN'] },
       { path: '/cortesia', icon: 'cortesia', label: 'Cortesias', roles: ['ADMIN'] },
       { path: '/relatorios', icon: 'relatorios', label: 'Relatórios', roles: ['ADMIN'] },
       { path: '/relatorio/cortesias', icon: 'relatorio-cortesias', label: 'Cortesias', roles: ['ADMIN'] },
@@ -92,7 +95,6 @@ const menuItems: MenuItem[] = [
     description: 'Controle do sistema e acessos',
     roles: ['ADMIN'],
     children: [
-      { path: '/admin', icon: 'dashboard', label: 'Dashboard', roles: ['ADMIN'] },
       { path: '/users', icon: 'usuarios', label: 'Usuários', roles: ['ADMIN'] },
       { path: '/api-keys', icon: 'api', label: 'API Keys', roles: ['ADMIN'] },
       { path: '/auditoria/sistema', icon: 'auditoria', label: 'Auditoria', roles: ['ADMIN'] },

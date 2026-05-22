@@ -7,7 +7,7 @@ import { API_BASE_URL } from '../lib/apiBase';
 import { BRAND_MEMORY_SIGNATURE } from '../lib/brandNarrative';
 import { PublicHeader } from '../components/PublicHeader';
 import { PublicDatePicker } from '../components/PublicDatePicker';
-import { resolvePublicTicketImage, type PublicSiteTheme } from '../utils/publicTheme';
+import { type PublicSiteTheme } from '../utils/publicTheme';
 import { usePublicOperationalStatus } from '../hooks/usePublicOperationalStatus';
 import type { CSSProperties } from 'react';
 
@@ -141,13 +141,14 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
     }).catch(() => undefined);
   };
 
-  const promoBanners = useMemo(
-    () =>
-      (publicTheme.promoBanners || [])
-        .filter((src) => String(src || '').trim())
-        .map((src, index) => ({ src, alt: `Banner promocional ${index + 1}` })),
-    [publicTheme.promoBanners]
-  );
+  const promoBanners = useMemo(() => {
+    const preferred = isMobileLayout
+      ? (publicTheme.promoBannersMobile || []).filter((src) => String(src || '').trim())
+      : (publicTheme.promoBanners || []).filter((src) => String(src || '').trim());
+    const fallback = (publicTheme.promoBanners || []).filter((src) => String(src || '').trim());
+    const sourceList = preferred.length > 0 ? preferred : fallback;
+    return sourceList.map((src, index) => ({ src, alt: `Banner promocional ${index + 1}` }));
+  }, [publicTheme.promoBanners, publicTheme.promoBannersMobile, isMobileLayout]);
   const isVideoBanner = (src: string) => {
     const normalized = String(src || '').trim().toLowerCase();
     if (normalized.startsWith('data:video/')) return true;
@@ -645,14 +646,40 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
       const response = await axios.get(`${API_BASE_URL}/api/public/tickets`, {
         params: {
           date: visitDate,
+          compact: 1,
         },
         headers: {
-          'x-api-key': API_KEY,
-          'Cache-Control': 'no-cache',
-          Pragma: 'no-cache',
+          ...(API_KEY ? { 'x-api-key': API_KEY } : {}),
         },
       });
-      setTickets(response.data);
+      const list = Array.isArray(response.data) ? response.data : [];
+      setTickets(list);
+
+      const ids = list.map((ticket: Ticket) => String(ticket.id || '').trim()).filter(Boolean);
+      if (ids.length > 0) {
+        void axios
+          .get(`${API_BASE_URL}/api/public/tickets/images`, {
+            params: { ids: ids.join(',') },
+            headers: {
+              ...(API_KEY ? { 'x-api-key': API_KEY } : {}),
+            },
+          })
+          .then((imageRes) => {
+            const imageMap = imageRes?.data?.images || {};
+            setTickets((prev) =>
+              prev.map((ticket) => {
+                const match = imageMap[ticket.id];
+                if (!match) return ticket;
+                return {
+                  ...ticket,
+                  imageUrl: match.imageUrl ?? ticket.imageUrl ?? null,
+                  imageFit: (match.imageFit as 'CONTAIN' | 'COVER' | null) ?? ticket.imageFit ?? null,
+                };
+              })
+            );
+          })
+          .catch(() => undefined);
+      }
     } catch (error) {
       console.error('Erro ao carregar ingressos:', error);
     } finally {
@@ -1237,22 +1264,33 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
                 {filteredTickets.map((ticket) => (
                   <article
                     key={ticket.id}
-                    className="ticket-card group overflow-hidden rounded-[2rem] border border-cyan-300/40 bg-[linear-gradient(180deg,_rgba(255,255,255,0.95),_rgba(240,249,255,0.88))] p-4 shadow-[0_24px_90px_rgba(103,232,249,0.15)] transition hover:-translate-y-1 hover:border-cyan-200/45 hover:shadow-[0_30px_100px_rgba(34,211,238,0.18)]"
+                    className="ticket-card group flex h-full flex-col overflow-hidden rounded-[2rem] border border-cyan-300/40 bg-[linear-gradient(180deg,_rgba(255,255,255,0.95),_rgba(240,249,255,0.88))] p-4 shadow-[0_24px_90px_rgba(103,232,249,0.15)] transition hover:-translate-y-1 hover:border-cyan-200/45 hover:shadow-[0_30px_100px_rgba(34,211,238,0.18)]"
                   >
                     {(() => {
+                      const ticketImageUrl = String(ticket.imageUrl || '').trim() || null;
                       const imageFitClass = ticket.imageFit === 'COVER' ? 'object-cover' : 'object-contain';
+                      const imagePaddingClass = ticket.imageFit === 'COVER' ? '' : 'p-1.5';
                       return (
                         <>
-                    {resolvePublicTicketImage(ticket.name, ticket.category, ticket.imageUrl) && !imageErrors[ticket.id] && (
+                    {ticketImageUrl && !imageErrors[ticket.id] && (
                       <button
                         type="button"
                         onClick={() => openTicketModal(ticket)}
-                        className="relative mb-4 block w-full overflow-hidden rounded-[1.5rem] border border-cyan-300/45 bg-[#211d74] text-left"
+                        className="relative mb-4 block w-full overflow-hidden rounded-[1.5rem] border border-cyan-300/45 bg-[radial-gradient(circle_at_top,_rgba(20,184,166,0.24),_rgba(15,23,42,0.96)_60%)] text-left shadow-[0_18px_60px_rgba(15,23,42,0.35)]"
                       >
                         <img
-                          src={resolvePublicTicketImage(ticket.name, ticket.category, ticket.imageUrl) || ''}
+                          src={ticketImageUrl}
+                          alt=""
+                          aria-hidden="true"
+                          className="absolute inset-0 h-full w-full scale-110 object-cover object-center opacity-35 blur-md"
+                          loading="lazy"
+                          decoding="async"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-slate-950/55 via-slate-900/15 to-transparent" />
+                        <img
+                          src={ticketImageUrl}
                           alt={`Imagem promocional ${ticket.name}`}
-                          className={`h-48 w-full ${imageFitClass} object-center p-1 transition duration-700 group-hover:scale-105`}
+                          className={`relative z-[1] h-48 w-full ${imageFitClass} ${imagePaddingClass} object-center transition duration-700 group-hover:scale-[1.03]`}
                           loading="lazy"
                           decoding="async"
                           fetchPriority="low"
@@ -1263,10 +1301,10 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
                             }))
                           }
                         />
-                        <div className="absolute bottom-2 right-2 rounded-lg bg-cyan-950/75 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-cyan-50">
+                        <div className="absolute bottom-2 right-2 z-[3] rounded-lg bg-cyan-950/75 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-cyan-50">
                           Oferta especial
                         </div>
-                        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/75 to-transparent p-4">
+                        <div className="absolute inset-x-0 bottom-0 z-[2] bg-gradient-to-t from-slate-950/75 to-transparent p-4">
                           <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-cyan-100/85">Bilheteria oficial</p>
                         </div>
                       </button>
@@ -1274,7 +1312,7 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
                         </>
                       );
                     })()}
-                    <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="flex flex-1 flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                       <div className="flex-1">
                         <h3 className="text-lg font-black leading-tight text-cyan-900">{ticket.name}</h3>
                         <div className="mt-2">
@@ -1287,7 +1325,7 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
                             </span>
                           )}
                         </div>
-                        {ticket.description && <p className="mt-3 line-clamp-2 text-sm leading-relaxed text-slate-700">{ticket.description}</p>}
+                        {ticket.description && <p className="mt-3 min-h-[2.8rem] line-clamp-2 text-sm leading-relaxed text-slate-700">{ticket.description}</p>}
                         <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
                           <span className="text-emerald-700 font-semibold">Disponivel online</span>
                           {ticket.stock <= 30 && (
@@ -1303,12 +1341,12 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
                         </div>
                       </div>
 
-                      <div className="w-full text-left sm:ml-2 sm:w-auto sm:text-right">
+                      <div className="mt-auto w-full text-left sm:ml-2 sm:w-auto sm:self-end sm:text-right">
                         <div className="text-2xl font-black text-cyan-700 sm:text-3xl">R$ {ticket.price.toFixed(2)}</div>
                         <p className="mt-1 text-xs font-semibold uppercase tracking-[0.14em] text-cyan-800/65">
                           Passeio oficial
                         </p>
-                        <div className="mt-3 flex flex-col gap-2">
+                        <div className="mt-3 flex flex-col gap-2 sm:min-w-[170px]">
                           <button
                             onClick={() => openTicketModal(ticket)}
                             className="w-full rounded-2xl border border-cyan-300/70 bg-white px-4 py-2.5 text-xs font-black uppercase tracking-wide text-cyan-900 transition hover:bg-cyan-50 sm:w-auto"
@@ -1573,13 +1611,14 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
 
               <div className="grid grid-cols-1 gap-3 p-3 sm:gap-5 sm:p-5 md:grid-cols-[1.1fr_0.9fr]">
                 <div className="min-w-0">
-                  {resolvePublicTicketImage(selectedTicket.name, selectedTicket.category, selectedTicket.imageUrl) &&
-                    !imageErrors[selectedTicket.id] && (
-                      <div className="overflow-hidden rounded-xl border border-cyan-200/60 bg-[#211d74]">
+                  {String(selectedTicket.imageUrl || '').trim() && !imageErrors[selectedTicket.id] && (
+                      <div className="overflow-hidden rounded-xl border border-cyan-200/60 bg-[radial-gradient(circle_at_top,_rgba(20,184,166,0.24),_rgba(15,23,42,0.96)_60%)]">
                         <img
-                          src={resolvePublicTicketImage(selectedTicket.name, selectedTicket.category, selectedTicket.imageUrl) || ''}
+                          src={String(selectedTicket.imageUrl || '').trim()}
                           alt={`Imagem do ingresso ${selectedTicket.name}`}
-                          className={`h-36 w-full ${selectedTicket.imageFit === 'COVER' ? 'object-cover' : 'object-contain'} object-center p-1 sm:h-52`}
+                          className={`h-36 w-full ${selectedTicket.imageFit === 'COVER' ? 'object-cover' : 'object-contain'} object-center ${
+                            selectedTicket.imageFit === 'COVER' ? '' : 'p-1.5'
+                          } sm:h-52`}
                           loading="lazy"
                           decoding="async"
                           fetchPriority="low"

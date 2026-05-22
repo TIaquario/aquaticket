@@ -714,8 +714,16 @@ export class PaymentService {
   }
 
   private getProviderFromTransactionId(transactionId: string): IPaymentProvider | null {
-    if (transactionId.startsWith('pix_')) return this.pixProvider;
-    if (transactionId.startsWith('tef_')) return this.tefProvider;
+    const normalized = String(transactionId || '').trim();
+    if (!normalized) return null;
+
+    if (normalized.startsWith('pix_')) return this.pixProvider;
+    if (normalized.startsWith('tef_')) return this.tefProvider;
+
+    // Compatibilidade com PIX real: algumas rotinas consultam diretamente o txid
+    // do banco (sem prefixo pix_). Esse txid costuma ter 26-35 chars alfanuméricos.
+    if (/^[a-zA-Z0-9]{26,35}$/.test(normalized)) return this.pixProvider;
+
     return null;
   }
 

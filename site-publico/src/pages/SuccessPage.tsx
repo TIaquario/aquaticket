@@ -138,8 +138,8 @@ export function SuccessPage() {
 
       const response = await axios.get(`${API_BASE_URL}/api/public/orders/${orderId}/tickets`, {
         headers: {
-          'x-api-key': apiKey,
-          Authorization: `Bearer ${token}`,
+          ...(apiKey ? { 'x-api-key': apiKey } : {}),
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
       });
 
@@ -263,7 +263,7 @@ export function SuccessPage() {
   );
 
   const totalEntradas = allTickets.reduce((acc, ticket) => acc + Math.max(1, Number(ticket.maxUses || 1)), 0);
-  const isPendingPurchase = Boolean(pendingPayment?.pending) || totalEntradas === 0;
+  const isPendingPurchase = Boolean(pendingPayment?.pending);
   const paymentInfos = (order.Transaction || []).map((tx) => {
     const fiscal =
       tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
@@ -287,7 +287,7 @@ export function SuccessPage() {
         rightContent={!isPendingPurchase ? (
           <button
             onClick={() => window.print()}
-            className="public-action rounded-xl bg-emerald-400 px-5 py-2.5 text-sm font-black uppercase tracking-wide text-emerald-950 transition hover:bg-emerald-300"
+            className="public-action w-full rounded-xl bg-emerald-400 px-4 py-2.5 text-xs font-black uppercase tracking-wide text-emerald-950 transition hover:bg-emerald-300 sm:w-auto sm:px-5 sm:text-sm"
           >
             Imprimir ingressos
           </button>
@@ -402,8 +402,19 @@ export function SuccessPage() {
               <p className="text-xs font-bold uppercase tracking-[0.18em] text-cyan-700">Dados do pagamento</p>
               <div className="mt-3 space-y-2">
                 {paymentInfos.map((info, index) => (
-                  <div key={`${info.paymentTransactionId}-${index}`} className="rounded-xl border border-cyan-200/50 bg-cyan-50/70 p-3 text-sm text-cyan-950">
-                    {info.method} • {info.status} • NSU {info.nsu} • AUT {info.authorizationCode}
+                  <div key={`${info.paymentTransactionId}-${index}`} className="overflow-hidden rounded-xl border border-cyan-200/50 bg-cyan-50/70 p-3 text-cyan-950">
+                    <p className="text-sm font-bold">
+                      {info.method} • {info.status}
+                    </p>
+                    <p className="mt-1 min-w-0 break-all font-mono text-xs sm:text-sm">
+                      NSU {info.nsu}
+                    </p>
+                    <p className="mt-1 min-w-0 break-all font-mono text-xs sm:text-sm">
+                      AUT {info.authorizationCode}
+                    </p>
+                    <p className="mt-1 min-w-0 break-all font-mono text-xs text-cyan-900/85 sm:text-sm">
+                      TX {info.paymentTransactionId}
+                    </p>
                   </div>
                 ))}
               </div>

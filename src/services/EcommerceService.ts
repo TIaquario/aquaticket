@@ -55,8 +55,25 @@ export class EcommerceService {
 
   async validateApiKey(apiKey: string): Promise<{ valid: boolean; keyData?: any; error?: string }> {
     try {
+      const normalizedApiKey = String(apiKey || '').trim();
+      const envSiteApiKey = String(process.env.SITE_PUBLIC_API_KEY || '').trim();
+
+      // Fallback seguro para operação do site público:
+      // quando a chave oficial está no ambiente mas não existe na tabela api_keys.
+      if (normalizedApiKey && envSiteApiKey && normalizedApiKey === envSiteApiKey) {
+        return {
+          valid: true,
+          keyData: {
+            id: 'env-site-public-api-key',
+            key: normalizedApiKey,
+            isActive: true,
+            rateLimit: 120,
+          },
+        };
+      }
+
       const key = await prisma.apiKey.findUnique({
-        where: { key: apiKey },
+        where: { key: normalizedApiKey },
       });
 
       if (!key) {
@@ -431,7 +448,8 @@ export class EcommerceService {
     const cacheMsRaw = Number(process.env.PUBLIC_TICKETS_CACHE_MS || '4000');
     const cacheMs = Number.isFinite(cacheMsRaw) && cacheMsRaw >= 0 ? cacheMsRaw : 4000;
     const dateKey = visitDateRaw && String(visitDateRaw).trim() ? String(visitDateRaw).trim() : '__NOW__';
-    const cacheKey = `tickets:${dateKey}`;
+    const compact = options?.compact === true;
+    const cacheKey = `tickets:${dateKey}:${compact ? 'compact' : 'full'}`;
     const cached = EcommerceService.publicTicketsCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.payload as Array<Record<string, unknown>>;
@@ -491,7 +509,6 @@ export class EcommerceService {
       orderBy: { name: 'asc' },
     });
 
-    const compact = options?.compact === true;
     const payload = tickets.map((ticket) => {
       const pricing = TicketPricingService.resolvePrice(ticket, 'SITE', referenceDate);
       return {

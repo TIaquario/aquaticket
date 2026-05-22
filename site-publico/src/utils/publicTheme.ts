@@ -114,6 +114,7 @@ export interface PublicSiteTheme {
     meiaIdoso: string;
   };
   promoBanners: string[];
+  promoBannersMobile: string[];
   featureCards: Array<{
     title: string;
     description: string;
@@ -281,6 +282,12 @@ const defaultTheme: PublicSiteTheme = {
     meiaIdoso: '/ingressos/meia-idoso.png',
   },
   promoBanners: [
+    '/branding/promo-meia-geral.png',
+    '/branding/promo-meia-jovem.png',
+    '/branding/promo-meia-pcd.png',
+    '/branding/promo-meia-professores.png',
+  ],
+  promoBannersMobile: [
     '/branding/promo-meia-geral.png',
     '/branding/promo-meia-jovem.png',
     '/branding/promo-meia-pcd.png',
@@ -801,6 +808,10 @@ const mergeTheme = (incoming?: Partial<PublicSiteTheme>): PublicSiteTheme => ({
     Array.isArray(incoming?.promoBanners) && incoming.promoBanners.length > 0
       ? incoming.promoBanners.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim())
       : defaultTheme.promoBanners,
+  promoBannersMobile:
+    Array.isArray(incoming?.promoBannersMobile) && incoming.promoBannersMobile.length > 0
+      ? incoming.promoBannersMobile.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim())
+      : defaultTheme.promoBannersMobile,
   featureCards:
     Array.isArray(incoming?.featureCards) && incoming.featureCards.length > 0
       ? incoming.featureCards
@@ -911,12 +922,13 @@ export const applyPublicTheme = (incoming?: Partial<PublicSiteTheme>): PublicSit
   return activeTheme;
 };
 
-export const loadPublicTheme = async (): Promise<PublicSiteTheme> => {
+export const loadPublicTheme = async (options?: { lite?: boolean }): Promise<PublicSiteTheme> => {
   const api = API_BASE_URL;
   const apiKey = import.meta.env.VITE_API_KEY;
   try {
-    const res = await fetch(`${api}/api/public/site-theme`, {
-      cache: 'no-store',
+    const liteQuery = options?.lite ? '?lite=1' : '';
+    const res = await fetch(`${api}/api/public/site-theme${liteQuery}`, {
+      cache: 'default',
       headers: apiKey ? { 'x-api-key': apiKey } : undefined,
     });
     if (!res.ok) return applyPublicTheme();

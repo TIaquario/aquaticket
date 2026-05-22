@@ -185,7 +185,7 @@
 
 .ultimas-vendas-summary-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -197,6 +197,12 @@
   border-radius: 12px;
   border: 1px solid #dbe4f0;
   background: #fff;
+}
+
+@media (max-width: 900px) {
+  .ultimas-vendas-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .ultimas-vendas-summary-card strong {

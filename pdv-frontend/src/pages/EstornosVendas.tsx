@@ -6,6 +6,7 @@ import {
   type PaymentMethodCanonical,
 } from '../utils/paymentMethod';
 import { apiUrl } from '../lib/apiBase';
+import { exportCustomPdf, exportCustomXlsx } from '../lib/reportExport';
 import { CenteredNotice } from '../components/CenteredNotice';
 
 interface TicketInstance {
@@ -65,6 +66,16 @@ const toNumber = (value: unknown): number => {
   const n = Number(value);
   return Number.isFinite(n) ? n : 0;
 };
+const getOrderStatusMeta = (status: string) => {
+  const normalized = String(status || '').toUpperCase();
+  if (normalized === 'PAID') {
+    return { label: 'Pago', className: 'border-emerald-200 bg-emerald-50 text-emerald-700' };
+  }
+  if (normalized === 'CANCELED') {
+    return { label: 'Cancelado', className: 'border-rose-200 bg-rose-50 text-rose-700' };
+  }
+  return { label: 'Pendente', className: 'border-amber-200 bg-amber-50 text-amber-700' };
+};
 
 const sumPartialCanceledAmount = (transactions: Transaction[]): number =>
   (transactions || []).reduce((acc, tx) => {
@@ -104,6 +115,22 @@ export function EstornosVendas() {
   const [historySearch, setHistorySearch] = useState('');
   const [cancelProtocols, setCancelProtocols] = useState<Record<string, string>>({});
   const [retryingRefundOrderId, setRetryingRefundOrderId] = useState<string | null>(null);
+  const clearFilters = useCallback(() => {
+    const now = new Date();
+    const end = now.toISOString().slice(0, 10);
+    const startRef = new Date(now);
+    startRef.setDate(now.getDate() - 30);
+    const start = startRef.toISOString().slice(0, 10);
+    setStartDate(start);
+    setEndDate(end);
+    setOperatorFilter('TODOS');
+    setPaymentFilter('TODOS');
+    setOnlyUsedBlocked(false);
+    setPaidSearch('');
+    setHistorySearch('');
+    setPaidPage(1);
+    setHistoryPage(1);
+  }, []);
 
   const notify = (type: 'success' | 'error', text: string) => {
     setNotice({ type, text });
@@ -457,6 +484,19 @@ export function EstornosVendas() {
     };
   }, [filteredPaidOrders, filteredCanceledOrders]);
 
+  const activeFilterChips = useMemo(() => {
+    const chips: string[] = [];
+    if (startDate || endDate) {
+      chips.push(`Período: ${startDate || '...'} até ${endDate || '...'}`);
+    }
+    if (operatorFilter !== 'TODOS') chips.push(`Operador: ${operatorFilter}`);
+    if (paymentFilter !== 'TODOS') chips.push(`Pagamento: ${PAYMENT_METHOD_LABEL[paymentFilter] || paymentFilter}`);
+    if (onlyUsedBlocked) chips.push('Somente bloqueados por uso');
+    if (paidSearch.trim()) chips.push(`Busca fila: "${paidSearch.trim()}"`);
+    if (historySearch.trim()) chips.push(`Busca histórico: "${historySearch.trim()}"`);
+    return chips;
+  }, [startDate, endDate, operatorFilter, paymentFilter, onlyUsedBlocked, paidSearch, historySearch]);
+
   const paidQueueSummaryLabel = `Elegíveis no momento: ${paidUsageSummary.eligible}`;
   const paidBlockedSummaryLabel = `Bloqueados por uso: ${paidUsageSummary.blocked}`;
 
@@ -551,32 +591,60 @@ export function EstornosVendas() {
         });
       }
 
-      const response = await fetch(apiUrl('/relatorios/catalogo/xlsx-custom'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
+      await exportCustomXlsx(
+        token,
+        {
           reportTitle: 'Relatório de Estornos',
           data: rows,
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error('Falha ao exportar XLSX de estornos');
-      }
-
-      const blob = await response.blob();
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `estornos_${startDate || 'inicio'}_${endDate || 'fim'}.xlsx`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(url);
+        },
+        `estornos_${startDate || 'inicio'}_${endDate || 'fim'}.xlsx`
+      );
           notify('success', 'XLSX de estornos exportado com sucesso.');
+    } catch (error) {
+      notify('error', (error as Error).message);
+    }
+  };
+
+  const exportPdf = async () => {
+    if (!token) return;
+    try {
+      const rows: Array<Record<string, unknown>> = [];
+      for (const order of filteredPaidOrders) {
+        rows.push({
+          tipoRegistro: 'ELEGIVEL_ESTORNO',
+          pedido: order.id,
+          status: order.status,
+          dataCriacao: order.createdAt,
+          operador: order.user?.name || '',
+          formaPagamento: getOrderPaymentMethods(order).map((method) => PAYMENT_METHOD_LABEL[method]).join(' | '),
+          valorTotal: toNumber(order.total),
+        });
+      }
+      for (const order of filteredCanceledOrders) {
+        rows.push({
+          tipoRegistro: 'CANCELADA',
+          pedido: order.id,
+          status: order.status,
+          dataCriacao: order.createdAt,
+          dataCancelamento: order.canceledAt || '',
+          operador: order.user?.name || '',
+          formaPagamento: getOrderPaymentMethods(order).map((method) => PAYMENT_METHOD_LABEL[method]).join(' | '),
+          valorTotal: toNumber(order.totalCanceled ?? order.total),
+          motivoCancelamento: order.cancelReason || '',
+          protocoloCancelamento: cancelProtocols[order.id] || '',
+        });
+      }
+      await exportCustomPdf(
+        token,
+        {
+          reportTitle: 'Relatório de Estornos',
+          startDate,
+          endDate,
+          data: rows,
+        },
+        `estornos_${startDate || 'inicio'}_${endDate || 'fim'}.pdf`
+      );
+      notify('success', 'PDF de estornos exportado com sucesso.');
     } catch (error) {
       notify('error', (error as Error).message);
     }
@@ -955,6 +1023,13 @@ function getTotalEntries(item: OrderItem) {
             </button>
             <button
               type="button"
+              onClick={clearFilters}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Limpar filtros
+            </button>
+            <button
+              type="button"
               onClick={() => setOnlyUsedBlocked((v) => !v)}
               className={`rounded-lg border px-4 py-2 text-sm font-semibold ${
                 onlyUsedBlocked
@@ -970,10 +1045,30 @@ function getTotalEntries(item: OrderItem) {
             >
               Exportar XLSX
             </button>
+            <button
+              onClick={exportPdf}
+              className="rounded-lg border border-rose-700 bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700"
+            >
+              Exportar PDF
+            </button>
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
           A fila mostra vendas elegíveis e bloqueios por uso. O histórico mantém a trilha gerencial dos cancelamentos já realizados.
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Filtros ativos:</span>
+          {activeFilterChips.length === 0 ? (
+            <span className="inline-flex rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-500">
+              Nenhum (visual padrão)
+            </span>
+          ) : (
+            activeFilterChips.map((chip) => (
+              <span key={chip} className="inline-flex rounded-full border border-cyan-200 bg-cyan-50 px-3 py-1 text-xs font-semibold text-cyan-800">
+                {chip}
+              </span>
+            ))
+          )}
         </div>
       </section>
 
@@ -1044,12 +1139,16 @@ function getTotalEntries(item: OrderItem) {
           {pagedPaidOrders.map((order) => {
             const usage = getOrderUsageSummary(order);
             const hasPendingRefund = hasPendingRefundRetry(order);
+            const statusMeta = getOrderStatusMeta(order.status);
             return (
               <div key={`${order.id}-mobile`} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <p className="font-bold text-slate-900">#{order.id.slice(0, 8)}</p>
                     <p className="text-xs text-slate-500">{new Date(order.createdAt).toLocaleString('pt-BR')}</p>
+                    <span className={`mt-2 inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${statusMeta.className}`}>
+                      {statusMeta.label}
+                    </span>
                   </div>
                   <div className="text-right">
                     <p className="text-xs text-slate-500">Total</p>
@@ -1139,6 +1238,7 @@ function getTotalEntries(item: OrderItem) {
               {pagedPaidOrders.map((order) => {
                 const usage = getOrderUsageSummary(order);
                 const hasPendingRefund = hasPendingRefundRetry(order);
+                const statusMeta = getOrderStatusMeta(order.status);
                 return (
                   <tr key={order.id} className="border-t border-slate-100">
                     <td className="px-3 py-2 font-semibold text-slate-800">#{order.id.slice(0, 8)}</td>
@@ -1175,6 +1275,9 @@ function getTotalEntries(item: OrderItem) {
                     <td className="px-3 py-2 text-right font-semibold text-slate-800">R$ {toNumber(order.total).toFixed(2)}</td>
                     <td className="px-3 py-2 text-right">
                       <div className="flex justify-end gap-2">
+                        <span className={`inline-flex rounded-full border px-2 py-1 text-[11px] font-semibold ${statusMeta.className}`}>
+                          {statusMeta.label}
+                        </span>
                         <button
                           onClick={() => openModal(order)}
                           disabled={usage.hasUsed}

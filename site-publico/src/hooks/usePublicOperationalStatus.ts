@@ -48,9 +48,7 @@ export function usePublicOperationalStatus(targetDate?: string | null) {
         const response = await axios.get(`${API_BASE_URL}/api/public/operational-status`, {
           params,
           headers: {
-            'x-api-key': API_KEY,
-            'Cache-Control': 'no-cache',
-            Pragma: 'no-cache',
+            ...(API_KEY ? { 'x-api-key': API_KEY } : {}),
           },
         });
 
@@ -114,9 +112,7 @@ export function usePublicOperationalStatus(targetDate?: string | null) {
         .get(`${API_BASE_URL}/api/public/operational-status`, {
           params,
           headers: {
-            'x-api-key': API_KEY,
-            'Cache-Control': 'no-cache',
-            Pragma: 'no-cache',
+            ...(API_KEY ? { 'x-api-key': API_KEY } : {}),
           },
         })
         .then((response) => {

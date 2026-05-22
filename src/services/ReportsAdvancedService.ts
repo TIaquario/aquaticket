@@ -75,6 +75,13 @@ export interface OperatorsSalesData {
 export class ReportsAdvancedService {
   private reportsDir: string;
   private brandLogoPath: string;
+  private readonly theme = {
+    navy: '#0b1f3a',
+    cyan: '#0ea5c6',
+    slate: '#475569',
+    light: '#f8fafc',
+    border: '#cbd5e1',
+  };
 
   constructor() {
     // Diretório para armazenar relatórios temporários
@@ -97,11 +104,142 @@ export class ReportsAdvancedService {
     }
   }
 
+  private drawExecutiveHeader(
+    doc: InstanceType<typeof PDFDocument>,
+    reportTitle: string,
+    period?: { startDate?: Date; endDate?: Date }
+  ): void {
+    const pageLeft = 38;
+    const pageWidth = doc.page.width - 76;
+    const top = 18;
+    const h = 54;
+
+    doc.save();
+    doc.roundedRect(pageLeft, top, pageWidth, h, 8).fill(this.theme.light);
+    doc.roundedRect(pageLeft, top, pageWidth, h, 8).lineWidth(0.8).stroke(this.theme.border);
+    doc.restore();
+
+    this.drawBrandLogo(doc);
+    doc
+      .fontSize(18)
+      .fillColor(this.theme.navy)
+      .text(reportTitle || 'Relatório', pageLeft, top + 10, { align: 'center', width: pageWidth });
+
+    const periodText =
+      period?.startDate && period?.endDate
+        ? `Período: ${period.startDate.toLocaleDateString('pt-BR')} a ${period.endDate.toLocaleDateString('pt-BR')}`
+        : 'Período: não informado';
+    const emittedAt = `Emitido em: ${new Date().toLocaleString('pt-BR')}`;
+    doc
+      .fontSize(9)
+      .fillColor(this.theme.slate)
+      .text(`${periodText}  |  ${emittedAt}`, pageLeft, top + 35, { align: 'center', width: pageWidth });
+
+    doc.y = top + h + 12;
+  }
+
+  private drawCoverPage(
+    doc: InstanceType<typeof PDFDocument>,
+    reportTitle: string,
+    period?: { startDate?: Date; endDate?: Date }
+  ): void {
+    const pageLeft = 38;
+    const pageWidth = doc.page.width - 76;
+    const top = 28;
+
+    doc.save();
+    doc.rect(0, 0, doc.page.width, doc.page.height).fill('#ffffff');
+    doc.restore();
+
+    this.drawBrandLogo(doc);
+
+    doc.save();
+    doc.roundedRect(pageLeft, top + 42, pageWidth, 130, 10).fill(this.theme.navy);
+    doc.restore();
+
+    doc
+      .fontSize(10)
+      .fillColor('#bae6fd')
+      .text('RELATÓRIO EXECUTIVO', pageLeft + 24, top + 62, { width: pageWidth - 48, align: 'left' });
+    doc
+      .fontSize(28)
+      .fillColor('#ffffff')
+      .text(reportTitle || 'Relatório', pageLeft + 24, top + 80, { width: pageWidth - 48, align: 'left' });
+
+    const periodText =
+      period?.startDate && period?.endDate
+        ? `${period.startDate.toLocaleDateString('pt-BR')} até ${period.endDate.toLocaleDateString('pt-BR')}`
+        : 'Período não informado';
+    doc
+      .fontSize(12)
+      .fillColor('#e2e8f0')
+      .text(periodText, pageLeft + 24, top + 122, { width: pageWidth - 48, align: 'left' });
+
+    doc
+      .fontSize(9)
+      .fillColor(this.theme.slate)
+      .text(`Gerado automaticamente em ${new Date().toLocaleString('pt-BR')}`, pageLeft, top + 192, {
+        width: pageWidth,
+        align: 'left',
+      });
+
+    doc.addPage({ margin: 38, size: 'A4', layout: 'landscape' });
+  }
+
+  private drawKpiStrip(
+    doc: InstanceType<typeof PDFDocument>,
+    cards: Array<{ label: string; value: string }>
+  ): void {
+    if (!cards.length) return;
+    const pageLeft = 38;
+    const pageWidth = doc.page.width - 76;
+    const gap = 8;
+    const safeCards = cards.slice(0, 6);
+    const colCount = Math.min(3, safeCards.length);
+    const rows = Math.ceil(safeCards.length / colCount);
+    const cardWidth = (pageWidth - gap * (colCount - 1)) / colCount;
+    const cardHeight = 40;
+    const top = doc.y;
+
+    safeCards.forEach((card, index) => {
+      const row = Math.floor(index / colCount);
+      const col = index % colCount;
+      const x = pageLeft + col * (cardWidth + gap);
+      const y = top + row * (cardHeight + gap);
+      doc.save();
+      doc.roundedRect(x, y, cardWidth, cardHeight, 6).fill('#ffffff');
+      doc.roundedRect(x, y, cardWidth, cardHeight, 6).lineWidth(0.7).stroke(this.theme.border);
+      doc.restore();
+      doc.fontSize(7).fillColor(this.theme.slate).text(card.label, x + 8, y + 6, { width: cardWidth - 16 });
+      doc.fontSize(11).fillColor(this.theme.navy).text(card.value, x + 8, y + 19, { width: cardWidth - 16 });
+    });
+
+    doc.y = top + rows * cardHeight + (rows - 1) * gap + 10;
+  }
+
+  private drawExecutiveFooter(doc: InstanceType<typeof PDFDocument>): void {
+    const footerY = doc.page.height - 20;
+    doc
+      .fontSize(7)
+      .fillColor('#94a3b8')
+      .text('AquaTicket • Relatório confidencial para uso interno', 38, footerY, {
+        align: 'left',
+        width: doc.page.width - 76,
+      });
+    doc
+      .fontSize(7)
+      .fillColor('#94a3b8')
+      .text(`Página ${doc.bufferedPageRange().count}`, 38, footerY, {
+        align: 'right',
+        width: doc.page.width - 76,
+      });
+  }
+
   async exportGenericReportPDF(
     reportTitle: string,
     payload: unknown,
     period?: { startDate?: Date; endDate?: Date },
-    options?: { selectedColumns?: string[] }
+    options?: { selectedColumns?: string[]; template?: 'operational' | 'director' }
   ): Promise<string> {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const safeTitle = (reportTitle || 'relatorio')
@@ -117,20 +255,11 @@ export class ReportsAdvancedService {
     const doc = new PDFDocument({ margin: 38, size: 'A4', layout: 'landscape' });
     const stream = fs.createWriteStream(filepath);
     doc.pipe(stream);
-    this.drawBrandLogo(doc);
-
-    doc.fontSize(18).fillColor('#0f172a').text(reportTitle || 'Relatório', { align: 'center' });
-    if (period?.startDate && period?.endDate) {
-      doc
-        .moveDown(0.2)
-        .fontSize(10)
-        .fillColor('#475569')
-        .text(
-          `Período: ${period.startDate.toLocaleDateString('pt-BR')} a ${period.endDate.toLocaleDateString('pt-BR')}`,
-          { align: 'center' }
-        );
+    const pdfTemplate = options?.template === 'director' ? 'director' : 'operational';
+    if (pdfTemplate === 'director') {
+      this.drawCoverPage(doc, reportTitle || 'Relatório', period);
     }
-    doc.moveDown(0.8);
+    this.drawExecutiveHeader(doc, reportTitle || 'Relatório', period);
 
     const payloadObj = payload && typeof payload === 'object' && !Array.isArray(payload)
       ? (payload as Record<string, unknown>)
@@ -185,25 +314,10 @@ export class ReportsAdvancedService {
       ];
       const cards = cardsAll.filter((card) => includeBySelection(card.aliases));
       const cardsToRender = cards.length > 0 ? cards : cardsAll;
-
-      const gap = 8;
-      const cardWidth = (width - gap * 2) / 3;
-      const cardHeight = 48;
-      const cardTop = doc.y;
-      cardsToRender.forEach((card, index) => {
-        const row = Math.floor(index / 3);
-        const col = index % 3;
-        const x = contentLeft + col * (cardWidth + gap);
-        const y = cardTop + row * (cardHeight + gap);
-        doc.save();
-        doc.roundedRect(x, y, cardWidth, cardHeight, 6).fill('#f8fafc');
-        doc.roundedRect(x, y, cardWidth, cardHeight, 6).lineWidth(0.7).stroke('#cbd5e1');
-        doc.restore();
-        doc.fontSize(8).fillColor('#475569').text(card.label, x + 8, y + 7, { width: cardWidth - 16 });
-        doc.fontSize(12).fillColor('#0f172a').text(card.value, x + 8, y + 22, { width: cardWidth - 16 });
-      });
-      const cardRows = Math.max(1, Math.ceil(cardsToRender.length / 3));
-      doc.y = cardTop + cardRows * cardHeight + (cardRows - 1) * gap + 12;
+      this.drawKpiStrip(
+        doc,
+        cardsToRender.map((card) => ({ label: card.label, value: card.value }))
+      );
 
       const allColumns = [
         { key: 'periodo', label: 'Período', aliases: ['periodo', 'Periodo', 'Período'], align: 'left' as const, ratio: 0.12 },
@@ -238,7 +352,7 @@ export class ReportsAdvancedService {
       const drawResumoHeader = () => {
         const top = doc.y;
         doc.save();
-        doc.rect(contentLeft, top, width, 20).fill('#0f172a');
+        doc.rect(contentLeft, top, width, 20).fill(this.theme.navy);
         doc.restore();
         let x = contentLeft + 6;
         columns.forEach((column, i) => {
@@ -255,7 +369,7 @@ export class ReportsAdvancedService {
       serie.forEach((row, index) => {
         if (doc.y > 545) {
           doc.addPage({ margin: 38, size: 'A4', layout: 'landscape' });
-          this.drawBrandLogo(doc);
+          this.drawExecutiveHeader(doc, reportTitle || 'Relatório', period);
           drawResumoHeader();
         }
         const top = doc.y;
@@ -268,7 +382,7 @@ export class ReportsAdvancedService {
         let x = contentLeft + 6;
         columns.forEach((column, i) => {
           const value = getCellValue(row, column.key);
-          doc.fontSize(8).fillColor('#0f172a').text(value, x, top + 5, {
+          doc.fontSize(8).fillColor(this.theme.navy).text(value, x, top + 5, {
             width: colWidths[i] - 8,
             align: column.align,
             ellipsis: true,
@@ -285,8 +399,25 @@ export class ReportsAdvancedService {
       );
       const headers = Array.from(new Set(normalized.flatMap((row) => Object.keys(row))));
 
+      const totalRows = normalized.length;
+      const totalFields = headers.length;
+      const filledValues = normalized.reduce<number>((sum, row) => {
+        return (
+          sum +
+          Object.values(row).reduce<number>((inner, value) => {
+            if (value === null || value === undefined || value === '') return inner;
+            return inner + 1;
+          }, 0)
+        );
+      }, 0);
+      this.drawKpiStrip(doc, [
+        { label: 'Registros', value: String(totalRows) },
+        { label: 'Campos', value: String(totalFields) },
+        { label: 'Valores preenchidos', value: String(filledValues) },
+      ]);
+
       if (!headers.length) {
-        doc.fontSize(11).fillColor('#334155').text('Sem dados para o período selecionado.');
+        doc.fontSize(11).fillColor(this.theme.slate).text('Sem dados para o período selecionado.');
       } else {
         const width = doc.page.width - 76;
         const fromOptions = (options?.selectedColumns || []).map((s) => s.toLowerCase().trim());
@@ -301,7 +432,7 @@ export class ReportsAdvancedService {
           const top = doc.y;
           let x = 38;
           doc.save();
-          doc.rect(38, top, width, 20).fill('#0f172a');
+          doc.rect(38, top, width, 20).fill(this.theme.navy);
           doc.restore();
           safeHeaders.forEach((header) => {
             doc
@@ -317,7 +448,7 @@ export class ReportsAdvancedService {
         normalized.forEach((row, index) => {
           if (doc.y > 545) {
             doc.addPage({ margin: 38, size: 'A4', layout: 'landscape' });
-            this.drawBrandLogo(doc);
+            this.drawExecutiveHeader(doc, reportTitle || 'Relatório', period);
             drawHeader();
           }
           const rowTop = doc.y;
@@ -337,7 +468,7 @@ export class ReportsAdvancedService {
                 : typeof raw === 'object'
                 ? JSON.stringify(raw)
                 : String(raw);
-            doc.fontSize(8).fillColor('#0f172a').text(value, x + 4, rowTop + 5, {
+            doc.fontSize(8).fillColor(this.theme.navy).text(value, x + 4, rowTop + 5, {
               width: columnWidth - 6,
               ellipsis: true,
               lineBreak: false,
@@ -349,6 +480,7 @@ export class ReportsAdvancedService {
       }
     }
 
+    this.drawExecutiveFooter(doc);
     doc.end();
 
     return new Promise((resolve, reject) => {

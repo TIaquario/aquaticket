@@ -120,6 +120,7 @@ interface OperationalSettingsInput {
     siteCardEnableAntifraud?: boolean;
     siteCardRequireBrandCollection?: boolean;
     siteCardEnableDebit?: boolean;
+    reportPdfDefaultTemplate?: 'operational' | 'director';
     enableTimeSlots?: boolean;
     slotDurationMinutes?: number;
     slotCapacity?: number;
@@ -259,6 +260,11 @@ export class SettingsService {
       return normalized as 'POS' | 'USER' | 'BROADCAST';
     }
     return 'POS';
+  }
+
+  private static normalizeReportPdfDefaultTemplate(value?: string): 'operational' | 'director' | undefined {
+    if (value === undefined) return undefined;
+    return String(value || '').trim().toLowerCase() === 'operational' ? 'operational' : 'director';
   }
 
   private static async ensureOperationalBlockedDateColumns() {
@@ -528,6 +534,10 @@ export class SettingsService {
       ALTER TABLE "OperationalSettings"
       ADD COLUMN IF NOT EXISTS site_card_enable_debit BOOLEAN NOT NULL DEFAULT false
     `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS report_pdf_default_template TEXT NOT NULL DEFAULT 'director'
+    `);
   }
   /**
    * Buscar configurações da empresa
@@ -745,8 +755,9 @@ export class SettingsService {
       site_card_enable_antifraud: unknown;
       site_card_require_brand_collection: unknown;
       site_card_enable_debit: unknown;
+      report_pdf_default_template: unknown;
     }>>(
-      `SELECT blocked_dates_pdv, blocked_dates_site, pdv_payment_methods_enabled, site_payment_methods_enabled, pdv_print_mode, pdv_receipt_copies, pdv_ticket_copies, pdv_pix_receipt_copies, pdv_tef_receipt_copies, pdv_allow_single_electronic_copy, pdv_receipt_font_size, pdv_tef_receipt_compact, pdv_ticket_separate_jobs, tef_sitef_ip, tef_sitef_codigo_loja, tef_sitef_terminal, tef_sitef_parametros_adicionais, tef_clisitef_dll_path, smart_tef_api_base_url, smart_tef_api_token, smart_tef_timeout_ms, smart_tef_target_mode, smart_tef_target_value, plugpag_bridge_base_url, plugpag_bridge_timeout_ms, pix_mode, pix_provider, pix_webhook_secret, bradesco_pix_base_url, bradesco_pix_oauth_url, bradesco_pix_client_id, bradesco_pix_client_secret, bradesco_pix_key, bradesco_pix_scope, bradesco_pix_development_key, bradesco_pix_cert_path, bradesco_pix_key_path, bradesco_pix_pfx_path, bradesco_pix_pfx_passphrase, bradesco_pix_timeout_ms, public_site_base_url, public_api_base_url, oauth_google_client_id, oauth_google_client_secret, oauth_facebook_client_id, oauth_facebook_client_secret, oauth_apple_client_id, oauth_apple_client_secret, site_card_provider, site_card_api_base_url, site_card_merchant_id, site_card_terminal_id, site_card_api_key, site_card_webhook_secret, site_card_acquirer, site_card_environment, site_card_authorization, site_card_encryption_key, site_card_antifraud_disable_password, site_card_enable_antifraud, site_card_require_brand_collection, site_card_enable_debit
+      `SELECT blocked_dates_pdv, blocked_dates_site, pdv_payment_methods_enabled, site_payment_methods_enabled, pdv_print_mode, pdv_receipt_copies, pdv_ticket_copies, pdv_pix_receipt_copies, pdv_tef_receipt_copies, pdv_allow_single_electronic_copy, pdv_receipt_font_size, pdv_tef_receipt_compact, pdv_ticket_separate_jobs, tef_sitef_ip, tef_sitef_codigo_loja, tef_sitef_terminal, tef_sitef_parametros_adicionais, tef_clisitef_dll_path, smart_tef_api_base_url, smart_tef_api_token, smart_tef_timeout_ms, smart_tef_target_mode, smart_tef_target_value, plugpag_bridge_base_url, plugpag_bridge_timeout_ms, pix_mode, pix_provider, pix_webhook_secret, bradesco_pix_base_url, bradesco_pix_oauth_url, bradesco_pix_client_id, bradesco_pix_client_secret, bradesco_pix_key, bradesco_pix_scope, bradesco_pix_development_key, bradesco_pix_cert_path, bradesco_pix_key_path, bradesco_pix_pfx_path, bradesco_pix_pfx_passphrase, bradesco_pix_timeout_ms, public_site_base_url, public_api_base_url, oauth_google_client_id, oauth_google_client_secret, oauth_facebook_client_id, oauth_facebook_client_secret, oauth_apple_client_id, oauth_apple_client_secret, site_card_provider, site_card_api_base_url, site_card_merchant_id, site_card_terminal_id, site_card_api_key, site_card_webhook_secret, site_card_acquirer, site_card_environment, site_card_authorization, site_card_encryption_key, site_card_antifraud_disable_password, site_card_enable_antifraud, site_card_require_brand_collection, site_card_enable_debit, report_pdf_default_template
         FROM "OperationalSettings" WHERE id = $1 LIMIT 1`,
       settings.id
     );
@@ -813,6 +824,7 @@ export class SettingsService {
       site_card_enable_antifraud: false,
       site_card_require_brand_collection: false,
       site_card_enable_debit: false,
+      report_pdf_default_template: 'director',
     };
 
     return {
@@ -883,6 +895,9 @@ export class SettingsService {
         blocked.site_card_require_brand_collection === true ||
         String(blocked.site_card_require_brand_collection).toLowerCase() === 'true',
       siteCardEnableDebit: blocked.site_card_enable_debit === true || String(blocked.site_card_enable_debit).toLowerCase() === 'true',
+      reportPdfDefaultTemplate:
+        SettingsService.normalizeReportPdfDefaultTemplate(String(blocked.report_pdf_default_template || 'director')) ||
+        'director',
     };
   }
 
@@ -961,6 +976,7 @@ export class SettingsService {
       siteCardEnableAntifraud: _siteCardEnableAntifraud,
       siteCardRequireBrandCollection: _siteCardRequireBrandCollection,
       siteCardEnableDebit: _siteCardEnableDebit,
+      reportPdfDefaultTemplate: _reportPdfDefaultTemplate,
       ...operationalBaseData
     } = data;
     const normalizedOpenDays = SettingsService.normalizeWeekDays(data.openWeekDays);
@@ -1073,6 +1089,9 @@ export class SettingsService {
         : Boolean(data.siteCardRequireBrandCollection);
     const normalizedSiteCardEnableDebit =
       data.siteCardEnableDebit === undefined ? undefined : Boolean(data.siteCardEnableDebit);
+    const normalizedReportPdfDefaultTemplate = SettingsService.normalizeReportPdfDefaultTemplate(
+      data.reportPdfDefaultTemplate
+    );
     
     const saved = await prisma.operationalSettings.upsert({
       where: { id: existing?.id || '' },
@@ -1229,8 +1248,9 @@ export class SettingsService {
            site_card_antifraud_disable_password = $34::text,
            site_card_enable_antifraud = $35::boolean,
            site_card_require_brand_collection = $36::boolean,
-           site_card_enable_debit = $37::boolean
-       WHERE id = $38`,
+           site_card_enable_debit = $37::boolean,
+           report_pdf_default_template = $38::text
+       WHERE id = $39`,
       normalizedPixMode,
       normalizedPixProvider || 'mock',
       normalizedPixWebhookSecret ?? '',
@@ -1268,6 +1288,7 @@ export class SettingsService {
       normalizedSiteCardEnableAntifraud ?? false,
       normalizedSiteCardRequireBrandCollection ?? false,
       normalizedSiteCardEnableDebit ?? false,
+      normalizedReportPdfDefaultTemplate ?? 'director',
       saved.id
     );
 

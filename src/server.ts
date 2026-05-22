@@ -24,7 +24,7 @@ import { ExportService } from './services/ExportService';
 import { reportsAdvancedService } from './services/ReportsAdvancedService';
 import { ticketConfigService } from './services/TicketConfigService';
 import { queuesMonitorService } from './services/QueuesMonitorService';
-import { ecommerceService } from './services/EcommerceService';
+import { EcommerceService, ecommerceService } from './services/EcommerceService';
 import { applyPixOperationalSettings, PaymentService } from './services/payment/PaymentService';
 import { PaymentMethod, PaymentStatus } from './services/payment/PaymentGateway';
 import { pinpadService } from './services/hardware/PinpadService';
@@ -270,11 +270,22 @@ const settlePendingOrderAfterPixApproval = async (orderId: string) => {
       },
     });
     if (!locked) return false;
-    if (String(locked.status || '').toUpperCase() === 'PAID') return true;
+    if (String(locked.status || '').toUpperCase() === 'PAID') {
+      await txDb.customerOrder.updateMany({
+        where: { orderId: locked.id },
+        data: { paymentStatus: PaymentStatus.APPROVED },
+      });
+      return true;
+    }
 
     await txDb.order.update({
       where: { id: locked.id },
       data: { status: 'PAID' },
+    });
+
+    await txDb.customerOrder.updateMany({
+      where: { orderId: locked.id },
+      data: { paymentStatus: PaymentStatus.APPROVED },
     });
 
     for (const txItem of locked.Transaction) {
@@ -1029,11 +1040,33 @@ const ensureVisitorsCounterCurrentDay = async (now: Date = new Date()): Promise<
   );
 };
 
-async function resolvePurchaseDate(ticketInstanceId: string, ticketData?: any): Promise<Date | null> {
-  const fromCache = ticketData?.orderCreatedAt || ticketData?.purchaseDate || ticketData?.createdAt;
-  if (typeof fromCache === 'string') {
-    const parsed = new Date(fromCache);
-    if (!Number.isNaN(parsed.getTime())) return parsed;
+const parseVisitDateKey = (value: unknown): string | null => {
+  const raw = String(value || '').trim();
+  const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  return `${match[1]}-${match[2]}-${match[3]}`;
+};
+
+const extractVisitDateKeyFromFiscalData = (fiscalData: unknown): string | null => {
+  if (!fiscalData || typeof fiscalData !== 'object' || Array.isArray(fiscalData)) return null;
+  const map = fiscalData as Record<string, unknown>;
+  const metadata =
+    map.metadata && typeof map.metadata === 'object' && !Array.isArray(map.metadata)
+      ? (map.metadata as Record<string, unknown>)
+      : null;
+  return parseVisitDateKey(metadata?.visitDate);
+};
+
+async function resolveTicketAccessDate(
+  ticketInstanceId: string,
+  ticketData?: any
+): Promise<{ date: Date | null; source: 'visit_date' | 'purchase_date' | 'unknown' }> {
+  const cacheVisitDate = parseVisitDateKey(ticketData?.visitDate || ticketData?.metadata?.visitDate);
+  if (cacheVisitDate) {
+    const parsed = new Date(`${cacheVisitDate}T12:00:00`);
+    if (!Number.isNaN(parsed.getTime())) {
+      return { date: parsed, source: 'visit_date' };
+    }
   }
 
   const fromDb = await prisma.ticketInstance.findUnique({
@@ -1044,6 +1077,11 @@ async function resolvePurchaseDate(ticketInstanceId: string, ticketData?: any): 
           Order: {
             select: {
               createdAt: true,
+              Transaction: {
+                select: {
+                  fiscalData: true,
+                },
+              },
             },
           },
         },
@@ -1051,16 +1089,34 @@ async function resolvePurchaseDate(ticketInstanceId: string, ticketData?: any): 
     },
   });
 
-  return fromDb?.OrderItem?.Order?.createdAt || null;
+  const transactions = fromDb?.OrderItem?.Order?.Transaction || [];
+  for (const tx of transactions) {
+    const visitDateKey = extractVisitDateKeyFromFiscalData(tx.fiscalData);
+    if (!visitDateKey) continue;
+    const parsed = new Date(`${visitDateKey}T12:00:00`);
+    if (!Number.isNaN(parsed.getTime())) {
+      return { date: parsed, source: 'visit_date' };
+    }
+  }
+
+  const purchaseDate = fromDb?.OrderItem?.Order?.createdAt || null;
+  if (purchaseDate) {
+    return { date: purchaseDate, source: 'purchase_date' };
+  }
+
+  return { date: null, source: 'unknown' };
 }
 
-function isSamePurchaseDay(purchaseDate: Date, now = new Date()): boolean {
-  return localDateKey(purchaseDate) === localDateKey(now);
+function isSameAccessDay(accessDate: Date, now = new Date()): boolean {
+  return localDateKey(accessDate) === localDateKey(now);
 }
 
 function toOperatorFriendlyCheckInMessage(rawMessage?: string): string {
   const message = String(rawMessage || '').trim();
   if (!message) return 'Erro ao processar check-in.';
+  if (/valido apenas na data da visita/i.test(message)) {
+    return 'Ingresso vencido: valido apenas na data da visita.';
+  }
   if (/valido apenas na data da compra/i.test(message)) {
     return 'Ingresso vencido: valido apenas no dia da compra.';
   }
@@ -2224,11 +2280,14 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
       }
 
 
-      const purchaseDateFallback = instance.OrderItem?.Order?.createdAt || null;
-      if (!purchaseDateFallback || !isSamePurchaseDay(purchaseDateFallback)) {
+      const accessDateFallback = await resolveTicketAccessDate(ticketInstanceId);
+      if (!accessDateFallback.date || !isSameAccessDay(accessDateFallback.date)) {
         return reply.status(403).send({
           success: false,
-          message: 'Ingresso expirado para portaria: valido apenas na data da compra.',
+          message:
+            accessDateFallback.source === 'visit_date'
+              ? 'Ingresso expirado para portaria: valido apenas na data da visita.'
+              : 'Ingresso expirado para portaria: valido apenas na data da compra.',
         });
       }
 
@@ -2328,11 +2387,14 @@ server.post<{ Body: CheckInBody }>('/check-in', async (request, reply) => {
       return reply.status(409).send({ success: false, message: 'Ingresso já totalmente utilizado.' });
     }
 
-    const purchaseDate = await resolvePurchaseDate(ticketInstanceId, ticketData);
-    if (!purchaseDate || !isSamePurchaseDay(purchaseDate)) {
+    const accessDate = await resolveTicketAccessDate(ticketInstanceId, ticketData);
+    if (!accessDate.date || !isSameAccessDay(accessDate.date)) {
       return reply.status(403).send({
         success: false,
-        message: 'Ingresso expirado para portaria: valido apenas na data da compra.',
+        message:
+          accessDate.source === 'visit_date'
+            ? 'Ingresso expirado para portaria: valido apenas na data da visita.'
+            : 'Ingresso expirado para portaria: valido apenas na data da compra.',
       });
     }
 
@@ -4380,6 +4442,205 @@ server.get('/orders/recent', { preHandler: [authenticateToken, requireCashier] }
   }
 });
 
+// GET /orders/ecommerce/visit-date/search - Busca pedidos e-commerce por id/email para remarcacao
+server.get('/orders/ecommerce/visit-date/search', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const query = request.query as { q?: string; limit?: string };
+  const q = String(query.q || '').trim();
+  const rawLimit = Number.parseInt(String(query.limit || '30'), 10);
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(rawLimit, 100)) : 30;
+
+  try {
+    const whereClause = q
+      ? {
+          OR: [
+            { id: { contains: q, mode: 'insensitive' as const } },
+            {
+              Transaction: {
+                some: {
+                  fiscalData: {
+                    path: ['customerEmail'],
+                    string_contains: q,
+                  },
+                },
+              },
+            },
+          ],
+        }
+      : {};
+
+    const rows = await prisma.order.findMany({
+      where: {
+        ...whereClause,
+        Transaction: {
+          some: {
+            OR: [
+              { fiscalData: { path: ['channel'], equals: 'site_publico' } },
+              { fiscalData: { path: ['source'], equals: 'external_api' } },
+            ],
+          },
+        },
+      },
+      include: {
+        OrderItem: {
+          include: {
+            Ticket: { select: { id: true, name: true } },
+            TicketInstance: { select: { id: true, status: true, usedCount: true, maxUses: true } },
+          },
+        },
+        Transaction: {
+          select: {
+            id: true,
+            paymentMethod: true,
+            status: true,
+            fiscalData: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+    });
+
+    const payload = rows.map((order) => {
+      const visitDate =
+        order.Transaction.map((tx) => extractVisitDateKeyFromFiscalData(tx.fiscalData)).find(Boolean) || null;
+      const customerEmail = order.Transaction
+        .map((tx) => {
+          const fiscal =
+            tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+              ? (tx.fiscalData as Record<string, unknown>)
+              : {};
+          return String(fiscal.customerEmail || '').trim();
+        })
+        .find(Boolean);
+
+      return {
+        id: order.id,
+        createdAt: order.createdAt,
+        status: order.status,
+        total: order.total,
+        visitDate,
+        customerEmail: customerEmail || null,
+        items: order.OrderItem.map((item) => ({
+          id: item.id,
+          ticketName: item.Ticket?.name || 'Ingresso',
+          quantity: item.quantity,
+          used: item.TicketInstance.reduce((sum, inst) => sum + Number(inst.usedCount || 0), 0),
+        })),
+      };
+    });
+
+    return reply.status(200).send(payload);
+  } catch (error) {
+    request.log.error({ error }, 'Erro ao buscar pedidos e-commerce para remarcacao');
+    return reply.status(500).send({ error: 'Falha ao buscar pedidos e-commerce.' });
+  }
+});
+
+// PATCH /orders/:id/ecommerce/visit-date - Remarca data de visita para pedido e-commerce
+server.patch('/orders/:id/ecommerce/visit-date', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+  const { id } = request.params as { id: string };
+  const body = request.body as { visitDate?: string; reason?: string };
+  const visitDate = parseVisitDateKey(body.visitDate);
+  const reason = String(body.reason || '').trim();
+
+  if (!visitDate) {
+    return reply.status(400).send({ error: 'Data de visita invalida. Use YYYY-MM-DD.' });
+  }
+  if (!reason) {
+    return reply.status(400).send({ error: 'Motivo da remarcacao e obrigatorio.' });
+  }
+
+  try {
+    await EcommerceService.assertVisitDateOrThrow(visitDate);
+
+    const order = await prisma.order.findUnique({
+      where: { id },
+      include: {
+        Transaction: true,
+      },
+    });
+    if (!order) return reply.status(404).send({ error: 'Pedido nao encontrado.' });
+
+    const ecommerceTx = (order.Transaction || []).filter((tx) => {
+      const fiscal =
+        tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>)
+          : {};
+      const source = String(fiscal.source || '').trim().toLowerCase();
+      const channel = String(fiscal.channel || '').trim().toLowerCase();
+      return source === 'external_api' || channel === 'site_publico' || channel === 'ecommerce';
+    });
+    if (!ecommerceTx.length) {
+      return reply.status(400).send({ error: 'Pedido nao pertence ao e-commerce.' });
+    }
+
+    const hasUsedTicket = await prisma.ticketInstance.findFirst({
+      where: {
+        OrderItem: { orderId: id },
+        usedCount: { gt: 0 },
+      },
+      select: { id: true },
+    });
+    if (hasUsedTicket) {
+      return reply.status(409).send({ error: 'Nao e permitido remarcar pedido com ingresso ja utilizado.' });
+    }
+
+    for (const tx of ecommerceTx) {
+      const fiscal =
+        tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+          ? (tx.fiscalData as Record<string, unknown>)
+          : {};
+      const metadata =
+        fiscal.metadata && typeof fiscal.metadata === 'object' && !Array.isArray(fiscal.metadata)
+          ? (fiscal.metadata as Record<string, unknown>)
+          : {};
+
+      await prisma.transaction.update({
+        where: { id: tx.id },
+        data: {
+          fiscalData: {
+            ...fiscal,
+            metadata: {
+              ...metadata,
+              visitDate,
+              visitDateUpdatedAt: new Date().toISOString(),
+              visitDateUpdatedBy: request.user!.userId,
+              visitDateUpdateReason: reason,
+            },
+          } as any,
+        },
+      });
+    }
+
+    await auditRequest(request, {
+      action: 'ECOMMERCE_VISIT_DATE_UPDATE',
+      entityType: 'ORDER',
+      entityId: id,
+      details: { visitDate, reason },
+    });
+
+    return reply.status(200).send({
+      success: true,
+      message: 'Data de visita atualizada com sucesso.',
+      orderId: id,
+      visitDate,
+    });
+  } catch (error) {
+    await auditRequest(request, {
+      action: 'ECOMMERCE_VISIT_DATE_UPDATE',
+      entityType: 'ORDER',
+      entityId: id,
+      status: 'FAILURE',
+      details: {
+        visitDate,
+        reason,
+        error: (error as Error).message,
+      },
+    });
+    return reply.status(400).send({ error: (error as Error).message || 'Falha ao atualizar data de visita.' });
+  }
+});
+
 // GET /orders/:id/reprint - Buscar dados para reimpressão
 server.get('/orders/:id/reprint', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {
   const { id } = request.params as { id: string };
@@ -5011,6 +5272,7 @@ server.post('/relatorios/catalogo/pdf-custom', { preHandler: [authenticateToken,
     endDate?: string;
     data?: unknown;
     selectedColumns?: string[];
+    template?: 'operational' | 'director';
   };
 
   try {
@@ -5028,7 +5290,10 @@ server.post('/relatorios/catalogo/pdf-custom', { preHandler: [authenticateToken,
       body.reportTitle || 'Relatório',
       body.data,
       { startDate, endDate },
-      { selectedColumns: Array.isArray(body.selectedColumns) ? body.selectedColumns : [] }
+      {
+        selectedColumns: Array.isArray(body.selectedColumns) ? body.selectedColumns : [],
+        template: body.template === 'director' ? 'director' : 'operational',
+      }
     );
 
     const filename = path.basename(filepath);

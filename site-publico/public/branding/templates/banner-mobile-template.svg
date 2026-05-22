@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1350" viewBox="0 0 1080 1350">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b3a54"/>
+      <stop offset="100%" stop-color="#22d3ee"/>
+    </linearGradient>
+  </defs>
+  <rect width="1080" height="1350" fill="url(#bg)"/>
+  <rect x="86" y="108" width="908" height="1134" fill="none" stroke="#22c55e" stroke-width="4" stroke-dasharray="14 10"/>
+  <rect x="0" y="0" width="1080" height="1350" fill="none" stroke="#ef4444" stroke-width="6"/>
+  <text x="28" y="52" fill="#ffffff" font-size="30" font-family="Arial" font-weight="700">MOBILE 1080x1350 (4:5)</text>
+  <text x="96" y="148" fill="#22c55e" font-size="24" font-family="Arial" font-weight="700">ÁREA SEGURA (908x1134)</text>
+  <text x="96" y="182" fill="#d1fae5" font-size="18" font-family="Arial">Evite conteúdo importante nas bordas</text>
+  <text x="540" y="700" text-anchor="middle" fill="#ffffff" font-size="54" font-family="Arial" font-weight="700" opacity="0.9">SEU BANNER</text>
+  <text x="540" y="760" text-anchor="middle" fill="#ffffff" font-size="54" font-family="Arial" font-weight="700" opacity="0.9">MOBILE AQUI</text>
+</svg>
+

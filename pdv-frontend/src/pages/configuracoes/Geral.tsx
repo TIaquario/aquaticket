@@ -10,6 +10,7 @@ type FiscalEnv = 'PRODUCAO' | 'HOMOLOGACAO';
 type Notice = { type: 'success' | 'error'; text: string } | null;
 type GeralTab = 'empresa' | 'fiscal' | 'site';
 type SiteSubTab = 'tema' | 'layout' | 'midia' | 'comprador' | 'conteudo' | 'marketing' | 'avancado';
+type BannerQualityStatus = 'checking' | 'ok' | 'warn' | 'empty';
 
 interface CompanySettings {
   tradeName: string;
@@ -165,6 +166,7 @@ interface PublicSiteTheme {
     meiaIdoso: string;
   };
   promoBanners: string[];
+  promoBannersMobile: string[];
   featureCards: Array<{
     title: string;
     description: string;
@@ -401,6 +403,12 @@ const emptyPublicSiteTheme: PublicSiteTheme = {
     meiaIdoso: '/ingressos/meia-idoso.png',
   },
   promoBanners: [
+    '/branding/promo-meia-geral.png',
+    '/branding/promo-meia-jovem.png',
+    '/branding/promo-meia-pcd.png',
+    '/branding/promo-meia-professores.png',
+  ],
+  promoBannersMobile: [
     '/branding/promo-meia-geral.png',
     '/branding/promo-meia-jovem.png',
     '/branding/promo-meia-pcd.png',
@@ -1263,6 +1271,9 @@ export function Geral() {
   const [homeEditorMode, setHomeEditorMode] = useState<'desktop' | 'mobile'>('desktop');
   const [simulatedViewportWidth, setSimulatedViewportWidth] = useState<number>(768);
   const [simulatedViewportDraft, setSimulatedViewportDraft] = useState<string>('768');
+  const [strictBannerValidation, setStrictBannerValidation] = useState<boolean>(false);
+  const [desktopBannerQuality, setDesktopBannerQuality] = useState<Record<number, BannerQualityStatus>>({});
+  const [mobileBannerQuality, setMobileBannerQuality] = useState<Record<number, BannerQualityStatus>>({});
   const [notice, setNotice] = useState<Notice>(null);
   const [recommendedThemeFlash, setRecommendedThemeFlash] = useState(false);
   const [siteTabsElevated, setSiteTabsElevated] = useState(false);
@@ -1688,6 +1699,221 @@ export function Geral() {
     return /\.(mp4|webm|ogg|mov|m4v)$/i.test(String(file.name || '').trim());
   };
 
+  const isLikelyVideoUrl = (value: string): boolean => {
+    const normalized = String(value || '').trim().toLowerCase();
+    if (!normalized) return false;
+    if (normalized.startsWith('data:video/')) return true;
+    return /\.(mp4|webm|ogg|mov|m4v)(\?|#|$)/i.test(normalized);
+  };
+
+  const readImageDimensions = (file: File): Promise<{ width: number; height: number }> =>
+    new Promise((resolve, reject) => {
+      const objectUrl = URL.createObjectURL(file);
+      const image = new Image();
+      image.onload = () => {
+        const width = Number(image.naturalWidth || image.width || 0);
+        const height = Number(image.naturalHeight || image.height || 0);
+        URL.revokeObjectURL(objectUrl);
+        if (!width || !height) {
+          reject(new Error('Não foi possível identificar as dimensões da imagem.'));
+          return;
+        }
+        resolve({ width, height });
+      };
+      image.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error('Não foi possível abrir a imagem para validação.'));
+      };
+      image.src = objectUrl;
+    });
+
+  const buildBannerQualityHint = async (
+    file: File,
+    mode: 'desktop' | 'mobile'
+  ): Promise<string | null> => {
+    const { width, height } = await readImageDimensions(file);
+    const ratio = width / height;
+    const expectedRatio = mode === 'mobile' ? 1080 / 1350 : 1920 / 540;
+    const ratioTolerance = mode === 'mobile' ? 0.18 : 0.28;
+    const ratioDiff = Math.abs(ratio - expectedRatio) / expectedRatio;
+    const sizeKb = Math.round(file.size / 1024);
+
+    const hints: string[] = [];
+    if (ratioDiff > ratioTolerance) {
+      hints.push(
+        mode === 'mobile'
+          ? `proporção fora do ideal para mobile (${width}x${height}). Recomendado 1080x1350 (4:5) ou 1080x1200`
+          : `proporção fora do ideal para desktop (${width}x${height}). Recomendado 1920x540`
+      );
+    }
+    if (sizeKb > 400) {
+      hints.push(`arquivo com ${sizeKb} KB. Ideal até 250 KB (máx. 400 KB)`);
+    }
+
+    if (hints.length === 0) return null;
+    return `Atenção de qualidade: ${hints.join(' | ')}`;
+  };
+
+  const readImageDimensionsFromSource = (src: string): Promise<{ width: number; height: number }> =>
+    new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => {
+        const width = Number(image.naturalWidth || image.width || 0);
+        const height = Number(image.naturalHeight || image.height || 0);
+        if (!width || !height) {
+          reject(new Error('Sem dimensão válida.'));
+          return;
+        }
+        resolve({ width, height });
+      };
+      image.onerror = () => reject(new Error('Falha ao abrir imagem.'));
+      image.src = src;
+    });
+
+  const validateBannerAspectStrict = async (
+    src: string,
+    mode: 'desktop' | 'mobile'
+  ): Promise<string | null> => {
+    const clean = String(src || '').trim();
+    if (!clean) return null;
+    if (isLikelyVideoUrl(clean)) {
+      return `${mode === 'mobile' ? 'Banner mobile' : 'Banner desktop'} não pode ser vídeo.`;
+    }
+    try {
+      const { width, height } = await readImageDimensionsFromSource(clean);
+      const ratio = width / height;
+      const expectedRatio = mode === 'mobile' ? 1080 / 1350 : 1920 / 540;
+      const ratioTolerance = mode === 'mobile' ? 0.18 : 0.28;
+      const ratioDiff = Math.abs(ratio - expectedRatio) / expectedRatio;
+      if (ratioDiff > ratioTolerance) {
+        return mode === 'mobile'
+          ? `Banner mobile fora do padrão (${width}x${height}). Use 1080x1350 (4:5) ou 1080x1200.`
+          : `Banner desktop fora do padrão (${width}x${height}). Use 1920x540 (ou 1536x700 para tablet).`;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const runStrictBannerValidation = async (): Promise<string | null> => {
+    const desktopBanners = Array.isArray(publicSiteTheme.promoBanners) ? publicSiteTheme.promoBanners : [];
+    for (let i = 0; i < desktopBanners.length; i += 1) {
+      const error = await validateBannerAspectStrict(desktopBanners[i], 'desktop');
+      if (error) return `${error} (slot desktop ${i + 1})`;
+    }
+    const mobileBanners = Array.isArray(publicSiteTheme.promoBannersMobile) ? publicSiteTheme.promoBannersMobile : [];
+    for (let i = 0; i < mobileBanners.length; i += 1) {
+      const error = await validateBannerAspectStrict(mobileBanners[i], 'mobile');
+      if (error) return `${error} (slot mobile ${i + 1})`;
+    }
+    return null;
+  };
+
+  const resolveBannerQualityStatus = (status: BannerQualityStatus | undefined): BannerQualityStatus => status ?? 'empty';
+
+  const getBannerQualityBadgeMeta = (
+    status: BannerQualityStatus
+  ): { label: string; className: string; title: string } => {
+    if (status === 'ok') {
+      return {
+        label: 'OK padrão',
+        className: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+        title: 'Imagem dentro do padrão recomendado.',
+      };
+    }
+    if (status === 'warn') {
+      return {
+        label: 'Fora do padrão',
+        className: 'border-amber-200 bg-amber-50 text-amber-800',
+        title: 'Imagem fora da proporção recomendada ou não suportada no modo estrito.',
+      };
+    }
+    if (status === 'checking') {
+      return {
+        label: 'Validando...',
+        className: 'border-slate-200 bg-slate-50 text-slate-600',
+        title: 'Analisando proporção da imagem.',
+      };
+    }
+    return {
+      label: 'Vazio',
+      className: 'border-slate-200 bg-slate-50 text-slate-500',
+      title: 'Sem imagem neste slot.',
+    };
+  };
+
+  const renderBannerQualityBadge = (status: BannerQualityStatus | undefined) => {
+    const normalizedStatus = resolveBannerQualityStatus(status);
+    const badge = getBannerQualityBadgeMeta(normalizedStatus);
+    return (
+      <span
+        title={badge.title}
+        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-wide ${badge.className}`}
+      >
+        {badge.label}
+      </span>
+    );
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    const evaluate = async () => {
+      const next: Record<number, 'checking' | 'ok' | 'warn' | 'empty'> = {};
+      const banners = Array.isArray(publicSiteTheme.promoBanners) ? publicSiteTheme.promoBanners : [];
+      for (let i = 0; i < banners.length; i += 1) {
+        const src = String(banners[i] || '').trim();
+        if (!src) {
+          next[i] = 'empty';
+          continue;
+        }
+        next[i] = 'checking';
+      }
+      if (!cancelled) setDesktopBannerQuality(next);
+
+      for (let i = 0; i < banners.length; i += 1) {
+        const src = String(banners[i] || '').trim();
+        if (!src) continue;
+        const error = await validateBannerAspectStrict(src, 'desktop');
+        if (cancelled) return;
+        setDesktopBannerQuality((prev) => ({ ...prev, [i]: error ? 'warn' : 'ok' }));
+      }
+    };
+    void evaluate();
+    return () => {
+      cancelled = true;
+    };
+  }, [publicSiteTheme.promoBanners]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const evaluate = async () => {
+      const next: Record<number, 'checking' | 'ok' | 'warn' | 'empty'> = {};
+      const banners = Array.isArray(publicSiteTheme.promoBannersMobile) ? publicSiteTheme.promoBannersMobile : [];
+      for (let i = 0; i < banners.length; i += 1) {
+        const src = String(banners[i] || '').trim();
+        if (!src) {
+          next[i] = 'empty';
+          continue;
+        }
+        next[i] = 'checking';
+      }
+      if (!cancelled) setMobileBannerQuality(next);
+
+      for (let i = 0; i < banners.length; i += 1) {
+        const src = String(banners[i] || '').trim();
+        if (!src) continue;
+        const error = await validateBannerAspectStrict(src, 'mobile');
+        if (cancelled) return;
+        setMobileBannerQuality((prev) => ({ ...prev, [i]: error ? 'warn' : 'ok' }));
+      }
+    };
+    void evaluate();
+    return () => {
+      cancelled = true;
+    };
+  }, [publicSiteTheme.promoBannersMobile]);
+
   const toLocalVideoUrl = (fileName: string): string => {
     const cleanName = String(fileName || '')
       .trim()
@@ -1769,9 +1995,43 @@ export function Geral() {
         next[index] = dataUrl;
         return { ...prev, promoBanners: next };
       });
-      notify('success', 'Banner carregado. Agora clique em salvar tema do site.');
+      const qualityHint = await buildBannerQualityHint(file, 'desktop').catch(() => null);
+      notify(
+        'success',
+        qualityHint
+          ? `Banner carregado. ${qualityHint}. Clique em salvar tema do site.`
+          : 'Banner carregado. Agora clique em salvar tema do site.'
+      );
     } catch (error: unknown) {
       notify('error', `Falha no upload do banner: ${getErrorMessage(error)}`);
+    } finally {
+      setUploadingField(null);
+    }
+  };
+
+  const handlePromoBannerMobileUpload = async (index: number, file: File | null) => {
+    if (!file) return;
+    setUploadingField(`banner-mobile:${index}`);
+    try {
+      if (isLikelyVideoFile(file)) {
+        throw new Error('Banner mobile aceita somente imagem. Use JPG, PNG ou WebP.');
+      }
+
+      const dataUrl = await compressImageToDataUrl(file);
+      setPublicSiteTheme((prev) => {
+        const next = [...prev.promoBannersMobile];
+        next[index] = dataUrl;
+        return { ...prev, promoBannersMobile: next };
+      });
+      const qualityHint = await buildBannerQualityHint(file, 'mobile').catch(() => null);
+      notify(
+        'success',
+        qualityHint
+          ? `Banner mobile carregado. ${qualityHint}. Clique em salvar tema do site.`
+          : 'Banner mobile carregado. Agora clique em salvar tema do site.'
+      );
+    } catch (error: unknown) {
+      notify('error', `Falha no upload do banner mobile: ${getErrorMessage(error)}`);
     } finally {
       setUploadingField(null);
     }
@@ -2083,6 +2343,10 @@ export function Geral() {
               Array.isArray(data.promoBanners) && data.promoBanners.length > 0
                 ? data.promoBanners
                 : prev.promoBanners,
+            promoBannersMobile:
+              Array.isArray(data.promoBannersMobile) && data.promoBannersMobile.length > 0
+                ? data.promoBannersMobile
+                : prev.promoBannersMobile,
             featureCards:
               Array.isArray(data.featureCards) && data.featureCards.length > 0
                 ? data.featureCards
@@ -2182,6 +2446,12 @@ export function Geral() {
     if (!token) return false;
     setSavingSite(true);
     try {
+      if (strictBannerValidation) {
+        const strictError = await runStrictBannerValidation();
+        if (strictError) {
+          throw new Error(`Validação estrita de banners: ${strictError}`);
+        }
+      }
       const payloadText = JSON.stringify(publicSiteTheme);
       const payloadBytes = new Blob([payloadText]).size;
       const maxPayloadBytes = 8 * 1024 * 1024;
@@ -3520,6 +3790,22 @@ export function Geral() {
                   <span className="rounded-full border border-emerald-200 bg-white px-3 py-1">Cards: imagem de apoio</span>
                 </div>
               </div>
+              <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2">
+                <label className="flex cursor-pointer items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold text-amber-900">Validação estrita de banners</p>
+                    <p className="text-xs text-amber-800">
+                      Quando ativa, bloqueia o salvar tema se algum banner desktop/mobile estiver fora do padrão recomendado.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={strictBannerValidation}
+                    onChange={(e) => setStrictBannerValidation(e.target.checked)}
+                    className="h-4 w-4 rounded border-amber-300 text-amber-600 focus:ring-amber-400"
+                  />
+                </label>
+              </div>
             </div>
 
             <section className="rounded-2xl border border-cyan-200 bg-white p-4 shadow-sm">
@@ -3735,6 +4021,10 @@ export function Geral() {
                   </button>
                 </div>
               </div>
+              <div className="mb-3 rounded-lg border border-cyan-200 bg-cyan-50/70 px-3 py-2 text-xs text-cyan-900">
+                <p className="font-semibold">Padrão recomendado (desktop/tablet):</p>
+                <p>Desktop: 1920x540 · Tablet: 1536x700 · Preferir WebP · Ideal até 250 KB (máx. 400 KB).</p>
+              </div>
               <p className="mb-3 text-xs text-slate-500">
                 Slots atuais: {publicSiteTheme.promoBanners.length} (máximo 10). Recomendado: imagem horizontal leve e objetiva.
               </p>
@@ -3742,7 +4032,10 @@ export function Geral() {
                 {publicSiteTheme.promoBanners.map((banner, index) => (
                   <div key={`banner-${index}`} className="rounded-lg border border-gray-200 bg-white p-3">
                     <div className="mb-2 flex items-center justify-between">
-                      <span className="text-xs font-bold uppercase tracking-wide text-slate-600">Banner {index + 1}</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold uppercase tracking-wide text-slate-600">Banner {index + 1}</span>
+                        {renderBannerQualityBadge(desktopBannerQuality[index])}
+                      </div>
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
@@ -3805,6 +4098,129 @@ export function Geral() {
                         })
                       }
                       onUpload={(file) => handlePromoBannerUpload(index, file)}
+                    />
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="rounded-2xl border border-sky-200 bg-white p-4 shadow-sm">
+              <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h3 className="text-base font-semibold text-sky-950">Banners promocionais (mobile)</h3>
+                  <p className="text-sm text-slate-600">
+                    Use imagens específicas para celular (retrato/quadrado), separadas do desktop.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    className="rounded-md border border-cyan-300 bg-cyan-50 px-3 py-1.5 text-xs font-semibold text-cyan-800 hover:bg-cyan-100 disabled:opacity-60"
+                    onClick={() =>
+                      setPublicSiteTheme((prev) => ({
+                        ...prev,
+                        promoBannersMobile: [...prev.promoBannersMobile, ''],
+                      }))
+                    }
+                    disabled={publicSiteTheme.promoBannersMobile.length >= 10}
+                  >
+                    Adicionar banner
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded-md border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                    onClick={() =>
+                      setPublicSiteTheme((prev) => ({
+                        ...prev,
+                        promoBannersMobile:
+                          prev.promoBannersMobile.length > 1
+                            ? prev.promoBannersMobile.slice(0, -1)
+                            : prev.promoBannersMobile,
+                      }))
+                    }
+                    disabled={publicSiteTheme.promoBannersMobile.length <= 1}
+                  >
+                    Remover último
+                  </button>
+                </div>
+              </div>
+              <div className="mb-3 rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2 text-xs text-sky-900">
+                <p className="font-semibold">Padrão recomendado (mobile):</p>
+                <p>1080x1350 (4:5) ou 1080x1200 · Preferir WebP · Ideal até 250 KB (máx. 400 KB).</p>
+              </div>
+              <p className="mb-3 text-xs text-slate-500">
+                Slots atuais: {publicSiteTheme.promoBannersMobile.length} (máximo 10). Recomendado: imagem vertical ou quadrada para melhor leitura em celular.
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {publicSiteTheme.promoBannersMobile.map((banner, index) => (
+                  <div key={`banner-mobile-${index}`} className="rounded-lg border border-gray-200 bg-white p-3">
+                    <div className="mb-2 flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold uppercase tracking-wide text-slate-600">Banner mobile {index + 1}</span>
+                        {renderBannerQualityBadge(mobileBannerQuality[index])}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          className="rounded border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+                          onClick={() =>
+                            setPublicSiteTheme((prev) => {
+                              if (index === 0) return prev;
+                              const next = [...prev.promoBannersMobile];
+                              [next[index - 1], next[index]] = [next[index], next[index - 1]];
+                              return { ...prev, promoBannersMobile: next };
+                            })
+                          }
+                          disabled={index === 0}
+                        >
+                          Subir
+                        </button>
+                        <button
+                          type="button"
+                          className="rounded border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+                          onClick={() =>
+                            setPublicSiteTheme((prev) => {
+                              if (index >= prev.promoBannersMobile.length - 1) return prev;
+                              const next = [...prev.promoBannersMobile];
+                              [next[index], next[index + 1]] = [next[index + 1], next[index]];
+                              return { ...prev, promoBannersMobile: next };
+                            })
+                          }
+                          disabled={index >= publicSiteTheme.promoBannersMobile.length - 1}
+                        >
+                          Descer
+                        </button>
+                        <button
+                          type="button"
+                          className="rounded border border-rose-300 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                          onClick={() =>
+                            setPublicSiteTheme((prev) => {
+                              if (prev.promoBannersMobile.length <= 1) return prev;
+                              return {
+                                ...prev,
+                                promoBannersMobile: prev.promoBannersMobile.filter((_, i) => i !== index),
+                              };
+                            })
+                          }
+                          disabled={publicSiteTheme.promoBannersMobile.length <= 1}
+                        >
+                          Remover
+                        </button>
+                      </div>
+                    </div>
+                    <TicketImageField
+                      title="Imagem do banner mobile"
+                      value={banner}
+                      uploading={uploadingField === `banner-mobile:${index}`}
+                      accept="image/*"
+                      onChange={(value) =>
+                        setPublicSiteTheme((prev) => {
+                          const next = [...prev.promoBannersMobile];
+                          next[index] = value;
+                          return { ...prev, promoBannersMobile: next };
+                        })
+                      }
+                      onUpload={(file) => handlePromoBannerMobileUpload(index, file)}
                     />
                   </div>
                 ))}

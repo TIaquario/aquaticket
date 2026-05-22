@@ -38,7 +38,7 @@ export async function publicRoutes(server: FastifyInstance) {
     return raw;
   };
 
-  const sanitizePublicThemePayload = (theme: any) => {
+  const sanitizePublicThemePayload = (theme: any, lite = false) => {
     if (!theme || typeof theme !== 'object') return theme;
     const safe = { ...theme } as any;
     // Mantemos logo/elementos de destaque do aquário como vieram do tema
@@ -53,15 +53,31 @@ export async function publicRoutes(server: FastifyInstance) {
     // Mantemos banners como vieram do tema (incluindo data URL),
     // para não quebrar campanhas já cadastradas no admin.
     safe.promoBanners = Array.isArray(safe.promoBanners)
-      ? safe.promoBanners.map((v: unknown) => String(v || '').trim()).filter(Boolean)
+      ? safe.promoBanners
+          .map((v: unknown) => String(v || '').trim())
+          .filter(Boolean)
+          .filter((src: string) => !lite || !src.toLowerCase().startsWith('data:'))
+      : [];
+    safe.promoBannersMobile = Array.isArray(safe.promoBannersMobile)
+      ? safe.promoBannersMobile
+          .map((v: unknown) => String(v || '').trim())
+          .filter(Boolean)
+          .filter((src: string) => !lite || !src.toLowerCase().startsWith('data:'))
       : [];
     // Mantemos ticketImages sem sanitização de data: para não sumir imagem
     // quando o cadastro do ingresso estiver em base64.
     if (Array.isArray(safe.featureCards)) {
       safe.featureCards = safe.featureCards.map((item: any) => ({
         ...item,
-        imageUrl: item?.imageUrl || '',
+        imageUrl:
+          lite && String(item?.imageUrl || '').trim().toLowerCase().startsWith('data:')
+            ? ''
+            : item?.imageUrl || '',
       }));
+    }
+    if (lite) {
+      safe.heroVideoUrl = '';
+      safe.heroVideoUrls = [];
     }
     return safe;
   };
@@ -82,6 +98,10 @@ export async function publicRoutes(server: FastifyInstance) {
     reply.header('Pragma', 'no-cache');
     reply.header('Expires', '0');
   };
+  const setPublicCache = (reply: FastifyReply, maxAgeSec: number, swrSec: number) => {
+    reply.header('Cache-Control', `public, max-age=${maxAgeSec}, stale-while-revalidate=${swrSec}`);
+    reply.header('Vary', 'Accept-Encoding');
+  };
   const nowMs = () => Date.now();
   const logPerf = (route: string, startedAt: number, extra?: Record<string, unknown>) => {
     const payload = {
@@ -92,6 +112,16 @@ export async function publicRoutes(server: FastifyInstance) {
     };
     server.log.info(payload, '[PUBLIC_API_PERF]');
     appendPerfFile(payload);
+  };
+  const appendPurchaseIncident = (payload: Record<string, unknown>) => {
+    try {
+      const logPath = path.join(process.cwd(), 'runtime', 'public-purchase-errors.log');
+      const line = `${new Date().toISOString()} ${JSON.stringify(payload)}\n`;
+      fs.mkdirSync(path.dirname(logPath), { recursive: true });
+      fs.appendFileSync(logPath, line, 'utf8');
+    } catch {
+      // evita quebrar rota por falha de I/O de log
+    }
   };
 
   const cleanExpiredOauthStates = () => {
@@ -227,13 +257,15 @@ export async function publicRoutes(server: FastifyInstance) {
     };
   };
 
-  server.get('/api/public/site-theme', async (_request, reply) => {
+  server.get<{ Querystring: { lite?: string } }>('/api/public/site-theme', async (request, reply) => {
     const startedAt = nowMs();
     try {
-      setNoStore(reply);
+      setPublicCache(reply, 60, 300);
+      const liteRaw = String(request.query?.lite || '').trim().toLowerCase();
+      const lite = liteRaw === '1' || liteRaw === 'true' || liteRaw === 'yes';
       const theme = await PublicSiteThemeService.getTheme();
-      const safeTheme = sanitizePublicThemePayload(theme);
-      logPerf('/api/public/site-theme', startedAt);
+      const safeTheme = sanitizePublicThemePayload(theme, lite);
+      logPerf('/api/public/site-theme', startedAt, { lite });
       return reply.send(safeTheme);
     } catch (error) {
       server.log.error(error);
@@ -315,10 +347,10 @@ export async function publicRoutes(server: FastifyInstance) {
   server.get<{ Querystring: { date?: string; compact?: string } }>('/api/public/tickets', async (request, reply) => {
     const startedAt = nowMs();
     try {
-      setNoStore(reply);
       const queryDate = request.query?.date ? String(request.query.date).trim() : '';
       const compactRaw = String(request.query?.compact || '').trim().toLowerCase();
       const compact = compactRaw === '1' || compactRaw === 'true' || compactRaw === 'yes';
+      setPublicCache(reply, compact ? 45 : 20, compact ? 180 : 90);
       const tickets = await EcommerceService.listAvailableTickets(queryDate || undefined, { compact });
       logPerf('/api/public/tickets', startedAt, {
         date: queryDate || null,
@@ -333,6 +365,50 @@ export async function publicRoutes(server: FastifyInstance) {
         error: 'Erro ao listar ingressos',
         message: error instanceof Error ? error.message : 'Erro desconhecido'
       });
+    }
+  });
+
+  server.get<{ Querystring: { ids?: string } }>('/api/public/tickets/images', async (request, reply) => {
+    const startedAt = nowMs();
+    try {
+      const idsRaw = String(request.query?.ids || '').trim();
+      const ids = idsRaw
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean)
+        .slice(0, 200);
+      if (ids.length === 0) {
+        return reply.send({ images: {} });
+      }
+
+      const rows = await prisma.ticket.findMany({
+        where: {
+          id: { in: ids },
+          isActive: true,
+          allowSite: true,
+        },
+        select: {
+          id: true,
+          imageUrl: true,
+          imageFit: true,
+        },
+      });
+
+      const images: Record<string, { imageUrl: string | null; imageFit: 'CONTAIN' | 'COVER' | null }> = {};
+      for (const row of rows) {
+        images[row.id] = {
+          imageUrl: row.imageUrl ? String(row.imageUrl).trim() : null,
+          imageFit: row.imageFit as 'CONTAIN' | 'COVER' | null,
+        };
+      }
+
+      setPublicCache(reply, 120, 300);
+      logPerf('/api/public/tickets/images', startedAt, { count: Object.keys(images).length });
+      return reply.send({ images });
+    } catch (error) {
+      server.log.error(error);
+      logPerf('/api/public/tickets/images', startedAt, { error: true });
+      return reply.status(500).send({ error: 'Erro ao listar imagens de ingressos' });
     }
   });
 
@@ -847,10 +923,19 @@ export async function publicRoutes(server: FastifyInstance) {
 
       // Prioriza API Key enviada no header; fallback apenas por variavel de ambiente.
       const headerApiKey = request.headers['x-api-key'];
-      const apiKey =
-        (typeof headerApiKey === 'string' ? headerApiKey.trim() : '') ||
-        process.env.SITE_PUBLIC_API_KEY?.trim() ||
-        '';
+      const normalizedHeaderApiKey =
+        typeof headerApiKey === 'string'
+          ? headerApiKey.trim()
+          : Array.isArray(headerApiKey)
+          ? String(headerApiKey[0] || '').trim()
+          : '';
+      const headerApiKeyUsable =
+        normalizedHeaderApiKey &&
+        normalizedHeaderApiKey.toLowerCase() !== 'undefined' &&
+        normalizedHeaderApiKey.toLowerCase() !== 'null'
+          ? normalizedHeaderApiKey
+          : '';
+      const apiKey = headerApiKeyUsable || process.env.SITE_PUBLIC_API_KEY?.trim() || '';
 
       if (!apiKey) {
         return reply.status(503).send({
@@ -899,16 +984,241 @@ export async function publicRoutes(server: FastifyInstance) {
       });
 
       if (normalizedPaymentMethod === 'PIX') {
-        const paymentResponse = await publicPaymentService.initiatePayment({
-          orderId: result.orderId,
-          amount: Number(result.total || 0),
-          method: PaymentMethod.PIX,
-          description: `Pedido site publico ${result.orderId}`,
-          metadata: { channel: 'site_publico', customerId },
-        });
+        let paymentResponse: Awaited<ReturnType<typeof publicPaymentService.initiatePayment>> | null = null;
+        let pixInitErrorMessage: string | null = null;
+        try {
+          paymentResponse = await publicPaymentService.initiatePayment({
+            orderId: result.orderId,
+            amount: Number(result.total || 0),
+            method: PaymentMethod.PIX,
+            description: `Pedido site publico ${result.orderId}`,
+            metadata: { channel: 'site_publico', customerId },
+          });
+        } catch (pixInitError) {
+          const details =
+            pixInitError instanceof Error
+              ? pixInitError.message
+              : 'Falha desconhecida ao iniciar PIX no provedor';
+          pixInitErrorMessage = `Nao foi possivel iniciar o PIX agora. ${details}`;
+          server.log.error(
+            { orderId: result.orderId, customerId, details, pixInitError },
+            'Falha ao iniciar PIX apos criacao do pedido do site publico'
+          );
+          appendPurchaseIncident({
+            tag: 'PUBLIC_PURCHASE_PIX_INIT_FAILED',
+            orderId: result.orderId,
+            customerId,
+            details,
+          });
+        }
 
         const txRows = await prisma.transaction.findMany({
           where: { orderId: result.orderId, paymentMethod: 'PIX' },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        });
+        const tx = txRows[0];
+        if (tx) {
+          const fiscal =
+            tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+              ? (tx.fiscalData as Record<string, unknown>)
+              : {};
+          await prisma.transaction.update({
+            where: { id: tx.id },
+            data: {
+              status: 'PENDING',
+              fiscalData: {
+                ...fiscal,
+                paymentTransactionId: paymentResponse?.transactionId || fiscal.paymentTransactionId || null,
+                transactionId: paymentResponse?.transactionId || fiscal.transactionId || null,
+                providerTransactionId: paymentResponse?.providerTransactionId || fiscal.providerTransactionId || null,
+                paymentStatus: paymentResponse?.status || 'PENDING',
+                qrCode: paymentResponse?.qrCode || null,
+                qrCodeBase64: paymentResponse?.qrCodeBase64 || null,
+                expiresAt: paymentResponse?.expiresAt || null,
+                source: 'payment_orchestrator',
+                channel: 'site_publico',
+                lastError: pixInitErrorMessage,
+              } as any,
+            },
+          });
+        }
+
+        server.log.info({ orderId: result.orderId }, 'Compra PIX criada e aguardando pagamento');
+        return reply.status(201).send({
+          ...result,
+          payment: {
+            method: 'PIX',
+            status: paymentResponse?.status || 'PENDING',
+            transactionId: paymentResponse?.transactionId || null,
+            qrCode: paymentResponse?.qrCode || null,
+            qrCodeBase64: paymentResponse?.qrCodeBase64 || null,
+            expiresAt: paymentResponse?.expiresAt || null,
+            message: paymentResponse?.message || pixInitErrorMessage || 'Aguardando pagamento PIX',
+            pending: true,
+          },
+        });
+      }
+
+      server.log.info({ orderId: result.orderId }, 'Compra concluída com sucesso');
+
+      return reply.status(201).send(result);
+    } catch (error) {
+      const details = error instanceof Error ? error.message : 'Unknown';
+      server.log.error({ error, message: details, stack: error instanceof Error ? error.stack : undefined }, 'ERRO na compra');
+      appendPurchaseIncident({
+        tag: 'PUBLIC_PURCHASE_ERROR',
+        details,
+      });
+      
+      if (error instanceof Error) {
+        const message = error.message.toLowerCase();
+        if (
+          message.includes('estoque') ||
+          message.includes('quantidade') ||
+          message.includes('obrigator') ||
+          message.includes('data passada') ||
+          message.includes('data de visita') ||
+          message.includes('nao encontrado') ||
+          message.includes('não encontrado') ||
+          message.includes('nao disponivel') ||
+          message.includes('não disponivel') ||
+          message.includes('venda') ||
+          message.includes('inativ') ||
+          message.includes('invalid') ||
+          message.includes('falha')
+        ) {
+          return reply.status(400).send({ error: error.message });
+        }
+      }
+      
+      return reply.status(500).send({
+        error: 'Erro ao processar compra',
+        details: error instanceof Error ? error.message : 'Erro desconhecido',
+      });
+    }
+  });
+
+  /**
+   * POST /api/public/orders/:id/retry-payment
+   * Reprocessar pagamento de pedido pendente no site público
+   */
+  server.post<{
+    Params: { id: string };
+    Body?: {
+      paymentMethod?: 'PIX' | 'CREDIT' | 'DEBIT' | 'CREDITO' | 'DEBITO' | 'CREDIT_CARD';
+    };
+  }>('/api/public/orders/:id/retry-payment', {
+    preHandler: authenticateCustomer,
+  }, async (request, reply) => {
+    try {
+      if (!request.customer) {
+        return reply.status(401).send({ error: 'NÃ£o autenticado' });
+      }
+
+      const customerId = request.customer.customerId;
+      const orderId = String(request.params.id || '').trim();
+      const requestedMethod = String(request.body?.paymentMethod || '').trim();
+
+      const customerOrder = await prisma.customerOrder.findFirst({
+        where: {
+          orderId,
+          customerId,
+        },
+        include: {
+          Order: {
+            include: {
+              OrderItem: true,
+              Transaction: true,
+            },
+          },
+        },
+      });
+
+      if (!customerOrder || !customerOrder.Order) {
+        return reply.status(404).send({ error: 'Pedido nÃ£o encontrado' });
+      }
+
+      const order = customerOrder.Order;
+      const orderStatus = String(order.status || '').toUpperCase();
+      if (orderStatus === 'PAID') {
+        return reply.status(400).send({ error: 'Pedido ja esta pago.' });
+      }
+      if (orderStatus === 'CANCELED') {
+        return reply.status(400).send({ error: 'Pedido cancelado. Nao e possivel reprocessar.' });
+      }
+
+      const fallbackMethodRaw =
+        String(order.Transaction?.[0]?.paymentMethod || '').trim() || 'PIX';
+      const selectedRawMethod = requestedMethod || fallbackMethodRaw;
+      const normalizedForValidation = normalizePaymentMethod(selectedRawMethod);
+      if (!normalizedForValidation) {
+        return reply.status(400).send({ error: 'Metodo de pagamento invalido. Use PIX, CREDIT ou DEBIT.' });
+      }
+
+      const enabledMethods = await getEnabledSiteMethods();
+      if (!enabledMethods.includes(normalizedForValidation)) {
+        return reply.status(400).send({ error: 'Metodo de pagamento desabilitado para o site publico.' });
+      }
+
+      if (normalizedForValidation === 'CREDITO' || normalizedForValidation === 'DEBITO') {
+        const cardConfig = await getSiteCardConfig();
+        if (!cardConfig.configured) {
+          return reply.status(400).send({
+            error:
+              'Cartao indisponivel no momento: configure o gateway em Pagamentos > Cartao (API) no painel administrativo.',
+          });
+        }
+      }
+
+      const normalizedPaymentMethod =
+        normalizedForValidation === 'CREDITO'
+          ? 'CREDIT'
+          : normalizedForValidation === 'DEBITO'
+          ? 'DEBIT'
+          : 'PIX';
+
+      // Remove transações pendentes antigas para evitar ambiguidade ao consultar status.
+      const staleTransactions = (order.Transaction || []).filter(
+        (tx) => String(tx.status || '').toUpperCase() !== 'APPROVED'
+      );
+      if (staleTransactions.length > 0) {
+        await prisma.transaction.deleteMany({
+          where: { id: { in: staleTransactions.map((tx) => tx.id) } },
+        });
+      }
+
+      // Registra nova transação pendente com o método escolhido.
+      await prisma.transaction.create({
+        data: {
+          orderId: order.id,
+          paymentMethod: normalizedPaymentMethod as any,
+          status: 'PENDING',
+          amount: Number(order.total || 0),
+          fiscalData: {
+            source: 'site_public_retry',
+            channel: 'site_publico',
+            retriedAt: new Date().toISOString(),
+          } as any,
+        },
+      });
+
+      await prisma.order.update({
+        where: { id: order.id },
+        data: { status: 'PENDING' },
+      });
+
+      if (normalizedPaymentMethod === 'PIX') {
+        const paymentResponse = await publicPaymentService.initiatePayment({
+          orderId: order.id,
+          amount: Number(order.total || 0),
+          method: PaymentMethod.PIX,
+          description: `Pedido site publico ${order.id} (retry)`,
+          metadata: { channel: 'site_publico', customerId, retry: true },
+        });
+
+        const txRows = await prisma.transaction.findMany({
+          where: { orderId: order.id, paymentMethod: 'PIX' },
           orderBy: { createdAt: 'desc' },
           take: 1,
         });
@@ -933,14 +1243,21 @@ export async function publicRoutes(server: FastifyInstance) {
                 expiresAt: paymentResponse.expiresAt || null,
                 source: 'payment_orchestrator',
                 channel: 'site_publico',
+                retriedAt: new Date().toISOString(),
               } as any,
             },
           });
         }
 
-        server.log.info({ orderId: result.orderId }, 'Compra PIX criada e aguardando pagamento');
-        return reply.status(201).send({
-          ...result,
+        await prisma.customerOrder.updateMany({
+          where: { orderId: order.id, customerId },
+          data: { paymentStatus: PaymentStatus.PENDING },
+        });
+
+        return reply.send({
+          orderId: order.id,
+          total: Number(order.total || 0),
+          status: 'PENDING',
           payment: {
             method: 'PIX',
             status: paymentResponse.status,
@@ -949,37 +1266,34 @@ export async function publicRoutes(server: FastifyInstance) {
             qrCodeBase64: paymentResponse.qrCodeBase64 || null,
             expiresAt: paymentResponse.expiresAt || null,
             message: paymentResponse.message || 'Aguardando pagamento PIX',
+            pending: true,
           },
         });
       }
 
-      server.log.info({ orderId: result.orderId }, 'Compra concluída com sucesso');
+      // Crédito/Débito no site público mantém o mesmo padrão atual de compra:
+      // pedido aguardando confirmação operacional pela integração de cartão.
+      await prisma.customerOrder.updateMany({
+        where: { orderId: order.id, customerId },
+        data: { paymentStatus: PaymentStatus.PENDING },
+      });
 
-      return reply.status(201).send(result);
+      return reply.send({
+        orderId: order.id,
+        total: Number(order.total || 0),
+        status: 'PENDING',
+        payment: {
+          method: normalizedPaymentMethod,
+          status: 'PENDING',
+          transactionId: null,
+          pending: true,
+          message: 'Pagamento pendente. Continue o fluxo para confirmar.',
+        },
+      });
     } catch (error) {
-      server.log.error({ error, message: error instanceof Error ? error.message : 'Unknown', stack: error instanceof Error ? error.stack : undefined }, 'ERRO na compra');
-      
-      if (error instanceof Error) {
-        const message = error.message.toLowerCase();
-        if (
-          message.includes('estoque') ||
-          message.includes('quantidade') ||
-          message.includes('obrigator') ||
-          message.includes('nao encontrado') ||
-          message.includes('não encontrado') ||
-          message.includes('nao disponivel') ||
-          message.includes('não disponivel') ||
-          message.includes('venda') ||
-          message.includes('inativ') ||
-          message.includes('invalid') ||
-          message.includes('falha')
-        ) {
-          return reply.status(400).send({ error: error.message });
-        }
-      }
-      
+      server.log.error({ error }, 'Erro ao reprocessar pagamento pendente do site publico');
       return reply.status(500).send({
-        error: 'Erro ao processar compra',
+        error: 'Erro ao reprocessar pagamento',
         details: error instanceof Error ? error.message : 'Erro desconhecido',
       });
     }
@@ -1039,7 +1353,7 @@ export async function publicRoutes(server: FastifyInstance) {
       const customerId = request.customer.customerId;
       const { id } = request.params;
 
-      const order = await prisma.customerOrder.findFirst({
+      let order = await prisma.customerOrder.findFirst({
         where: { 
           orderId: id,
           customerId 
@@ -1086,7 +1400,7 @@ export async function publicRoutes(server: FastifyInstance) {
       const { id } = request.params;
 
       // Verificar se o pedido pertence ao cliente
-      const order = await prisma.customerOrder.findFirst({
+      let order = await prisma.customerOrder.findFirst({
         where: { 
           orderId: id,
           customerId 
@@ -1110,7 +1424,82 @@ export async function publicRoutes(server: FastifyInstance) {
         return reply.status(404).send({ error: 'Pedido não encontrado' });
       }
 
-      const pixTransactions = (order.Order?.Transaction || [])
+      const ensureTicketsForPaidOrder = async (targetOrderId: string) => {
+        await prisma.$transaction(async (txDb) => {
+          const locked = await txDb.order.findUnique({
+            where: { id: targetOrderId },
+            include: {
+              OrderItem: {
+                include: {
+                  Ticket: true,
+                  TicketInstance: true,
+                },
+              },
+            },
+          });
+          if (!locked) return;
+          if (String(locked.status || '').toUpperCase() !== 'PAID') return;
+
+          for (const item of locked.OrderItem) {
+            if (!item.Ticket) continue;
+            const existingCount = (item.TicketInstance || []).filter(
+              (instance) => String(instance.status || '').toUpperCase() !== 'INVALID'
+            ).length;
+            const expectedCount = Math.max(1, Number(item.quantity || 1));
+            const missingCount = Math.max(0, expectedCount - existingCount);
+            const ticketsPerUnit = Math.max(1, Number(item.Ticket.ticketsPerUnit || 1));
+
+            for (let i = 0; i < missingCount; i++) {
+              const instance = await txDb.ticketInstance.create({
+                data: {
+                  orderItemId: item.id,
+                  status: 'VALID',
+                  maxUses: ticketsPerUnit,
+                  usedCount: 0,
+                },
+              });
+              const qrCode = publicAccessControl.generateTicketToken(instance.id);
+              await txDb.ticketInstance.update({
+                where: { id: instance.id },
+                data: { qrCode },
+              });
+            }
+          }
+        });
+      };
+
+      if (String(order.Order?.status || '').toUpperCase() === 'PAID') {
+        await ensureTicketsForPaidOrder(id);
+        await prisma.customerOrder.updateMany({
+          where: { orderId: id, customerId },
+          data: { paymentStatus: PaymentStatus.APPROVED },
+        });
+        order = await prisma.customerOrder.findFirst({
+          where: {
+            orderId: id,
+            customerId,
+          },
+          include: {
+            Order: {
+              include: {
+                OrderItem: {
+                  include: {
+                    Ticket: true,
+                    TicketInstance: true,
+                  },
+                },
+                Transaction: true,
+              },
+            },
+          },
+        });
+      }
+
+      if (!order) {
+        return reply.status(404).send({ error: 'Pedido nÃ£o encontrado' });
+      }
+
+      const pixTransactions = (order?.Order?.Transaction || [])
         .filter((tx) => String(tx.paymentMethod || '').toUpperCase() === 'PIX')
         .sort(
           (a, b) =>
@@ -1360,8 +1749,32 @@ export async function publicRoutes(server: FastifyInstance) {
             });
 
             if (refreshed?.Order) {
+              await ensureTicketsForPaidOrder(id);
+              await prisma.customerOrder.updateMany({
+                where: { orderId: id, customerId },
+                data: { paymentStatus: PaymentStatus.APPROVED },
+              });
+              const ensured = await prisma.customerOrder.findFirst({
+                where: {
+                  orderId: id,
+                  customerId,
+                },
+                include: {
+                  Order: {
+                    include: {
+                      OrderItem: {
+                        include: {
+                          Ticket: true,
+                          TicketInstance: true,
+                        },
+                      },
+                      Transaction: true,
+                    },
+                  },
+                },
+              });
               return reply.send({
-                Order: refreshed.Order,
+                Order: ensured?.Order || refreshed.Order,
                 payment: {
                   method: 'PIX',
                   status: PaymentStatus.APPROVED,
@@ -1379,21 +1792,55 @@ export async function publicRoutes(server: FastifyInstance) {
         }
       }
 
+      let responseOrder = order.Order;
+      if (
+        latestPaymentStatus === PaymentStatus.APPROVED &&
+        String(order.Order?.status || '').toUpperCase() === 'PENDING'
+      ) {
+        const refreshedAfterApproval = await prisma.customerOrder.findFirst({
+          where: {
+            orderId: id,
+            customerId,
+          },
+          include: {
+            Order: {
+              include: {
+                OrderItem: {
+                  include: {
+                    Ticket: true,
+                    TicketInstance: true,
+                  },
+                },
+                Transaction: true,
+              },
+            },
+          },
+        });
+        if (refreshedAfterApproval?.Order) {
+          responseOrder = refreshedAfterApproval.Order;
+        }
+      }
+
+      const effectiveOrderStatus = String(responseOrder?.status || '').toUpperCase();
+      const effectivePaymentStatus =
+        latestPaymentStatus || String(fiscalData.paymentStatus || 'PENDING').toUpperCase();
+      const keepPending =
+        effectiveOrderStatus === 'PENDING' && effectivePaymentStatus !== PaymentStatus.APPROVED;
+
       return reply.send({
-        Order: order.Order,
-        payment:
-          String(order.Order?.status || '').toUpperCase() === 'PENDING'
-            ? {
-                method: 'PIX',
-                status: latestPaymentStatus || String(fiscalData.paymentStatus || 'PENDING').toUpperCase(),
-                transactionId: paymentTransactionId || fiscalTransactionId || null,
-                qrCode: fiscalData.qrCode || null,
-                qrCodeBase64: fiscalData.qrCodeBase64 || null,
-                expiresAt: fiscalData.expiresAt || null,
-                pending: true,
-                message: paymentMessage || 'Aguardando confirmacao do pagamento PIX.',
-              }
-            : undefined,
+        Order: responseOrder,
+        payment: keepPending
+          ? {
+              method: 'PIX',
+              status: effectivePaymentStatus,
+              transactionId: paymentTransactionId || fiscalTransactionId || null,
+              qrCode: fiscalData.qrCode || null,
+              qrCodeBase64: fiscalData.qrCodeBase64 || null,
+              expiresAt: fiscalData.expiresAt || null,
+              pending: true,
+              message: paymentMessage || 'Aguardando confirmacao do pagamento PIX.',
+            }
+          : undefined,
       });
     } catch (error) {
       server.log.error(error);
