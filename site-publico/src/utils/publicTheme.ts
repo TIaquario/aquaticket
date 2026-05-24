@@ -967,19 +967,14 @@ const applyHeroExperiment = (theme: PublicSiteTheme): PublicSiteTheme => {
 };
 
 export const resolvePublicTicketImage = (
-  name?: string,
-  category?: string | null,
+  _name?: string,
+  _category?: string | null,
   explicitUrl?: string | null
 ): string | null => {
   if (explicitUrl?.trim()) return explicitUrl.trim();
-
-  const text = `${name || ''} ${category || ''}`.toLowerCase();
-  if (!text.includes('meia')) return null;
-
-  if (text.includes('jovem') || text.includes('estudante')) return activeTheme.ticketImages.meiaJovem;
-  if (text.includes('pcd') || text.includes('cadeir') || text.includes('deficien')) return activeTheme.ticketImages.meiaPcd;
-  if (text.includes('idos') || text.includes('senior') || text.includes('60+')) return activeTheme.ticketImages.meiaIdoso;
-  if (text.includes('crianc') || text.includes('anivers')) return activeTheme.ticketImages.meiaCrianca;
-  return activeTheme.ticketImages.meiaGeral;
+  // A fonte oficial de imagem de ingresso é o cadastro em
+  // Configurações > Ingressos. Não fazemos fallback no tema público
+  // para evitar divergência operacional.
+  return null;
 };
 

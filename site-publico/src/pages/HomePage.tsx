@@ -657,26 +657,77 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
 
       const ids = list.map((ticket: Ticket) => String(ticket.id || '').trim()).filter(Boolean);
       if (ids.length > 0) {
-        void axios
-          .get(`${API_BASE_URL}/api/public/tickets/images`, {
-            params: { ids: ids.join(',') },
+        const cacheKey = `public-ticket-images:${ids.join(',')}`;
+        const applyImageMap = (imageMap: Record<string, { imageUrl: string | null; imageFit: 'CONTAIN' | 'COVER' | null }>) => {
+          setTickets((prev) =>
+            prev.map((ticket) => {
+              const match = imageMap[ticket.id];
+              if (!match) return ticket;
+              return {
+                ...ticket,
+                imageUrl: match.imageUrl ?? ticket.imageUrl ?? null,
+                imageFit: (match.imageFit as 'CONTAIN' | 'COVER' | null) ?? ticket.imageFit ?? null,
+              };
+            })
+          );
+        };
+
+        try {
+          const cachedRaw = sessionStorage.getItem(cacheKey);
+          if (cachedRaw) {
+            const cachedParsed = JSON.parse(cachedRaw) as {
+              images?: Record<string, { imageUrl: string | null; imageFit: 'CONTAIN' | 'COVER' | null }>;
+            };
+            if (cachedParsed?.images && typeof cachedParsed.images === 'object') {
+              applyImageMap(cachedParsed.images);
+            }
+          }
+        } catch {
+          // noop
+        }
+
+        const loadImageBatch = async (batchIds: string[]) => {
+          if (batchIds.length === 0) return {} as Record<string, { imageUrl: string | null; imageFit: 'CONTAIN' | 'COVER' | null }>;
+          const imageRes = await axios.get(`${API_BASE_URL}/api/public/tickets/images`, {
+            params: { ids: batchIds.join(',') },
             headers: {
               ...(API_KEY ? { 'x-api-key': API_KEY } : {}),
             },
-          })
-          .then((imageRes) => {
-            const imageMap = imageRes?.data?.images || {};
-            setTickets((prev) =>
-              prev.map((ticket) => {
-                const match = imageMap[ticket.id];
-                if (!match) return ticket;
-                return {
-                  ...ticket,
-                  imageUrl: match.imageUrl ?? ticket.imageUrl ?? null,
-                  imageFit: (match.imageFit as 'CONTAIN' | 'COVER' | null) ?? ticket.imageFit ?? null,
-                };
-              })
-            );
+          });
+          const imageMap = (imageRes?.data?.images || {}) as Record<
+            string,
+            { imageUrl: string | null; imageFit: 'CONTAIN' | 'COVER' | null }
+          >;
+          return imageMap;
+        };
+
+        const firstBatch = ids.slice(0, 6);
+        const remainingBatch = ids.slice(6);
+
+        void loadImageBatch(firstBatch)
+          .then((firstImageMap) => {
+            applyImageMap(firstImageMap);
+            if (remainingBatch.length === 0) {
+              try {
+                sessionStorage.setItem(cacheKey, JSON.stringify({ images: firstImageMap }));
+              } catch {
+                // noop
+              }
+              return;
+            }
+            window.setTimeout(() => {
+              void loadImageBatch(remainingBatch)
+                .then((remainingImageMap) => {
+                  const merged = { ...firstImageMap, ...remainingImageMap };
+                  applyImageMap(merged);
+                  try {
+                    sessionStorage.setItem(cacheKey, JSON.stringify({ images: merged }));
+                  } catch {
+                    // noop
+                  }
+                })
+                .catch(() => undefined);
+            }, 350);
           })
           .catch(() => undefined);
       }

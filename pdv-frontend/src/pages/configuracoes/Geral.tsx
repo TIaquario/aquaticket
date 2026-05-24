@@ -1810,6 +1810,48 @@ export function Geral() {
     return null;
   };
 
+  const estimateDataUrlSizeKb = (value: string): number | null => {
+    const raw = String(value || '').trim();
+    if (!raw.toLowerCase().startsWith('data:')) return null;
+    const commaIndex = raw.indexOf(',');
+    if (commaIndex < 0) return null;
+    const payload = raw.slice(commaIndex + 1).trim();
+    if (!payload) return 0;
+    // base64 ocupa ~4/3 do binário.
+    const bytes = Math.max(0, Math.floor((payload.length * 3) / 4));
+    return Math.round(bytes / 1024);
+  };
+
+  const validateThemeMediaWeight = (): string | null => {
+    const checks: Array<{ label: string; value: string; maxKb: number }> = [];
+
+    checks.push({ label: 'Logo principal', value: publicSiteTheme.logoUrl, maxKb: 300 });
+
+    (Array.isArray(publicSiteTheme.promoBanners) ? publicSiteTheme.promoBanners : []).forEach((src, index) => {
+      checks.push({ label: `Banner desktop ${index + 1}`, value: src, maxKb: 400 });
+    });
+
+    (Array.isArray(publicSiteTheme.promoBannersMobile) ? publicSiteTheme.promoBannersMobile : []).forEach(
+      (src, index) => {
+        checks.push({ label: `Banner mobile ${index + 1}`, value: src, maxKb: 400 });
+      }
+    );
+
+    (Array.isArray(publicSiteTheme.featureCards) ? publicSiteTheme.featureCards : []).forEach((card, index) => {
+      checks.push({ label: `Card de experiência ${index + 1}`, value: String(card?.imageUrl || ''), maxKb: 350 });
+    });
+
+    for (const check of checks) {
+      const sizeKb = estimateDataUrlSizeKb(check.value);
+      if (sizeKb == null) continue;
+      if (sizeKb > check.maxKb) {
+        return `${check.label} está com ${sizeKb} KB (limite ${check.maxKb} KB). Reduza a imagem para manter carregamento rápido no site público.`;
+      }
+    }
+
+    return null;
+  };
+
   const resolveBannerQualityStatus = (status: BannerQualityStatus | undefined): BannerQualityStatus => status ?? 'empty';
 
   const getBannerQualityBadgeMeta = (
@@ -2451,6 +2493,10 @@ export function Geral() {
         if (strictError) {
           throw new Error(`Validação estrita de banners: ${strictError}`);
         }
+      }
+      const mediaWeightError = validateThemeMediaWeight();
+      if (mediaWeightError) {
+        throw new Error(`Validação de peso de mídia: ${mediaWeightError}`);
       }
       const payloadText = JSON.stringify(publicSiteTheme);
       const payloadBytes = new Blob([payloadText]).size;

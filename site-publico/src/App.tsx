@@ -93,8 +93,10 @@ function App() {
 
   useEffect(() => {
     let mounted = true;
-    loadPublicTheme({ lite: true }).then((theme) => {
-      if (mounted) {
+    let deferredTimer: number | null = null;
+    loadPublicTheme({ lite: true })
+      .then((theme) => {
+        if (!mounted) return;
         setPublicTheme(theme);
         configureGoogleAds({
           enabled: Boolean(theme.googleAds?.enabled),
@@ -104,21 +106,30 @@ function App() {
           debug: Boolean(theme.googleAds?.debug),
         });
         initGoogleAdsTag();
-      }
-      return loadPublicTheme();
-    }).then((fullTheme) => {
-      if (!mounted || !fullTheme) return;
-      setPublicTheme(fullTheme);
-      configureGoogleAds({
-        enabled: Boolean(fullTheme.googleAds?.enabled),
-        adsId: String(fullTheme.googleAds?.adsId || ''),
-        conversionLabelPurchase: String(fullTheme.googleAds?.conversionLabelPurchase || ''),
-        conversionLabelBeginCheckout: String(fullTheme.googleAds?.conversionLabelBeginCheckout || ''),
-        debug: Boolean(fullTheme.googleAds?.debug),
-      });
-    }).catch(() => undefined);
+
+        // Carregamento completo do tema fica em segundo plano para
+        // priorizar o primeiro render e reduzir lentidão percebida.
+        deferredTimer = window.setTimeout(() => {
+          if (document.visibilityState === 'hidden') return;
+          void loadPublicTheme()
+            .then((fullTheme) => {
+              if (!mounted || !fullTheme) return;
+              setPublicTheme(fullTheme);
+              configureGoogleAds({
+                enabled: Boolean(fullTheme.googleAds?.enabled),
+                adsId: String(fullTheme.googleAds?.adsId || ''),
+                conversionLabelPurchase: String(fullTheme.googleAds?.conversionLabelPurchase || ''),
+                conversionLabelBeginCheckout: String(fullTheme.googleAds?.conversionLabelBeginCheckout || ''),
+                debug: Boolean(fullTheme.googleAds?.debug),
+              });
+            })
+            .catch(() => undefined);
+        }, 3500);
+      })
+      .catch(() => undefined);
     return () => {
       mounted = false;
+      if (deferredTimer) window.clearTimeout(deferredTimer);
     };
   }, []);
 
