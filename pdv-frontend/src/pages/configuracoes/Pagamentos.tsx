@@ -2699,6 +2699,32 @@ export function Pagamentos() {
 
             <div className="rounded-xl border border-cyan-200 bg-cyan-50 p-4 space-y-3">
               <h3 className="text-sm font-bold text-slate-800">Site publico</h3>
+              <label className="flex items-start gap-2 rounded-lg border border-cyan-300 bg-white/80 p-3 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={Boolean(channelSettings.siteCardEnableDebit)}
+                  onChange={(e) =>
+                    setChannelSettings((prev) => {
+                      const enabled = e.target.checked;
+                      const nextMethods = enabled
+                        ? prev.sitePaymentMethodsEnabled
+                        : prev.sitePaymentMethodsEnabled.filter((m) => m !== 'DEBITO');
+                      return {
+                        ...prev,
+                        siteCardEnableDebit: enabled,
+                        sitePaymentMethodsEnabled: nextMethods,
+                      };
+                    })
+                  }
+                />
+                <span>
+                  <strong>Mostrar débito no site público</strong>
+                  <span className="block text-xs text-slate-500">
+                    Recomendado manter desligado até conclusão/homologação total do 3DS.
+                  </span>
+                </span>
+              </label>
               {paymentMethodOptions
                 .filter((method) => method.value !== 'DINHEIRO')
                 .map((method) => (
@@ -2706,6 +2732,7 @@ export function Pagamentos() {
                     <input
                       type="checkbox"
                       checked={channelSettings.sitePaymentMethodsEnabled.includes(method.value)}
+                      disabled={method.value === 'DEBITO' && !channelSettings.siteCardEnableDebit}
                       onChange={() => toggleMethod('sitePaymentMethodsEnabled', method.value)}
                     />
                     {method.label}

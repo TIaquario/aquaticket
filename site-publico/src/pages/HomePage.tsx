@@ -126,6 +126,10 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
   const bannerVideoRefs = useRef<Array<HTMLVideoElement | null>>([]);
   const { operationalStatus, loadingOperationalStatus } = usePublicOperationalStatus(visitDate);
   const API_KEY = import.meta.env.VITE_API_KEY;
+  const customerFirstName = String(customer?.name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)[0] || 'Conta';
 
   const trackThemeEvent = (eventType: string) => {
     void fetch(`${API_BASE_URL}/api/public/theme-analytics`, {
@@ -157,8 +161,12 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
   const isHeroVideoSource = (src: string) => {
     const normalized = String(src || '').trim().toLowerCase();
     if (!normalized) return false;
+    if (normalized.startsWith('blob:')) return false;
     if (normalized.startsWith('data:image/')) return false;
-    return true;
+    if (normalized.startsWith('data:video/')) return true;
+    if (/^https?:\/\//.test(normalized)) return /\.(mp4|webm|ogg|mov|m4v)(\?|#|$)/i.test(normalized);
+    if (normalized.startsWith('/videos/')) return true;
+    return /\.(mp4|webm|ogg|mov|m4v)(\?|#|$)/i.test(normalized);
   };
   const heroVideoPreviewOverride = useMemo(() => {
     if (typeof window === 'undefined') return '';
@@ -797,10 +805,15 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
           <>
             {isAuthenticated ? (
               <>
-                <Link to="/minha-conta" className="public-top-link">
-                  {customer?.name}
+                <Link
+                  to="/minha-conta"
+                  className="public-top-link rounded-lg border border-cyan-300/50 bg-white/80 px-2 py-1 text-[11px] font-bold text-cyan-900 sm:px-0 sm:py-0 sm:text-sm sm:font-semibold sm:border-0 sm:bg-transparent"
+                  title={customer?.name || 'Minha conta'}
+                >
+                  <span className="sm:hidden">Conta</span>
+                  <span className="hidden sm:inline">{customerFirstName}</span>
                 </Link>
-                <button onClick={logout} className="public-top-link public-top-link--muted">
+                <button onClick={logout} className="public-top-link public-top-link--muted text-[11px] sm:text-sm">
                   Sair
                 </button>
               </>
@@ -811,9 +824,9 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
             )}
 
             {cart.length > 0 && (
-              <div className="rounded-lg border border-cyan-300/45 bg-cyan-50/80 px-3 py-1.5 text-right shadow-md shadow-cyan-900/20">
-                <div className="text-base font-extrabold leading-tight text-cyan-700">R$ {total.toFixed(2)}</div>
-                <div className="text-[11px] text-cyan-900/70">{cart.length} item(s)</div>
+              <div className="rounded-lg border border-cyan-300/45 bg-cyan-50/90 px-2 py-1 text-right shadow-md shadow-cyan-900/20 sm:px-3 sm:py-1.5">
+                <div className="text-sm font-extrabold leading-tight text-cyan-700 sm:text-base">R$ {total.toFixed(2)}</div>
+                <div className="text-[10px] text-cyan-900/70 sm:text-[11px]">{cart.length} item(s)</div>
               </div>
             )}
           </>
@@ -821,7 +834,7 @@ export function HomePage({ cart, addToCart, removeFromCart, total, publicTheme, 
       />
 
       {isHomeSectionEnabled('mobile_stepper') && showPurchaseProgress && (
-        <div className="fixed inset-x-0 top-[72px] z-[36] px-3 md:hidden">
+        <div className="fixed inset-x-0 top-[64px] z-[36] px-3 md:hidden">
           <div className="rounded-xl border border-cyan-300/55 bg-white/95 px-3 py-2 shadow-lg shadow-cyan-900/20 backdrop-blur">
             <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold text-cyan-900">
               <span>Compra guiada</span>

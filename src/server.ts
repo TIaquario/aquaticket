@@ -26,7 +26,7 @@ import { ticketConfigService } from './services/TicketConfigService';
 import { queuesMonitorService } from './services/QueuesMonitorService';
 import { EcommerceService, ecommerceService } from './services/EcommerceService';
 import { applyPixOperationalSettings, PaymentService } from './services/payment/PaymentService';
-import { PaymentMethod, PaymentStatus } from './services/payment/PaymentGateway';
+import { CancelPaymentResponse, PaymentMethod, PaymentStatus } from './services/payment/PaymentGateway';
 import { pinpadService } from './services/hardware/PinpadService';
 import { catracaService } from './services/hardware/CatracaService';
 import { catracaMonitorServer } from './services/hardware/CatracaMonitorServer';
@@ -362,6 +362,226 @@ const isEcommercePixFiscalData = (paymentMethod: string, fiscalData: Record<stri
       : {};
   const channel = String(fiscalData.channel || metadata.channel || '').trim().toLowerCase();
   return source === 'external_api' || source === 'site_publico' || channel === 'site_publico' || channel === 'ecommerce';
+};
+
+const isEcommerceCardFiscalData = (paymentMethod: string, fiscalData: Record<string, unknown>): boolean => {
+  const method = String(paymentMethod || '').toUpperCase();
+  const isCard =
+    method === 'CREDITO' || method === 'CREDIT' || method === 'DEBITO' || method === 'DEBIT';
+  if (!isCard) return false;
+  const source = String(fiscalData.source || '').trim().toLowerCase();
+  const metadata =
+    fiscalData.metadata && typeof fiscalData.metadata === 'object' && !Array.isArray(fiscalData.metadata)
+      ? (fiscalData.metadata as Record<string, unknown>)
+      : {};
+  const channel = String(fiscalData.channel || metadata.channel || '').trim().toLowerCase();
+  return source === 'external_api' || source === 'site_publico' || channel === 'site_publico' || channel === 'ecommerce';
+};
+
+const isGatewayTransactionNotFound = (message: unknown): boolean => {
+  const text = String(message || '').toLowerCase();
+  return (
+    text.includes('transacao nao encontrada') ||
+    text.includes('transação não encontrada') ||
+    text.includes('transacao não encontrada') ||
+    text.includes('transação nao encontrada')
+  );
+};
+
+const isCardRefundRetryableError = (message: unknown): boolean => {
+  const text = String(message || '').toLowerCase();
+  return (
+    text.includes('refund_temporarily_unavailable') ||
+    text.includes('transaction is not found') ||
+    text.includes('pagbank cartao http 400: invalid_parameter') ||
+    text.includes('transacao nao encontrada') ||
+    text.includes('transação não encontrada')
+  );
+};
+
+const normalizeCardGatewayAuthorization = (rawValue: unknown): string => {
+  const raw = String(rawValue || '').trim();
+  if (!raw) return '';
+  const withoutAuthLabel = raw.replace(/^authorization\s*:\s*/i, '').trim();
+  const withoutPrefix = withoutAuthLabel.replace(/^bearer\s+/i, '').trim();
+  const compact = withoutPrefix.replace(/\s+/g, '');
+  if (!compact || compact.includes('*')) return '';
+  if (!/^[A-Za-z0-9._:-]+$/.test(compact)) return '';
+  const normalized = compact.replace(/^authorization:/i, '').replace(/^bearer/i, '').trim();
+  if (!normalized) return '';
+  return normalized;
+};
+
+const authFingerprint = (value: string): string => {
+  const raw = String(value || '').trim();
+  if (!raw) return 'auth=empty';
+  const head = raw.slice(0, 6);
+  const tail = raw.slice(-6);
+  return `auth=len:${raw.length}|${head}...${tail}`;
+};
+
+const resolveSiteCardApiBaseFromSettings = async (): Promise<string> => {
+  const settings = (await SettingsService.getOperationalSettings()) as Record<string, unknown>;
+  const explicit = String(settings.siteCardApiBaseUrl || '').trim();
+  if (explicit) return explicit.replace(/\/+$/, '');
+  const environment = String(settings.siteCardEnvironment || 'PRODUCAO').trim().toUpperCase();
+  return environment === 'PRODUCAO' ? 'https://api.pagseguro.com' : 'https://sandbox.api.pagseguro.com';
+};
+
+const cancelEcommerceCardViaPagBank = async (params: {
+  paymentTransactionId: string;
+  fiscalData: Record<string, unknown>;
+  amount?: number;
+}): Promise<CancelPaymentResponse> => {
+  const settings = (await SettingsService.getOperationalSettings()) as Record<string, unknown>;
+  const auth = normalizeCardGatewayAuthorization(settings.siteCardAuthorization);
+  if (!auth) {
+    return {
+      success: false,
+      message:
+        'Token PagBank (Authorization) invalido/ausente no painel. Cole o token completo sem mascaramento.',
+    };
+  }
+  const authFp = authFingerprint(auth);
+
+  const apiBase = await resolveSiteCardApiBaseFromSettings();
+  let chargeId = String(params.paymentTransactionId || '').trim();
+  const orderProviderId = String(params.fiscalData.providerTransactionId || '').trim();
+  let amountCents = Number.isFinite(Number(params.amount))
+    ? Math.max(0, Math.round(Number(params.amount) * 100))
+    : null;
+  const authHeader = `Bearer ${auth}`;
+
+  // Alguns fluxos antigos gravaram ORDE_* como transactionId.
+  // Nesse caso, resolve a charge (CHAR_*) via GET /orders/{id}
+  // e cancela sempre pela rota de charge, que é a compatível no PagBank.
+  const candidate = chargeId || orderProviderId;
+  if ((!chargeId || chargeId.startsWith('ORDE_')) && candidate && candidate.startsWith('ORDE_')) {
+    try {
+      const orderResp = await fetch(`${apiBase}/orders/${encodeURIComponent(candidate)}`, {
+        method: 'GET',
+        headers: { Authorization: authHeader },
+      });
+      const raw = await orderResp.text();
+      let parsed: any = {};
+      try {
+        parsed = raw ? JSON.parse(raw) : {};
+      } catch {
+        parsed = {};
+      }
+      const resolvedChargeId = String(parsed?.charges?.[0]?.id || '').trim();
+      if (resolvedChargeId) {
+        chargeId = resolvedChargeId;
+        if (!amountCents) {
+          const fromOrderAmount = Number(parsed?.charges?.[0]?.amount?.value);
+          if (Number.isFinite(fromOrderAmount) && fromOrderAmount > 0) {
+            amountCents = Math.round(fromOrderAmount);
+          }
+        }
+      }
+    } catch {
+      // fallback abaixo lida com ausência de charge resolvida
+    }
+  }
+
+  if (chargeId && (!amountCents || amountCents <= 0)) {
+    try {
+      const chargeResp = await fetch(`${apiBase}/charges/${encodeURIComponent(chargeId)}`, {
+        method: 'GET',
+        headers: { Authorization: authHeader },
+      });
+      const raw = await chargeResp.text();
+      let parsed: any = {};
+      try {
+        parsed = raw ? JSON.parse(raw) : {};
+      } catch {
+        parsed = {};
+      }
+      const fromChargeAmount = Number(parsed?.amount?.value);
+      if (Number.isFinite(fromChargeAmount) && fromChargeAmount > 0) {
+        amountCents = Math.round(fromChargeAmount);
+      }
+    } catch {
+      // segue com fallback sem amount
+    }
+  }
+
+  const attempts: Array<{ url: string; body?: Record<string, unknown> }> = [];
+  if (chargeId) {
+    if (amountCents && amountCents > 0) {
+      attempts.push({
+        url: `${apiBase}/charges/${encodeURIComponent(chargeId)}/cancel`,
+        body: { amount: { value: amountCents } },
+      });
+    }
+    attempts.push({ url: `${apiBase}/charges/${encodeURIComponent(chargeId)}/cancel` });
+  }
+
+  if (attempts.length === 0) {
+    return {
+      success: false,
+      message: 'Sem referencia de charge (CHAR_*) no PagBank para estornar.',
+    };
+  }
+
+  let lastError = 'Falha ao estornar no PagBank.';
+  for (const attempt of attempts) {
+    try {
+      const response = await fetch(attempt.url, {
+        method: 'POST',
+        headers: {
+          Authorization: authHeader,
+          'Content-Type': 'application/json',
+        },
+        body: attempt.body ? JSON.stringify(attempt.body) : undefined,
+      });
+      const raw = await response.text();
+      let parsed: any = {};
+      try {
+        parsed = raw ? JSON.parse(raw) : {};
+      } catch {
+        parsed = { raw };
+      }
+
+      if (response.ok) {
+        const cancellationId = String(parsed?.id || parsed?.charge_id || chargeId || orderProviderId || '').trim() || undefined;
+        return {
+          success: true,
+          cancellationId,
+          message: 'Estorno de cartao confirmado no PagBank.',
+        };
+      }
+
+      const details =
+        (Array.isArray(parsed?.error_messages) && parsed.error_messages[0]?.description) ||
+        parsed?.message ||
+        raw ||
+        `HTTP ${response.status}`;
+      const text = String(details || '').toLowerCase();
+      if (
+        response.status === 409 &&
+        (text.includes('already') || text.includes('ja') || text.includes('já') || text.includes('cancel'))
+      ) {
+        return {
+          success: true,
+          cancellationId: chargeId || orderProviderId || undefined,
+          message: 'Estorno de cartao ja constava como cancelado no PagBank.',
+        };
+      }
+      if (response.status === 400 && isCardRefundRetryableError(details)) {
+        return {
+          success: false,
+          message:
+            'PagBank retornou indisponibilidade temporaria para estorno de cartao (40008). Tente novamente em instantes.',
+        };
+      }
+      lastError = `PagBank cartao HTTP ${response.status}: ${String(details).slice(0, 350)} (authMode=bearer; ${authFp})`;
+    } catch (error) {
+      lastError = `Falha de comunicacao com PagBank: ${(error as Error).message}`;
+    }
+  }
+
+  return { success: false, message: lastError };
 };
 
 const buildCapturedPaymentFiscalData = (
@@ -3232,6 +3452,7 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
       }
 
       const isEcommercePix = isEcommercePixFiscalData(paymentMethod, fiscalData);
+      const isEcommerceCard = isEcommerceCardFiscalData(paymentMethod, fiscalData);
       if (!paymentTransactionId) {
         if (isEcommercePix) {
           financialSync.push({
@@ -3257,6 +3478,12 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
             paymentTransactionId,
             adminPassword?.trim() || undefined
           );
+        } else if (isEcommerceCard) {
+          cancelResponse = await cancelEcommerceCardViaPagBank({
+            paymentTransactionId,
+            fiscalData,
+            amount: Number(tx.amount) || undefined,
+          });
         } else {
           cancelResponse = await paymentService.cancelPayment({
             transactionId: paymentTransactionId,
@@ -3284,14 +3511,24 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
           const isEcommercePixWithoutProvider =
             isEcommercePix &&
             paymentMethod === 'PIX' &&
-            (cancelMessage.includes('transacao nao encontrada') ||
-              cancelMessage.includes('transação não encontrada') ||
-              cancelMessage.includes('transacao não encontrada') ||
-              cancelMessage.includes('transação nao encontrada'));
+            isGatewayTransactionNotFound(cancelMessage);
           const isPixTemporaryRetryWindow =
             paymentMethod === 'PIX' && isPixRetryWindowError(cancelMessage);
 
-          if (!isPixApprovedPendingRefund && !isEcommercePixWithoutProvider && !isPixTemporaryRetryWindow) {
+          const isEcommerceCardRetryWindow =
+            isEcommerceCard &&
+            (paymentMethod === 'CREDITO' ||
+              paymentMethod === 'CREDIT' ||
+              paymentMethod === 'DEBITO' ||
+              paymentMethod === 'DEBIT') &&
+            isCardRefundRetryableError(cancelMessage);
+
+          if (
+            !isPixApprovedPendingRefund &&
+            !isEcommercePixWithoutProvider &&
+            !isPixTemporaryRetryWindow &&
+            !isEcommerceCardRetryWindow
+          ) {
             return reply.status(409).send({
               error: `Cancelamento financeiro recusado para ${paymentMethod}: ${String(cancelResponse.message || 'sem mensagem')}`,
             });
@@ -3302,6 +3539,8 @@ server.post('/orders/:id/cancel', { preHandler: [authenticateToken, requireCashi
             cancelResponse.message = 'PIX e-commerce sem transacao ativa no gateway registrado como estorno administrativo.';
           } else if (isPixTemporaryRetryWindow) {
             cancelResponse.message = 'PIX em janela de processamento do banco (<10s). Tente novamente em alguns segundos.';
+          } else if (isEcommerceCardRetryWindow) {
+            cancelResponse.message = 'Cartao em indisponibilidade temporaria de estorno no gateway. Reprocesse em instantes.';
           }
         }
         financialSync.push({
@@ -3457,6 +3696,7 @@ server.post('/orders/:id/refund/retry', { preHandler: [authenticateToken, requir
           ? (tx.fiscalData as Record<string, unknown>)
           : {};
       const isEcommercePix = isEcommercePixFiscalData(paymentMethod, txFiscalData);
+      const isEcommerceCard = isEcommerceCardFiscalData(paymentMethod, txFiscalData);
 
       if (!paymentTransactionId) {
         financialSync.push({
@@ -3473,6 +3713,12 @@ server.post('/orders/:id/refund/retry', { preHandler: [authenticateToken, requir
         let cancelResponse;
         if (isTefMethod && paymentTransactionId.startsWith('tef_')) {
           cancelResponse = await paymentService.administrativeCancel(paymentTransactionId, adminPassword.trim());
+        } else if (isEcommerceCard) {
+          cancelResponse = await cancelEcommerceCardViaPagBank({
+            paymentTransactionId,
+            fiscalData: txFiscalData,
+            amount: Number(tx.amount) || undefined,
+          });
         } else {
           cancelResponse = await paymentService.cancelPayment({
             transactionId: paymentTransactionId,
@@ -4896,6 +5142,7 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
           ? (tx.fiscalData as Record<string, unknown>)
           : {};
       const isEcommercePix = isEcommercePixFiscalData(entry.paymentMethod, txFiscalData);
+      const isEcommerceCard = isEcommerceCardFiscalData(entry.paymentMethod, txFiscalData);
       const isCash = entry.paymentMethod === 'DINHEIRO' || entry.paymentMethod === 'CASH';
       const isTef =
         entry.paymentMethod === 'CREDITO' ||
@@ -4914,16 +5161,22 @@ server.post('/orders/:id/cancel-items', { preHandler: [authenticateToken, requir
         } else {
           const cancelResponse = isTef && entry.paymentTransactionId.startsWith('tef_')
             ? await paymentService.administrativeCancel(entry.paymentTransactionId, adminPassword.trim())
-            : await paymentService.cancelPayment({
-                transactionId: entry.paymentTransactionId,
-                orderId: id,
-                reason: `Estorno parcial | aprovado_por_admin:${admin?.id || request.user!.userId}`,
-                amount: entry.allocate,
-                metadata: {
-                  source: String(txFiscalData.source || ''),
-                  channel: isEcommercePix ? 'site_publico' : 'pdv',
-                },
-              });
+            : isEcommerceCard
+              ? await cancelEcommerceCardViaPagBank({
+                  paymentTransactionId: entry.paymentTransactionId,
+                  fiscalData: txFiscalData,
+                  amount: entry.allocate,
+                })
+              : await paymentService.cancelPayment({
+                  transactionId: entry.paymentTransactionId,
+                  orderId: id,
+                  reason: `Estorno parcial | aprovado_por_admin:${admin?.id || request.user!.userId}`,
+                  amount: entry.allocate,
+                  metadata: {
+                    source: String(txFiscalData.source || ''),
+                    channel: isEcommercePix ? 'site_publico' : 'pdv',
+                  },
+                });
           status = cancelResponse.success ? 'CANCELED' : 'REFUND_PENDING';
           message = String(cancelResponse.message || '').trim() || message;
         }

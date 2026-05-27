@@ -442,7 +442,7 @@ export function SuccessPage() {
               className="mx-auto max-w-5xl overflow-hidden rounded-[28px] border border-cyan-300/35 bg-white/95 shadow-[0_24px_80px_rgba(6,182,212,0.12)] print:mb-6 print:max-w-full print:break-inside-avoid print:rounded-none print:shadow-none"
             >
               {resolvePublicTicketImage(ticket.ticketType, ticket.ticketCategory, ticket.ticketImageUrl) && !bannerErrors[ticket.id] ? (
-                <div className="border-b border-cyan-300/25 bg-cyan-50/90 p-3">
+                <div className="border-b border-cyan-300/25 bg-cyan-50/90 p-3 print:hidden">
                   <img
                     src={resolvePublicTicketImage(ticket.ticketType, ticket.ticketCategory, ticket.ticketImageUrl) || ''}
                     alt={`Imagem ${ticket.ticketType}`}
@@ -453,11 +453,11 @@ export function SuccessPage() {
                 </div>
               ) : null}
 
-              <div className="border-b border-cyan-300/30 bg-[linear-gradient(135deg,rgba(224,247,255,0.92),rgba(240,249,255,0.96))] p-5 text-center">
+              <div className="border-b border-cyan-300/30 bg-[linear-gradient(135deg,rgba(224,247,255,0.92),rgba(240,249,255,0.96))] p-5 text-center print:hidden">
                 <img
                   src={getCurrentPublicTheme().logoUrl || '/branding/logo-aquaticket.png'}
                   alt="AquaTicket"
-                  className="mx-auto h-10 w-auto"
+                  className="mx-auto h-8 w-auto"
                 />
                 <p className="mt-2 text-lg font-black text-cyan-900">Aquário de Ubatuba</p>
                 <p className="text-xs text-cyan-900/70">Rua Guarani, 859 - Itaguá</p>
@@ -472,7 +472,7 @@ export function SuccessPage() {
                     {ticket.ticketDescription ? (
                       <p className="mt-3 max-w-lg text-sm leading-relaxed text-slate-700">{ticket.ticketDescription}</p>
                     ) : null}
-                    <p className="mt-3 text-xs font-semibold uppercase tracking-[0.2em] text-cyan-800/70">
+                    <p className="mt-3 text-xs font-semibold uppercase tracking-[0.2em] text-cyan-800/70 print:hidden">
                       Ingresso {index + 1} de {allTickets.length}
                     </p>
                   </div>

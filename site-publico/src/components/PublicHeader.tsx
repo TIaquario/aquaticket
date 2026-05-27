@@ -29,9 +29,9 @@ export function PublicHeader({
   return (
     <>
       <header className={`public-header fixed inset-x-0 top-0 z-50 ${printHidden ? 'print:hidden' : ''}`}>
-        <div className="container mx-auto px-3 py-2 sm:px-4 sm:py-2.5">
-          <div className="flex flex-wrap items-start justify-between gap-2 sm:flex-nowrap sm:items-center sm:gap-4">
-            <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:gap-4">
+        <div className="container mx-auto px-3 py-1.5 sm:px-4 sm:py-2.5">
+          <div className="flex flex-nowrap items-center justify-between gap-2 sm:gap-4">
+            <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-4">
               {backTo && (
                 <Link to={backTo} className="public-top-link whitespace-nowrap text-xs sm:text-sm">
                   {`<- ${backLabel}`}
@@ -40,15 +40,19 @@ export function PublicHeader({
               <img
                 src={logoUrl}
                 alt="Logo AquaTicket"
-                className="h-8 w-16 shrink-0 rounded-md border border-cyan-300/60 bg-white/90 p-1 object-contain sm:h-9 sm:w-[4.5rem]"
+                className="h-6 w-12 shrink-0 rounded-md border border-cyan-300/60 bg-white/90 p-1 object-contain sm:h-8 sm:w-16"
               />
               <div className="min-w-0">
-                <h1 className="text-base font-black leading-tight text-cyan-900 sm:text-lg md:text-xl sm:truncate">{title}</h1>
-                {subtitle && <p className="text-[11px] leading-tight text-cyan-900/80 sm:text-xs sm:truncate">{subtitle}</p>}
+                <h1 className="text-sm font-black leading-tight text-cyan-900 sm:text-lg md:text-xl sm:truncate">{title}</h1>
+                {subtitle && (
+                  <p className="max-w-[120px] truncate text-[9px] leading-tight text-cyan-900/75 sm:max-w-none sm:text-xs sm:truncate">
+                    {subtitle}
+                  </p>
+                )}
               </div>
             </div>
             {rightContent && (
-              <div className="flex w-full shrink-0 basis-full items-center justify-end gap-2 sm:w-auto sm:basis-auto sm:gap-3">
+              <div className="ml-auto flex shrink-0 items-center justify-end gap-1.5 sm:gap-3">
                 {rightContent}
               </div>
             )}
@@ -61,7 +65,7 @@ export function PublicHeader({
           )}
         </div>
       </header>
-      <div className={`${printHidden ? 'print:hidden' : ''} h-24 sm:h-[68px]`} />
+      <div className={`${printHidden ? 'print:hidden' : ''} h-[62px] sm:h-[68px]`} />
     </>
   );
 }

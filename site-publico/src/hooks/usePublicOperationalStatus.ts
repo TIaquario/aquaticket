@@ -14,6 +14,7 @@ export interface PublicOperationalStatus {
   isOpen: boolean;
   message: string;
   sitePaymentMethodsEnabled?: Array<'PIX' | 'CREDITO' | 'DEBITO'>;
+  debit3dsEnabled?: boolean;
   dateConstraints?: {
     minDate: string;
     maxDate: string | null;
@@ -26,6 +27,7 @@ const defaultStatus: PublicOperationalStatus = {
   isOpen: false,
   message: 'Validando disponibilidade de venda online...',
   sitePaymentMethodsEnabled: ['PIX', 'CREDITO', 'DEBITO'],
+  debit3dsEnabled: false,
   dateConstraints: {
     minDate: getTodayLocalIso(),
     maxDate: null,
@@ -59,6 +61,7 @@ export function usePublicOperationalStatus(targetDate?: string | null) {
           sitePaymentMethodsEnabled: Array.isArray(response.data?.sitePaymentMethodsEnabled)
             ? response.data.sitePaymentMethodsEnabled
             : ['PIX', 'CREDITO', 'DEBITO'],
+          debit3dsEnabled: !!response.data?.debit3dsEnabled,
           dateConstraints: response.data?.dateConstraints && typeof response.data.dateConstraints === 'object'
             ? {
                 minDate: String(response.data.dateConstraints.minDate || getTodayLocalIso()),
@@ -83,6 +86,7 @@ export function usePublicOperationalStatus(targetDate?: string | null) {
           isOpen: false,
           message: 'Nao foi possivel validar disponibilidade de venda online.',
           sitePaymentMethodsEnabled: ['PIX', 'CREDITO', 'DEBITO'],
+          debit3dsEnabled: false,
           dateConstraints: {
             minDate: getTodayLocalIso(),
             maxDate: null,
@@ -122,6 +126,7 @@ export function usePublicOperationalStatus(targetDate?: string | null) {
             sitePaymentMethodsEnabled: Array.isArray(response.data?.sitePaymentMethodsEnabled)
               ? response.data.sitePaymentMethodsEnabled
               : ['PIX', 'CREDITO', 'DEBITO'],
+            debit3dsEnabled: !!response.data?.debit3dsEnabled,
             dateConstraints: response.data?.dateConstraints && typeof response.data.dateConstraints === 'object'
               ? {
                   minDate: String(response.data.dateConstraints.minDate || getTodayLocalIso()),
@@ -146,6 +151,7 @@ export function usePublicOperationalStatus(targetDate?: string | null) {
             isOpen: false,
             message: 'Nao foi possivel validar disponibilidade de venda online.',
             sitePaymentMethodsEnabled: ['PIX', 'CREDITO', 'DEBITO'],
+            debit3dsEnabled: false,
             dateConstraints: {
               minDate: getTodayLocalIso(),
               maxDate: null,

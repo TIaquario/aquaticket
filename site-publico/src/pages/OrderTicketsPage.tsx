@@ -297,7 +297,7 @@ export function OrderTicketsPage() {
           {allTickets.map((ticket, index) => (
             <article key={ticket.id} className="public-panel-soft rounded-2xl border border-cyan-300/40 bg-white/95 p-6 print:break-inside-avoid print:mb-6">
               {resolvePublicTicketImage(ticket.ticketType, ticket.ticketCategory, ticket.ticketImageUrl) && !bannerErrors[ticket.id] ? (
-                <div className="mb-4 overflow-hidden rounded-xl border border-cyan-300/40 bg-cyan-50 p-2">
+                <div className="mb-4 overflow-hidden rounded-xl border border-cyan-300/40 bg-cyan-50 p-2 print:hidden">
                   <img
                     src={resolvePublicTicketImage(ticket.ticketType, ticket.ticketCategory, ticket.ticketImageUrl) || ''}
                     alt={`Imagem ${ticket.ticketType}`}
@@ -307,8 +307,8 @@ export function OrderTicketsPage() {
                   />
                 </div>
               ) : null}
-              <div className="mb-5 border-b border-cyan-300/40 pb-4 text-center">
-                <img src={getCurrentPublicTheme().logoUrl || '/branding/logo-aquaticket.png'} alt="AquaTicket" className="mx-auto h-10 w-auto" />
+              <div className="mb-5 border-b border-cyan-300/40 pb-4 text-center print:hidden">
+                <img src={getCurrentPublicTheme().logoUrl || '/branding/logo-aquaticket.png'} alt="AquaTicket" className="mx-auto h-8 w-auto" />
                 <h3 className="mt-2 text-xl font-black text-cyan-900">Aquário de Ubatuba</h3>
                 <p className="text-sm text-cyan-900/65">Rua Guarani, 859 - Itaguá</p>
               </div>
@@ -321,7 +321,7 @@ export function OrderTicketsPage() {
                 {ticket.ticketDescription ? (
                   <p className="mx-auto mt-2 max-w-lg text-xs text-slate-700">{ticket.ticketDescription}</p>
                 ) : null}
-                <p className="mt-1 text-xs text-cyan-900/55">Ingresso {index + 1} de {allTickets.length}</p>
+                <p className="mt-1 text-xs text-cyan-900/55 print:hidden">Ingresso {index + 1} de {allTickets.length}</p>
               </div>
 
               <div className="mt-5 flex flex-col items-center">

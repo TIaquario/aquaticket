@@ -668,7 +668,9 @@ export class SettingsService {
     await SettingsService.ensureOperationalSmartTefColumns();
     await SettingsService.ensureOperationalPlugPagBridgeColumns();
     await SettingsService.ensureOperationalPixColumns();
-    let settings = await prisma.operationalSettings.findFirst();
+    let settings = await prisma.operationalSettings.findFirst({
+      orderBy: { updatedAt: 'desc' },
+    });
 
     if (!settings) {
       settings = await prisma.operationalSettings.create({
@@ -912,7 +914,9 @@ export class SettingsService {
     await SettingsService.ensureOperationalSmartTefColumns();
     await SettingsService.ensureOperationalPlugPagBridgeColumns();
     await SettingsService.ensureOperationalPixColumns();
-    const existing = await prisma.operationalSettings.findFirst();
+    const existing = await prisma.operationalSettings.findFirst({
+      orderBy: { updatedAt: 'desc' },
+    });
     const {
       blockedDatesPdv: _blockedDatesPdv,
       blockedDatesSite: _blockedDatesSite,

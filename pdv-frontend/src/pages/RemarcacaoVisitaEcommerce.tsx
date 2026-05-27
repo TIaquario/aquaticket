@@ -211,7 +211,7 @@ export function RemarcacaoVisitaEcommerce() {
       <CenteredNotice notice={notice} />
 
       <section className={card}>
-        <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_220px_auto_auto]">
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_220px_auto_auto]">
           <input
             className={input}
             value={query}
@@ -232,14 +232,14 @@ export function RemarcacaoVisitaEcommerce() {
             <option value="CANCELED">Cancelado</option>
           </select>
           <button
-            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+            className="w-full rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50 xl:w-auto"
             onClick={() => void load()}
             disabled={loading}
           >
             {loading ? 'Buscando...' : 'Buscar'}
           </button>
           <button
-            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            className="w-full rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 xl:w-auto"
             onClick={clearFilters}
             type="button"
           >

@@ -1702,8 +1702,24 @@ export function Geral() {
   const isLikelyVideoUrl = (value: string): boolean => {
     const normalized = String(value || '').trim().toLowerCase();
     if (!normalized) return false;
+    if (normalized.startsWith('blob:')) return false;
     if (normalized.startsWith('data:video/')) return true;
     return /\.(mp4|webm|ogg|mov|m4v)(\?|#|$)/i.test(normalized);
+  };
+
+  const hasBlobVideoReference = (): string | null => {
+    const fallback = String(publicSiteTheme.heroVideoUrl || '').trim();
+    if (fallback.toLowerCase().startsWith('blob:')) {
+      return 'Vídeo principal do Hero (fallback)';
+    }
+    const playlist = Array.isArray(publicSiteTheme.heroVideoUrls) ? publicSiteTheme.heroVideoUrls : [];
+    for (let i = 0; i < playlist.length; i += 1) {
+      const item = String(playlist[i] || '').trim();
+      if (item.toLowerCase().startsWith('blob:')) {
+        return `Playlist de vídeos do Hero (item ${i + 1})`;
+      }
+    }
+    return null;
   };
 
   const readImageDimensions = (file: File): Promise<{ width: number; height: number }> =>
@@ -2488,6 +2504,12 @@ export function Geral() {
     if (!token) return false;
     setSavingSite(true);
     try {
+      const blobField = hasBlobVideoReference();
+      if (blobField) {
+        throw new Error(
+          `${blobField} está com URL temporária (blob:...). Use o botão de upload e salve com URL definitiva (/videos/...) ou informe uma URL HTTPS.`
+        );
+      }
       if (strictBannerValidation) {
         const strictError = await runStrictBannerValidation();
         if (strictError) {
@@ -3878,7 +3900,14 @@ export function Geral() {
                     className={input}
                     placeholder="https://.../video.mp4"
                     value={publicSiteTheme.heroVideoUrl}
-                    onChange={(e) => setPublicSiteTheme({ ...publicSiteTheme, heroVideoUrl: e.target.value })}
+                    onChange={(e) => {
+                      const value = String(e.target.value || '');
+                      if (value.trim().toLowerCase().startsWith('blob:')) {
+                        notify('error', 'URL blob: é temporária e não pode ser salva. Use upload para gerar /videos/... ou URL HTTPS.');
+                        return;
+                      }
+                      setPublicSiteTheme({ ...publicSiteTheme, heroVideoUrl: value });
+                    }}
                   />
                   <p className="mt-1 text-xs text-slate-500">
                     Usado quando a playlist estiver vazia ou como backup.
@@ -4014,11 +4043,18 @@ export function Geral() {
                           accept="video/mp4,video/webm,video/ogg,video/quicktime"
                           allowVideoUpload
                           onChange={(value) =>
-                            setPublicSiteTheme((prev) => {
-                              const next = [...(prev.heroVideoUrls || [])];
-                              next[index] = value;
-                              return { ...prev, heroVideoUrls: next };
-                            })
+                            {
+                              const nextValue = String(value || '');
+                              if (nextValue.trim().toLowerCase().startsWith('blob:')) {
+                                notify('error', 'URL blob: é temporária e não pode ser salva na playlist do Hero.');
+                                return;
+                              }
+                              setPublicSiteTheme((prev) => {
+                                const next = [...(prev.heroVideoUrls || [])];
+                                next[index] = nextValue;
+                                return { ...prev, heroVideoUrls: next };
+                              });
+                            }
                           }
                           onUpload={(file) => handleHeroVideoUpload(index, file)}
                         />

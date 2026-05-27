@@ -4,6 +4,9 @@ import path from 'path';
 function sanitizeThemeAssetRef(value: unknown, fallback = ''): string {
   const normalized = String(value || fallback || '').trim();
   if (!normalized) return '';
+  if (/^blob:/i.test(normalized)) {
+    return '';
+  }
   if (/^data:/i.test(normalized)) {
     return normalized.slice(0, 2000000);
   }
@@ -810,6 +813,7 @@ export class PublicSiteThemeService {
     const sanitizeVideoUrl = (value: unknown): string => {
       const raw = String(value || '').trim();
       if (!raw) return '';
+      if (/^blob:/i.test(raw)) return '';
       if (/^data:video\//i.test(raw)) return '';
       return raw.slice(0, 2048);
     };

@@ -395,7 +395,11 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
   const hasTefTransaction = (order: Order) =>
     (order.transactions || []).some((tx) => {
       const method = String(tx.paymentMethod || '').toUpperCase();
-      return method === 'CREDITO' || method === 'CREDIT' || method === 'DEBITO' || method === 'DEBIT';
+      if (!(method === 'CREDITO' || method === 'CREDIT' || method === 'DEBITO' || method === 'DEBIT')) {
+        return false;
+      }
+      const txId = extractPaymentTransactionId(tx);
+      return txId.startsWith('tef_');
     });
 
   const hasCancellationReceipt = (order: Order) => {
@@ -902,23 +906,25 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
             <p>Reimpressão, comprovantes e cancelamentos das vendas filtradas por data.</p>
           </div>
           <div className="ultimas-vendas-header-actions">
-            <div className="ultimas-vendas-date-filter">
+            <div className="ultimas-vendas-date-filter ultimas-vendas-date-filter-date">
               <label htmlFor="ultimas-vendas-date">Data</label>
-              <input
-                id="ultimas-vendas-date"
-                type="date"
-                value={filterDate}
-                max={new Date().toLocaleDateString('en-CA')}
-                onChange={(e) => setFilterDate(e.target.value)}
-              />
-              <button
-                type="button"
-                className="btn-reload-day"
-                onClick={() => carregarPedidos(filterDate)}
-                disabled={loading || refreshing}
-              >
-                {loading || refreshing ? 'Atualizando...' : 'Atualizar'}
-              </button>
+              <div className="ultimas-vendas-inline-row">
+                <input
+                  id="ultimas-vendas-date"
+                  type="date"
+                  value={filterDate}
+                  max={new Date().toLocaleDateString('en-CA')}
+                  onChange={(e) => setFilterDate(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn-reload-day"
+                  onClick={() => carregarPedidos(filterDate)}
+                  disabled={loading || refreshing}
+                >
+                  {loading || refreshing ? 'Atualizando...' : 'Atualizar'}
+                </button>
+              </div>
             </div>
             <div className="ultimas-vendas-date-filter">
               <label htmlFor="ultimas-vendas-status">Status</label>
@@ -926,7 +932,7 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
                 id="ultimas-vendas-status"
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value as 'ALL' | 'PAID' | 'PENDING' | 'CANCELED')}
-                style={{ height: 38, borderRadius: 8, border: '1px solid #cbd5e1', padding: '0 10px', fontSize: '0.84rem' }}
+                className="ultimas-vendas-field"
               >
                 <option value="ALL">Todos</option>
                 <option value="PAID">Pago</option>
@@ -942,24 +948,25 @@ export default function UltimasVendas({ onClose }: UltimasVendasProps) {
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="pedido, cliente, pagamento..."
-                style={{ height: 38, borderRadius: 8, border: '1px solid #cbd5e1', padding: '0 10px', fontSize: '0.84rem', minWidth: 220 }}
+                className="ultimas-vendas-field"
               />
             </div>
-            <button
-              type="button"
-              className="btn-reload-day"
-              onClick={() => {
-                setSearchTerm('');
-                setStatusFilter('ALL');
-              }}
-              style={{ background: '#fff', color: '#334155', borderColor: '#cbd5e1' }}
-            >
-              Limpar
-            </button>
-            <button className="close-btn" onClick={onClose}>
-              ×
-            </button>
+            <div className="ultimas-vendas-actions-row">
+              <button
+                type="button"
+                className="btn-reload-day btn-light"
+                onClick={() => {
+                  setSearchTerm('');
+                  setStatusFilter('ALL');
+                }}
+              >
+                Limpar
+              </button>
+            </div>
           </div>
+          <button className="close-btn" onClick={onClose} aria-label="Fechar últimas vendas">
+            ×
+          </button>
         </div>
 
         <div className="modal-content">

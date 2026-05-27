@@ -25,7 +25,7 @@
   background: white;
   border-radius: 15px;
   width: 90%;
-  max-width: 800px;
+  max-width: 940px;
   max-height: 85vh;
   display: flex;
   flex-direction: column;
@@ -44,13 +44,15 @@
   }
 }
 
-.modal-header {
+.ultimas-vendas-modal .modal-header {
   display: flex;
+  flex-direction: row;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
   padding: 20px 25px;
   border-bottom: 2px solid #e5e7eb;
+  position: relative;
 }
 
 .modal-header h2 {
@@ -73,14 +75,32 @@
 }
 
 .ultimas-vendas-header-actions {
-  display: flex;
-  align-items: flex-end;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
   gap: 10px;
+  width: min(100%, 470px);
+  min-width: 0;
+  margin-left: auto;
 }
 
 .ultimas-vendas-date-filter {
   display: flex;
-  align-items: flex-end;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ultimas-vendas-date-filter-date,
+.ultimas-vendas-date-filter:last-of-type,
+.ultimas-vendas-actions-row {
+  grid-column: 1 / -1;
+}
+
+.ultimas-vendas-inline-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 132px;
   gap: 8px;
 }
 
@@ -101,6 +121,26 @@
   font-size: 0.84rem;
   color: #0f172a;
   background: #fff;
+  width: 100%;
+  min-width: 0;
+}
+
+.ultimas-vendas-field {
+  height: 38px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  padding: 0 10px;
+  font-size: 0.84rem;
+  color: #0f172a;
+  background: #fff;
+  width: 100%;
+  min-width: 0;
+}
+
+.ultimas-vendas-date-filter input:focus-visible,
+.ultimas-vendas-field:focus-visible {
+  outline: 2px solid #3b82f6;
+  outline-offset: 1px;
 }
 
 .btn-reload-day {
@@ -115,25 +155,45 @@
   cursor: pointer;
 }
 
+.btn-reload-day:focus-visible,
+.close-btn:focus-visible {
+  outline: 2px solid #3b82f6;
+  outline-offset: 2px;
+}
+
+.btn-light {
+  border-color: #cbd5e1;
+  background: #fff;
+  color: #334155;
+}
+
 .btn-reload-day:disabled {
   opacity: 0.7;
   cursor: not-allowed;
 }
 
 .close-btn {
-  background: none;
-  border: none;
-  font-size: 1.5rem;
-  color: #6b7280;
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 32px;
+  height: 32px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(15, 23, 42, 0.2);
+  font-size: 1.2rem;
+  color: #e2e8f0;
   cursor: pointer;
-  padding: 5px 10px;
-  border-radius: 5px;
+  padding: 0;
+  border-radius: 999px;
   transition: all 0.2s;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .close-btn:hover {
-  background: #f3f4f6;
-  color: #1f2937;
+  background: rgba(15, 23, 42, 0.45);
+  color: #fff;
 }
 
 .modal-content {
@@ -678,6 +738,19 @@
   box-shadow: 0 10px 24px rgba(220, 38, 38, 0.2);
 }
 
+@media (max-width: 1200px) {
+  .ultimas-vendas-modal .modal-header {
+    flex-direction: column;
+    align-items: stretch;
+    padding-right: 44px;
+  }
+
+  .ultimas-vendas-header-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+}
+
 @media (max-width: 768px) {
   .ultimas-vendas-modal {
     width: 96%;
@@ -690,32 +763,35 @@
     padding-right: 16px;
   }
 
-  .modal-header {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
   .ultimas-vendas-header-actions {
     width: 100%;
-    justify-content: space-between;
-    align-items: center;
+    grid-template-columns: 1fr;
+    align-items: stretch;
   }
 
   .ultimas-vendas-date-filter {
     width: 100%;
-    display: grid;
-    grid-template-columns: 1fr 120px;
-    gap: 8px;
+    display: flex;
+    gap: 6px;
+  }
+
+  .ultimas-vendas-inline-row {
+    grid-template-columns: 1fr;
   }
 
   .ultimas-vendas-date-filter label {
-    grid-column: 1 / -1;
     padding-bottom: 0;
   }
 
   .ultimas-vendas-date-filter input,
+  .ultimas-vendas-field,
   .btn-reload-day {
     width: 100%;
+  }
+
+  .close-btn {
+    top: 12px;
+    right: 10px;
   }
 
   .ultimas-vendas-summary-grid {

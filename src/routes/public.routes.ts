@@ -34,6 +34,7 @@ export async function publicRoutes(server: FastifyInstance) {
     const raw = String(value || '').trim();
     if (!raw) return '';
     const lower = raw.toLowerCase();
+    if (lower.startsWith('blob:')) return '';
     if (lower.startsWith('data:')) return '';
     return raw;
   };
@@ -204,6 +205,19 @@ export async function publicRoutes(server: FastifyInstance) {
     return null;
   };
 
+  const normalizeCardGatewayAuthorization = (rawValue: unknown): string => {
+    const raw = String(rawValue || '').trim();
+    if (!raw) return '';
+    const withoutAuthLabel = raw.replace(/^authorization\s*:\s*/i, '').trim();
+    const withoutPrefix = withoutAuthLabel.replace(/^bearer\s+/i, '').trim();
+    const compact = withoutPrefix.replace(/\s+/g, '');
+    if (!compact || compact.includes('*')) return '';
+    if (!/^[A-Za-z0-9._:-]+$/.test(compact)) return '';
+    const normalized = compact.replace(/^authorization:/i, '').replace(/^bearer/i, '').trim();
+    if (!normalized) return '';
+    return normalized;
+  };
+
   const getEnabledSiteMethods = async (): Promise<Array<'PIX' | 'CREDITO' | 'DEBITO'>> => {
     const settings = await SettingsService.getOperationalSettings();
     const configured = Array.isArray((settings as any).sitePaymentMethodsEnabled)
@@ -213,6 +227,20 @@ export async function publicRoutes(server: FastifyInstance) {
       .map((entry: string) => normalizePaymentMethod(entry))
       .filter((entry: 'PIX' | 'CREDITO' | 'DEBITO' | null): entry is 'PIX' | 'CREDITO' | 'DEBITO' => !!entry);
     return normalized.length > 0 ? Array.from(new Set(normalized)) : ['PIX', 'CREDITO', 'DEBITO'];
+  };
+
+  const getSiteDebit3dsEnabled = async (): Promise<boolean> => {
+    const settings = (await SettingsService.getOperationalSettings()) as Record<string, unknown>;
+    // Preferimos a chave oficial do painel administrativo.
+    const fromSettings = settings.siteCardEnableDebit;
+    if (typeof fromSettings === 'boolean') return fromSettings;
+    // Compatibilidade retroativa (chave antiga/experimental).
+    const fromLegacySettings = settings.siteCardDebit3dsEnabled;
+    if (typeof fromLegacySettings === 'boolean') return fromLegacySettings;
+    const fromEnv = String(process.env.SITE_ECOM_DEBIT_3DS_ENABLED || '')
+      .trim()
+      .toLowerCase();
+    return fromEnv === '1' || fromEnv === 'true' || fromEnv === 'yes';
   };
 
   const getSiteCardConfig = async (): Promise<{
@@ -240,7 +268,9 @@ export async function publicRoutes(server: FastifyInstance) {
     const authorization = String(settings.siteCardAuthorization || '').trim();
     const encryptionKey = String(settings.siteCardEncryptionKey || '').trim();
     const configuredLegacy = Boolean(provider && apiBaseUrl && merchantId && terminalId && apiKey);
-    const configuredLimberStyle = Boolean(acquirer && authorization && encryptionKey);
+    // Para PagBank no e-commerce, o fluxo real depende principalmente do token Authorization.
+    // Mantemos suporte legado e aceitamos configuracao minima via token para nao bloquear producao.
+    const configuredLimberStyle = Boolean(authorization);
     const configured = configuredLegacy || configuredLimberStyle;
     return {
       provider,
@@ -254,6 +284,371 @@ export async function publicRoutes(server: FastifyInstance) {
       authorization,
       encryptionKey,
       configured,
+    };
+  };
+
+  const resolveSiteCardApiBase = (cardConfig: Awaited<ReturnType<typeof getSiteCardConfig>>): string => {
+    const explicit = String(cardConfig.apiBaseUrl || '').trim();
+    if (explicit) return explicit.replace(/\/+$/, '');
+    return String(cardConfig.environment || '').toUpperCase() === 'PRODUCAO'
+      ? 'https://api.pagseguro.com'
+      : 'https://sandbox.api.pagseguro.com';
+  };
+
+  const onlyDigits = (value: unknown): string => String(value || '').replace(/\D/g, '');
+  const toCents = (value: number): number => Math.max(0, Math.round(Number(value || 0) * 100));
+  const PENDING_PIX_EXPIRATION_MS = 14 * 60 * 1000;
+
+  const resolvePixPendingDeadline = (order: any): Date => {
+    const txList = Array.isArray(order?.Transaction) ? order.Transaction : [];
+    const latestPendingPix = txList
+      .filter((tx: any) => String(tx?.paymentMethod || '').toUpperCase() === 'PIX')
+      .sort(
+        (a: any, b: any) =>
+          new Date(b?.createdAt || 0).getTime() - new Date(a?.createdAt || 0).getTime()
+      )[0];
+
+    const fiscalData =
+      latestPendingPix?.fiscalData &&
+      typeof latestPendingPix.fiscalData === 'object' &&
+      !Array.isArray(latestPendingPix.fiscalData)
+        ? (latestPendingPix.fiscalData as Record<string, unknown>)
+        : {};
+    const expiresAtRaw = String(fiscalData.expiresAt || '').trim();
+    if (expiresAtRaw) {
+      const parsed = new Date(expiresAtRaw);
+      if (!Number.isNaN(parsed.getTime())) return parsed;
+    }
+    const fallbackBase = new Date(order?.createdAt || Date.now());
+    return new Date(fallbackBase.getTime() + PENDING_PIX_EXPIRATION_MS);
+  };
+
+  const expireStalePendingCustomerOrder = async (customerOrderRow: any): Promise<any> => {
+    if (!customerOrderRow?.Order) return customerOrderRow;
+    const order = customerOrderRow.Order;
+    const status = String(order.status || '').toUpperCase();
+    if (status !== 'PENDING') return customerOrderRow;
+
+    const txList = Array.isArray(order.Transaction) ? order.Transaction : [];
+    const hasPendingPix = txList.some(
+      (tx: any) =>
+        String(tx?.paymentMethod || '').toUpperCase() === 'PIX' &&
+        String(tx?.status || '').toUpperCase() !== 'APPROVED'
+    );
+    if (!hasPendingPix) return customerOrderRow;
+
+    const deadline = resolvePixPendingDeadline(order);
+    if (Date.now() < deadline.getTime()) return customerOrderRow;
+
+    await prisma.$transaction(async (txDb) => {
+      await txDb.order.update({
+        where: { id: order.id },
+        data: { status: 'CANCELED' },
+      });
+      await txDb.transaction.updateMany({
+        where: {
+          orderId: order.id,
+          paymentMethod: 'PIX',
+          status: { not: 'APPROVED' },
+        },
+        data: { status: PaymentStatus.TIMEOUT as any },
+      });
+    });
+
+    return {
+      ...customerOrderRow,
+      paymentStatus: customerOrderRow.paymentStatus,
+      Order: {
+        ...order,
+        status: 'CANCELED',
+        Transaction: txList.map((tx: any) =>
+          String(tx?.paymentMethod || '').toUpperCase() === 'PIX' &&
+          String(tx?.status || '').toUpperCase() !== 'APPROVED'
+            ? { ...tx, status: PaymentStatus.TIMEOUT }
+            : tx
+        ),
+      },
+    };
+  };
+
+  const settlePublicOrderAfterApproval = async (
+    orderId: string,
+    approvedMethod: 'PIX' | 'CREDIT' | 'DEBIT'
+  ): Promise<void> => {
+    await prisma.$transaction(async (txDb) => {
+      const locked = await txDb.order.findUnique({
+        where: { id: orderId },
+        include: {
+          OrderItem: {
+            include: {
+              Ticket: true,
+              TicketInstance: true,
+            },
+          },
+          Transaction: true,
+        },
+      });
+      if (!locked) return;
+      if (String(locked.status || '').toUpperCase() !== 'PAID') {
+        await txDb.order.update({
+          where: { id: locked.id },
+          data: { status: 'PAID' },
+        });
+      }
+
+      await txDb.customerOrder.updateMany({
+        where: { orderId: locked.id },
+        data: { paymentStatus: PaymentStatus.APPROVED },
+      });
+
+      for (const txItem of locked.Transaction) {
+        if (String(txItem.paymentMethod || '').toUpperCase() !== approvedMethod) continue;
+        const txFiscal =
+          txItem.fiscalData && typeof txItem.fiscalData === 'object' && !Array.isArray(txItem.fiscalData)
+            ? (txItem.fiscalData as Record<string, unknown>)
+            : {};
+        await txDb.transaction.update({
+          where: { id: txItem.id },
+          data: {
+            status: 'APPROVED',
+            fiscalData: {
+              ...txFiscal,
+              paymentStatus: PaymentStatus.APPROVED,
+              approvedAt: new Date().toISOString(),
+            } as any,
+          },
+        });
+      }
+
+      for (const item of locked.OrderItem) {
+        if (!item.Ticket) continue;
+        const existingCount = (item.TicketInstance || []).filter(
+          (instance) => String(instance.status || '').toUpperCase() !== 'INVALID'
+        ).length;
+        const expectedCount = Math.max(1, Number(item.quantity || 1));
+        const missingCount = Math.max(0, expectedCount - existingCount);
+        const ticketsPerUnit = Math.max(1, Number(item.Ticket.ticketsPerUnit || 1));
+
+        for (let i = 0; i < missingCount; i++) {
+          const instance = await txDb.ticketInstance.create({
+            data: {
+              orderItemId: item.id,
+              status: 'VALID',
+              maxUses: ticketsPerUnit,
+              usedCount: 0,
+            },
+          });
+          const qrCode = publicAccessControl.generateTicketToken(instance.id);
+          await txDb.ticketInstance.update({
+            where: { id: instance.id },
+            data: { qrCode },
+          });
+        }
+      }
+    });
+  };
+
+  const chargePublicOrderWithCard = async (params: {
+    cardConfig: Awaited<ReturnType<typeof getSiteCardConfig>>;
+    orderId: string;
+    amount: number;
+    paymentMethod: 'CREDIT' | 'DEBIT';
+    customerName: string;
+    customerEmail: string;
+    customerPhone?: string;
+    customerDocument?: string;
+    cardData: {
+      holderName: string;
+      number: string;
+      expiryMonth: string;
+      expiryYear: string;
+      cvv: string;
+    };
+    card3dsData?: {
+      cavv?: string;
+      eci?: string;
+      xid?: string;
+      version?: string;
+    };
+  }) => {
+    const apiBase = resolveSiteCardApiBase(params.cardConfig);
+    const auth = normalizeCardGatewayAuthorization(params.cardConfig.authorization);
+    if (!auth) throw new Error('Token de autorizacao do cartao nao configurado.');
+
+    const phoneDigits = onlyDigits(params.customerPhone);
+    const localPhone = phoneDigits.startsWith('55') && phoneDigits.length >= 12 ? phoneDigits.slice(2) : phoneDigits;
+    const area = localPhone.slice(0, 2) || '11';
+    const number = localPhone.slice(2) || '999999999';
+    const taxId = onlyDigits(params.customerDocument).slice(0, 14) || undefined;
+    if (params.paymentMethod === 'DEBIT' && (!taxId || (taxId.length !== 11 && taxId.length !== 14))) {
+      throw new Error('PagBank debito exige CPF/CNPJ valido do titular (11 ou 14 digitos).');
+    }
+    const expYearRaw = String(params.cardData.expiryYear || '').trim();
+    const expYear = expYearRaw.length === 2 ? `20${expYearRaw}` : expYearRaw;
+    const paymentType = params.paymentMethod === 'DEBIT' ? 'DEBIT_CARD' : 'CREDIT_CARD';
+    const notificationBase = String(process.env.PUBLIC_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+    const cardNumber = onlyDigits(params.cardData.number);
+    const cardExpMonth = String(params.cardData.expiryMonth || '').padStart(2, '0');
+    const cardSecurityCode = onlyDigits(params.cardData.cvv);
+
+    const tokenizationPayload: Record<string, unknown> = {
+      number: cardNumber,
+      exp_month: cardExpMonth,
+      exp_year: expYear,
+      security_code: cardSecurityCode,
+      holder: { name: params.cardData.holderName },
+    };
+
+    const isDebit = params.paymentMethod === 'DEBIT';
+    let cardToken = '';
+    let tokenizationFailedStatus: number | null = null;
+    let tokenizationFailedDetails = '';
+    if (!isDebit) {
+      try {
+        const tokenResponse = await fetch(`${apiBase}/tokens/cards`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${auth}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(tokenizationPayload),
+        });
+        const tokenRaw = await tokenResponse.text();
+        let tokenParsed: any = {};
+        try {
+          tokenParsed = tokenRaw ? JSON.parse(tokenRaw) : {};
+        } catch {
+          tokenParsed = { raw: tokenRaw };
+        }
+        if (!tokenResponse.ok) {
+          tokenizationFailedStatus = tokenResponse.status;
+          tokenizationFailedDetails =
+            (Array.isArray(tokenParsed?.error_messages) && tokenParsed.error_messages[0]?.description) ||
+            tokenParsed?.message ||
+            tokenRaw ||
+            `HTTP ${tokenResponse.status}`;
+        } else {
+          cardToken = String(tokenParsed?.id || '').trim();
+        }
+      } catch (err) {
+        tokenizationFailedDetails = err instanceof Error ? err.message : 'falha desconhecida na tokenizacao';
+      }
+    }
+
+    const cardPayload = isDebit
+      ? {
+          number: cardNumber,
+          exp_month: cardExpMonth,
+          exp_year: expYear,
+          security_code: cardSecurityCode,
+          holder: { name: params.cardData.holderName, tax_id: taxId || undefined },
+        }
+      : cardToken
+      ? { id: cardToken, security_code: cardSecurityCode, holder: { name: params.cardData.holderName } }
+      : {
+          number: cardNumber,
+          exp_month: cardExpMonth,
+          exp_year: expYear,
+          security_code: cardSecurityCode,
+          holder: { name: params.cardData.holderName },
+        };
+
+    const paymentMethodPayload: Record<string, unknown> = isDebit
+      ? {
+          type: paymentType,
+          card: cardPayload,
+          authentication_method: {
+            type: 'INAPP',
+            ...(params.card3dsData?.cavv ? { cavv: params.card3dsData.cavv } : {}),
+            ...(params.card3dsData?.eci ? { eci: params.card3dsData.eci } : {}),
+            ...(params.card3dsData?.xid ? { xid: params.card3dsData.xid } : {}),
+            ...(params.card3dsData?.version ? { version: params.card3dsData.version } : {}),
+          },
+        }
+      : {
+          type: paymentType,
+          installments: 1,
+          capture: true,
+          card: cardPayload,
+        };
+
+    const payload: Record<string, unknown> = {
+      reference_id: params.orderId,
+      customer: {
+        name: params.customerName,
+        email: params.customerEmail,
+        tax_id: taxId,
+        phones: [{ country: '55', area, number, type: 'MOBILE' }],
+      },
+      items: [
+        {
+          reference_id: `ORDER-${params.orderId}`,
+          name: 'Ingressos Aquario de Ubatuba',
+          quantity: 1,
+          unit_amount: toCents(params.amount),
+        },
+      ],
+      charges: [
+        {
+          reference_id: `CHARGE-${params.orderId}`,
+          description: `Pagamento pedido ${params.orderId}`,
+          amount: { value: toCents(params.amount), currency: 'BRL' },
+          payment_method: paymentMethodPayload,
+          notification_urls: notificationBase ? [`${notificationBase}/api/public/webhooks/pagbank/card`] : [],
+        },
+      ],
+    };
+
+    const response = await fetch(`${apiBase}/orders`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${auth}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+    const raw = await response.text();
+    let parsed: any = {};
+    try {
+      parsed = raw ? JSON.parse(raw) : {};
+    } catch {
+      parsed = { raw };
+    }
+    if (!response.ok) {
+      const firstError =
+        Array.isArray(parsed?.error_messages) && parsed.error_messages.length > 0
+          ? parsed.error_messages[0]
+          : null;
+      const parsedRaw = parsed && Object.keys(parsed).length > 0 ? JSON.stringify(parsed).slice(0, 700) : '';
+      const detailsBase =
+        firstError?.description ||
+        (firstError?.code && firstError?.parameter_name
+          ? `${String(firstError.code)} em ${String(firstError.parameter_name)}`
+          : firstError?.code) ||
+        parsed?.message ||
+        raw ||
+        `HTTP ${response.status}`;
+      const details =
+        parsedRaw && !String(detailsBase).includes(parsedRaw)
+          ? `${detailsBase} | payload: ${parsedRaw}`
+          : detailsBase;
+      const tokenHint =
+        !cardToken && tokenizationFailedStatus
+          ? ` | tokenizacao previa ${tokenizationFailedStatus}: ${String(tokenizationFailedDetails).slice(0, 200)}`
+          : '';
+      throw new Error(`PagBank cartao HTTP ${response.status}: ${String(details).slice(0, 500)}${tokenHint}`);
+    }
+
+    const charge = Array.isArray(parsed?.charges) ? parsed.charges[0] || {} : {};
+    const paymentResponse = charge?.payment_response && typeof charge.payment_response === 'object' ? charge.payment_response : {};
+    return {
+      orderProviderId: typeof parsed?.id === 'string' ? parsed.id : null,
+      chargeId: typeof charge?.id === 'string' ? charge.id : null,
+      status: String(charge?.status || '').toUpperCase() || 'PENDING',
+      code: typeof paymentResponse?.code === 'string' ? paymentResponse.code : null,
+      message: typeof paymentResponse?.message === 'string' ? paymentResponse.message : null,
+      rawResponse: parsed,
     };
   };
 
@@ -315,10 +710,17 @@ export async function publicRoutes(server: FastifyInstance) {
         status = await EcommerceService.getPublicSalesStatusNow();
       }
       const sitePaymentMethodsEnabled = await getEnabledSiteMethods();
+      const debit3dsEnabled = await getSiteDebit3dsEnabled();
       const cardConfig = await getSiteCardConfig();
       const dateConstraints = await EcommerceService.getPublicDateConstraints();
       logPerf('/api/public/operational-status', startedAt, { date: queryDate || null });
-      return reply.send({ ...status, sitePaymentMethodsEnabled, dateConstraints, cardGatewayConfigured: cardConfig.configured });
+      return reply.send({
+        ...status,
+        sitePaymentMethodsEnabled,
+        dateConstraints,
+        cardGatewayConfigured: cardConfig.configured,
+        debit3dsEnabled,
+      });
     } catch (error) {
       server.log.error(error);
       logPerf('/api/public/operational-status', startedAt, { error: true });
@@ -328,6 +730,7 @@ export async function publicRoutes(server: FastifyInstance) {
         message: 'Nao foi possivel verificar disponibilidade de vendas online.',
         sitePaymentMethodsEnabled: ['PIX', 'CREDITO', 'DEBITO'],
         cardGatewayConfigured: false,
+        debit3dsEnabled: false,
         dateConstraints: {
           minDate: new Date().toISOString().slice(0, 10),
           maxDate: null,
@@ -863,6 +1266,19 @@ export async function publicRoutes(server: FastifyInstance) {
       tickets: Array<{ ticketId: string; quantity: number }>;
       paymentMethod: 'PIX' | 'CREDIT' | 'DEBIT' | 'CREDITO' | 'DEBITO' | 'CREDIT_CARD';
       visitDate?: string;
+      cardData?: {
+        holderName?: string;
+        number?: string;
+        expiryMonth?: string;
+        expiryYear?: string;
+        cvv?: string;
+      };
+      card3dsData?: {
+        cavv?: string;
+        eci?: string;
+        xid?: string;
+        version?: string;
+      };
       customerData?: {
         name: string;
         email: string;
@@ -881,7 +1297,7 @@ export async function publicRoutes(server: FastifyInstance) {
       }
       
       const customerId = request.customer.customerId;
-      const { tickets, paymentMethod, customerData, visitDate } = request.body;
+      const { tickets, paymentMethod, customerData, visitDate, cardData, card3dsData } = request.body;
 
       server.log.info({ customerId, tickets, paymentMethod, hasCustomerData: !!customerData }, 'Dados da compra');
 
@@ -956,12 +1372,52 @@ export async function publicRoutes(server: FastifyInstance) {
       }
       if (normalizedForValidation === 'CREDITO' || normalizedForValidation === 'DEBITO') {
         const cardConfig = await getSiteCardConfig();
+        const debit3dsEnabled = await getSiteDebit3dsEnabled();
         if (!cardConfig.configured) {
           return reply.status(400).send({
             error:
               'Cartao indisponivel no momento: configure o gateway em Pagamentos > Cartao (API) no painel administrativo.',
           });
         }
+        if (normalizedForValidation === 'DEBITO') {
+          if (!debit3dsEnabled) {
+            return reply.status(400).send({
+              error:
+                'Cartao de debito no e-commerce exige autenticacao 3DS (CAVV). No momento, utilize cartao de credito ou PIX.',
+            });
+          }
+          const cavv = String(card3dsData?.cavv || '').trim();
+          const eci = String(card3dsData?.eci || '').trim();
+          if (!cavv || !eci) {
+            return reply.status(400).send({
+              error:
+                'Debito requer autenticacao 3DS completa (cavv/eci). Verifique integracao 3DS no checkout antes de habilitar DEBITO.',
+            });
+          }
+        }
+
+        const holderName = String(cardData?.holderName || '').trim();
+        const number = String(cardData?.number || '').replace(/\D/g, '');
+        const expiryMonth = String(cardData?.expiryMonth || '').replace(/\D/g, '');
+        const expiryYear = String(cardData?.expiryYear || '').replace(/\D/g, '');
+        const cvv = String(cardData?.cvv || '').replace(/\D/g, '');
+        const month = Number(expiryMonth);
+        if (!holderName || holderName.length < 3) {
+          return reply.status(400).send({ error: 'Dados do cartao invalidos: nome do titular obrigatorio.' });
+        }
+        if (number.length < 13 || number.length > 19) {
+          return reply.status(400).send({ error: 'Dados do cartao invalidos: numero de cartao invalido.' });
+        }
+        if (!expiryMonth || Number.isNaN(month) || month < 1 || month > 12) {
+          return reply.status(400).send({ error: 'Dados do cartao invalidos: mes de validade invalido.' });
+        }
+        if (expiryYear.length < 2 || expiryYear.length > 4) {
+          return reply.status(400).send({ error: 'Dados do cartao invalidos: ano de validade invalido.' });
+        }
+        if (cvv.length < 3 || cvv.length > 4) {
+          return reply.status(400).send({ error: 'Dados do cartao invalidos: CVV invalido.' });
+        }
+
       }
       const normalizedPaymentMethod =
         rawMethod === 'CREDIT_CARD' || rawMethod === 'CREDIT' || rawMethod === 'CREDITO'
@@ -979,8 +1435,8 @@ export async function publicRoutes(server: FastifyInstance) {
         customerPhone: finalCustomerData.phone,
         customerDocument: finalCustomerData.document,
         metadata: { customerId, visitDate: visitDate || null },
-        initialOrderStatus: normalizedPaymentMethod === 'PIX' ? 'PENDING' : 'PAID',
-        issueTicketsOnCreate: normalizedPaymentMethod === 'PIX' ? false : true,
+        initialOrderStatus: 'PENDING',
+        issueTicketsOnCreate: false,
       });
 
       if (normalizedPaymentMethod === 'PIX') {
@@ -1060,8 +1516,86 @@ export async function publicRoutes(server: FastifyInstance) {
         });
       }
 
-      server.log.info({ orderId: result.orderId }, 'Compra concluída com sucesso');
+      if (normalizedPaymentMethod === 'CREDIT' || normalizedPaymentMethod === 'DEBIT') {
+        const cardConfig = await getSiteCardConfig();
+        const chargeResult = await chargePublicOrderWithCard({
+          cardConfig,
+          orderId: result.orderId,
+          amount: Number(result.total || 0),
+          paymentMethod: normalizedPaymentMethod,
+          customerName: finalCustomerData.name,
+          customerEmail: finalCustomerData.email,
+          customerPhone: finalCustomerData.phone,
+          customerDocument: finalCustomerData.document,
+          cardData: {
+            holderName: String(cardData?.holderName || '').trim(),
+            number: String(cardData?.number || '').replace(/\D/g, ''),
+            expiryMonth: String(cardData?.expiryMonth || '').replace(/\D/g, ''),
+            expiryYear: String(cardData?.expiryYear || '').replace(/\D/g, ''),
+            cvv: String(cardData?.cvv || '').replace(/\D/g, ''),
+          },
+          card3dsData:
+            normalizedPaymentMethod === 'DEBIT'
+              ? {
+                  cavv: String(card3dsData?.cavv || '').trim(),
+                  eci: String(card3dsData?.eci || '').trim(),
+                  xid: String(card3dsData?.xid || '').trim() || undefined,
+                  version: String(card3dsData?.version || '').trim() || undefined,
+                }
+              : undefined,
+        });
 
+        const txRows = await prisma.transaction.findMany({
+          where: { orderId: result.orderId, paymentMethod: normalizedPaymentMethod },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        });
+        const tx = txRows[0];
+        if (tx) {
+          const fiscal =
+            tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+              ? (tx.fiscalData as Record<string, unknown>)
+              : {};
+          await prisma.transaction.update({
+            where: { id: tx.id },
+            data: {
+              status: chargeResult.status === 'PAID' ? 'APPROVED' : 'PENDING',
+              fiscalData: {
+                ...fiscal,
+                paymentTransactionId: chargeResult.chargeId || fiscal.paymentTransactionId || null,
+                transactionId: chargeResult.chargeId || fiscal.transactionId || null,
+                providerTransactionId: chargeResult.orderProviderId || fiscal.providerTransactionId || null,
+                paymentStatus: chargeResult.status,
+                gatewayCode: chargeResult.code,
+                gatewayMessage: chargeResult.message,
+                source: 'site_publico_card_gateway',
+                channel: 'site_publico',
+              } as any,
+            },
+          });
+        }
+
+        if (chargeResult.status === 'PAID') {
+          await settlePublicOrderAfterApproval(result.orderId, normalizedPaymentMethod);
+          return reply.status(201).send({
+            ...result,
+            payment: {
+              method: normalizedPaymentMethod,
+              status: 'PAID',
+              transactionId: chargeResult.chargeId || null,
+              message: chargeResult.message || 'Pagamento aprovado.',
+              pending: false,
+            },
+          });
+        }
+
+        return reply.status(402).send({
+          error: chargeResult.message || 'Pagamento com cartao nao aprovado.',
+          details: `Status do adquirente: ${chargeResult.status}`,
+        });
+      }
+
+      server.log.info({ orderId: result.orderId }, 'Compra concluída com sucesso');
       return reply.status(201).send(result);
     } catch (error) {
       const details = error instanceof Error ? error.message : 'Unknown';
@@ -1086,7 +1620,10 @@ export async function publicRoutes(server: FastifyInstance) {
           message.includes('venda') ||
           message.includes('inativ') ||
           message.includes('invalid') ||
-          message.includes('falha')
+          message.includes('falha') ||
+          message.includes('pagbank') ||
+          message.includes('tokeniza') ||
+          message.includes('cartao')
         ) {
           return reply.status(400).send({ error: error.message });
         }
@@ -1139,7 +1676,8 @@ export async function publicRoutes(server: FastifyInstance) {
         return reply.status(404).send({ error: 'Pedido nÃ£o encontrado' });
       }
 
-      const order = customerOrder.Order;
+      const customerOrderNormalized = await expireStalePendingCustomerOrder(customerOrder);
+      const order = customerOrderNormalized.Order;
       const orderStatus = String(order.status || '').toUpperCase();
       if (orderStatus === 'PAID') {
         return reply.status(400).send({ error: 'Pedido ja esta pago.' });
@@ -1169,22 +1707,21 @@ export async function publicRoutes(server: FastifyInstance) {
               'Cartao indisponivel no momento: configure o gateway em Pagamentos > Cartao (API) no painel administrativo.',
           });
         }
+        return reply.status(400).send({
+          error:
+            'Para reprocessar cartão, reinicie o checkout e informe novamente os dados do cartão.',
+        });
       }
 
-      const normalizedPaymentMethod =
-        normalizedForValidation === 'CREDITO'
-          ? 'CREDIT'
-          : normalizedForValidation === 'DEBITO'
-          ? 'DEBIT'
-          : 'PIX';
+      const normalizedPaymentMethod = normalizedForValidation;
 
       // Remove transações pendentes antigas para evitar ambiguidade ao consultar status.
       const staleTransactions = (order.Transaction || []).filter(
-        (tx) => String(tx.status || '').toUpperCase() !== 'APPROVED'
+        (tx: any) => String(tx.status || '').toUpperCase() !== 'APPROVED'
       );
       if (staleTransactions.length > 0) {
         await prisma.transaction.deleteMany({
-          where: { id: { in: staleTransactions.map((tx) => tx.id) } },
+          where: { id: { in: staleTransactions.map((tx: any) => tx.id) } },
         });
       }
 
@@ -1331,7 +1868,10 @@ export async function publicRoutes(server: FastifyInstance) {
         orderBy: { createdAt: 'desc' }
       });
 
-      return reply.send(orders);
+      const normalizedOrders = await Promise.all(
+        orders.map((entry) => expireStalePendingCustomerOrder(entry))
+      );
+      return reply.send(normalizedOrders);
     } catch (error) {
       server.log.error(error);
       return reply.status(500).send({ error: 'Erro ao buscar pedidos' });
@@ -1377,7 +1917,8 @@ export async function publicRoutes(server: FastifyInstance) {
         return reply.status(404).send({ error: 'Pedido não encontrado' });
       }
 
-      return reply.send(order);
+      const normalizedOrder = await expireStalePendingCustomerOrder(order);
+      return reply.send(normalizedOrder);
     } catch (error) {
       server.log.error(error);
       return reply.status(500).send({ error: 'Erro ao buscar pedido' });
@@ -1424,6 +1965,8 @@ export async function publicRoutes(server: FastifyInstance) {
         return reply.status(404).send({ error: 'Pedido não encontrado' });
       }
 
+      order = await expireStalePendingCustomerOrder(order);
+
       const ensureTicketsForPaidOrder = async (targetOrderId: string) => {
         await prisma.$transaction(async (txDb) => {
           const locked = await txDb.order.findUnique({
@@ -1468,7 +2011,7 @@ export async function publicRoutes(server: FastifyInstance) {
         });
       };
 
-      if (String(order.Order?.status || '').toUpperCase() === 'PAID') {
+      if (String(order?.Order?.status || '').toUpperCase() === 'PAID') {
         await ensureTicketsForPaidOrder(id);
         await prisma.customerOrder.updateMany({
           where: { orderId: id, customerId },

@@ -1233,13 +1233,13 @@ export function Relatorios() {
             </button>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2 pt-2">
+        <div className="grid grid-cols-2 gap-2 pt-2 md:flex md:flex-wrap md:items-center">
           <span className="text-xs font-semibold text-slate-500">Período rápido:</span>
-          <button onClick={() => applyDatePreset('today')} className="rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">Hoje</button>
-          <button onClick={() => applyDatePreset('yesterday')} className="rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">Ontem</button>
-          <button onClick={() => applyDatePreset('last7')} className="rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">Últimos 7 dias</button>
-          <button onClick={() => applyDatePreset('last30')} className="rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">Últimos 30 dias</button>
-          <button onClick={() => applyDatePreset('month')} className="rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100">Mês atual</button>
+          <button onClick={() => applyDatePreset('today')} className="w-full rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 md:w-auto">Hoje</button>
+          <button onClick={() => applyDatePreset('yesterday')} className="w-full rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 md:w-auto">Ontem</button>
+          <button onClick={() => applyDatePreset('last7')} className="w-full rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 md:w-auto">Últimos 7 dias</button>
+          <button onClick={() => applyDatePreset('last30')} className="w-full rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 md:w-auto">Últimos 30 dias</button>
+          <button onClick={() => applyDatePreset('month')} className="w-full rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 md:w-auto">Mês atual</button>
           <button
             onClick={() => {
               setStartDate('');
@@ -1248,7 +1248,7 @@ export function Relatorios() {
               setLastGeneratedTab(null);
               setLastGeneratedAt(null);
             }}
-            className="rounded-md border border-rose-200 px-3 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+            className="w-full rounded-md border border-rose-200 px-3 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50 md:w-auto"
           >
             Limpar
           </button>

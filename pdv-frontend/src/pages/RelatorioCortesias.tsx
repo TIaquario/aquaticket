@@ -285,34 +285,34 @@ export function RelatorioCortesias() {
             </button>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-2 gap-2 md:flex md:flex-wrap md:items-center">
           <button
             onClick={() => applyDatePreset('today')}
-            className="px-3 py-1 rounded-md border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            className="w-full px-3 py-1 rounded-md border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 md:w-auto"
           >
             Hoje
           </button>
           <button
             onClick={() => applyDatePreset('last7')}
-            className="px-3 py-1 rounded-md border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            className="w-full px-3 py-1 rounded-md border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 md:w-auto"
           >
             Últimos 7 dias
           </button>
           <button
             onClick={() => applyDatePreset('last30')}
-            className="px-3 py-1 rounded-md border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            className="w-full px-3 py-1 rounded-md border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 md:w-auto"
           >
             Últimos 30 dias
           </button>
           <button
             onClick={() => applyDatePreset('month')}
-            className="px-3 py-1 rounded-md border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            className="w-full px-3 py-1 rounded-md border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 md:w-auto"
           >
             Mês atual
           </button>
           <button
             onClick={() => setFiltro('todos')}
-            className={`px-4 py-2 rounded-lg text-sm font-semibold ${
+            className={`w-full px-4 py-2 rounded-lg text-sm font-semibold md:w-auto ${
               filtro === 'todos' ? 'bg-slate-700 text-white' : 'bg-slate-200 text-slate-700'
             }`}
           >
@@ -320,7 +320,7 @@ export function RelatorioCortesias() {
           </button>
           <button
             onClick={() => setFiltro('pendentes')}
-            className={`px-4 py-2 rounded-lg text-sm font-semibold ${
+            className={`w-full px-4 py-2 rounded-lg text-sm font-semibold md:w-auto ${
               filtro === 'pendentes' ? 'bg-orange-600 text-white' : 'bg-slate-200 text-slate-700'
             }`}
           >
@@ -328,7 +328,7 @@ export function RelatorioCortesias() {
           </button>
           <button
             onClick={() => setFiltro('usados')}
-            className={`px-4 py-2 rounded-lg text-sm font-semibold ${
+            className={`w-full px-4 py-2 rounded-lg text-sm font-semibold md:w-auto ${
               filtro === 'usados' ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-700'
             }`}
           >
@@ -341,7 +341,7 @@ export function RelatorioCortesias() {
               setEndDate('');
               setFiltro('todos');
             }}
-            className="px-3 py-1 rounded-md border border-rose-300 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+            className="w-full px-3 py-1 rounded-md border border-rose-300 text-xs font-semibold text-rose-700 hover:bg-rose-50 md:w-auto"
           >
             Limpar filtros
           </button>

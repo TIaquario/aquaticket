@@ -321,6 +321,172 @@ body {
     border-color var(--public-dur-mid) var(--public-ease-premium);
 }
 
+.public-boot-screen {
+  position: relative;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background:
+    radial-gradient(1000px 500px at 90% -8%, rgba(34, 211, 238, 0.18), transparent 60%),
+    radial-gradient(920px 460px at 10% 108%, rgba(14, 116, 144, 0.22), transparent 62%),
+    linear-gradient(180deg, #03152b 0%, #062a4a 52%, #0a3f63 100%);
+}
+
+.public-boot-glow {
+  position: absolute;
+  inset: -20%;
+  background:
+    radial-gradient(circle at 32% 40%, rgba(56, 189, 248, 0.22), transparent 34%),
+    radial-gradient(circle at 68% 60%, rgba(20, 184, 166, 0.18), transparent 40%);
+  filter: blur(34px);
+  animation: publicBootGlow 5s ease-in-out infinite alternate;
+}
+
+.public-boot-card {
+  position: relative;
+  z-index: 2;
+  width: min(92vw, 480px);
+  border-radius: 1.2rem;
+  border: 1px solid rgba(125, 211, 252, 0.38);
+  background: linear-gradient(180deg, rgba(6, 25, 46, 0.86), rgba(7, 39, 66, 0.82));
+  box-shadow: 0 28px 56px rgba(0, 0, 0, 0.38);
+  backdrop-filter: blur(8px);
+  padding: 1.4rem 1.25rem;
+  text-align: center;
+}
+
+.public-boot-logo {
+  width: auto;
+  height: 72px;
+  object-fit: contain;
+  margin: 0 auto 0.8rem;
+  filter: drop-shadow(0 8px 18px rgba(34, 211, 238, 0.28));
+}
+
+.public-boot-title {
+  margin: 0;
+  color: #ecfeff;
+  font-size: clamp(1.4rem, 2.8vw, 1.95rem);
+  line-height: 1.15;
+  letter-spacing: 0.02em;
+}
+
+.public-boot-subtitle {
+  margin: 0.55rem 0 1rem;
+  color: rgba(218, 246, 255, 0.9);
+  font-size: 0.95rem;
+}
+
+.public-boot-progress {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(185, 238, 255, 0.24);
+}
+
+.public-boot-progress > span {
+  display: block;
+  width: 38%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #22d3ee 0%, #2dd4bf 100%);
+  animation: publicBootProgress 1.2s ease-in-out infinite;
+}
+
+/* Desktop: assinatura mais cinematografica */
+@media (min-width: 1024px) {
+  .public-boot-screen {
+    background:
+      radial-gradient(1200px 560px at 88% -10%, rgba(34, 211, 238, 0.22), transparent 62%),
+      radial-gradient(1000px 520px at 12% 110%, rgba(8, 145, 178, 0.25), transparent 64%),
+      linear-gradient(180deg, #021225 0%, #062846 48%, #0a3e63 100%);
+  }
+
+  .public-boot-glow {
+    filter: blur(40px);
+    animation: publicBootGlow 6.5s ease-in-out infinite alternate;
+  }
+
+  .public-boot-card {
+    width: min(88vw, 560px);
+    padding: 1.7rem 1.5rem;
+    border-color: rgba(125, 211, 252, 0.45);
+    box-shadow: 0 34px 64px rgba(0, 0, 0, 0.45);
+  }
+
+  .public-boot-logo {
+    height: 86px;
+  }
+
+  .public-boot-title {
+    font-size: clamp(1.6rem, 2.2vw, 2.2rem);
+  }
+}
+
+/* Mobile: mais leve e clean para manter fluidez */
+@media (max-width: 640px) {
+  .public-boot-screen {
+    background:
+      radial-gradient(760px 340px at 85% -15%, rgba(34, 211, 238, 0.14), transparent 60%),
+      linear-gradient(180deg, #04162b 0%, #072843 58%, #0a3a59 100%);
+  }
+
+  .public-boot-glow {
+    filter: blur(20px);
+    animation-duration: 4.2s;
+  }
+
+  .public-boot-card {
+    width: min(92vw, 420px);
+    padding: 1.05rem 0.9rem;
+    border-radius: 1rem;
+    box-shadow: 0 18px 34px rgba(0, 0, 0, 0.32);
+  }
+
+  .public-boot-logo {
+    height: 56px;
+    margin-bottom: 0.65rem;
+  }
+
+  .public-boot-title {
+    font-size: 1.25rem;
+  }
+
+  .public-boot-subtitle {
+    font-size: 0.86rem;
+    margin: 0.45rem 0 0.8rem;
+  }
+
+  .public-boot-progress {
+    height: 7px;
+  }
+}
+
+@keyframes publicBootGlow {
+  0% {
+    transform: scale(1) translate3d(0, 0, 0);
+    opacity: 0.86;
+  }
+  100% {
+    transform: scale(1.05) translate3d(-1%, -1%, 0);
+    opacity: 1;
+  }
+}
+
+@keyframes publicBootProgress {
+  0% {
+    transform: translateX(-112%);
+  }
+  50% {
+    transform: translateX(68%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
 .public-panel-soft {
   border: 1px solid color-mix(in srgb, var(--public-secondary) 18%, white 82%);
   background: color-mix(in srgb, white 88%, transparent 12%);
@@ -516,6 +682,13 @@ body {
 }
 
 @media (max-width: 640px) {
+  .public-cta-button {
+    min-height: 2.1rem;
+    padding: 0.34rem 0.72rem;
+    font-size: 0.76rem;
+    border-radius: 0.72rem;
+  }
+
   .public-shell h1,
   .public-shell h2,
   .public-shell h3 {

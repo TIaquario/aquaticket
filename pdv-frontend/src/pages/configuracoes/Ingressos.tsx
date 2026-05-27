@@ -107,6 +107,7 @@ const emptyNew: NewTicket = {
 };
 
 const card = 'bg-white rounded-xl shadow-md border border-gray-100 p-4 md:p-6 space-y-5';
+const subCard = 'rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3';
 const input =
   'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none';
 const label = 'block text-sm font-medium text-gray-700 mb-1';
@@ -841,6 +842,20 @@ export function Ingressos() {
           ))}
           </div>
         </div>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2">
+            <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">Ativos</p>
+            <p className="text-lg font-bold text-emerald-900">{activeCount}</p>
+          </div>
+          <div className="rounded-lg border border-cyan-200 bg-cyan-50 px-3 py-2">
+            <p className="text-xs font-semibold uppercase tracking-wide text-cyan-700">PDV + Site</p>
+            <p className="text-lg font-bold text-cyan-900">{bothChannelsCount}</p>
+          </div>
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">Categorias</p>
+            <p className="text-lg font-bold text-slate-900">{categories.length}</p>
+          </div>
+        </div>
       </section>
 
       {activeTab === 'novo' && (
@@ -856,123 +871,77 @@ export function Ingressos() {
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div>
-            <label className={label}>Nome*</label>
-            <input className={input} value={newTicket.name} onChange={(e) => setNewTicket({ ...newTicket, name: e.target.value })} />
-          </div>
-          <div>
-            <label className={label}>Codigo</label>
-            <input className={input} value={newTicket.code} onChange={(e) => setNewTicket({ ...newTicket, code: e.target.value })} />
-          </div>
-          <div>
-            <label className={label}>Categoria*</label>
-            <input
-              className={input}
-              list="ticket-category-options"
-              value={newTicket.category}
-              onChange={(e) => setNewTicket({ ...newTicket, category: e.target.value })}
-            />
-          </div>
-          <div>
-            <label className={label}>Descrição</label>
-            <input className={input} value={newTicket.description} onChange={(e) => setNewTicket({ ...newTicket, description: e.target.value })} />
-          </div>
-          <div className="lg:col-span-2">
-            <label className={label}>Imagem (URL)</label>
-            <input
-              className={input}
-              placeholder="https://... ou /branding/meia.png"
-              value={newTicket.imageUrl}
-              onChange={(e) => setNewTicket({ ...newTicket, imageUrl: e.target.value })}
-            />
-            <div className="mt-2 flex items-center gap-3">
-              <input
-                type="file"
-                accept="image/*"
-                onChange={(e) => void handleNewTicketImageUpload(e.target.files?.[0] || null)}
-                className="block w-full text-xs text-gray-600 file:mr-3 file:rounded-md file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-slate-700 hover:file:bg-slate-200"
-              />
-              {uploadingImageKey === 'new' && (
-                <span className="text-xs font-semibold text-cyan-700 whitespace-nowrap">Processando...</span>
-              )}
+        <div className="space-y-4">
+          <div className={subCard}>
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Identificação</p>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label className={label}>Nome*</label>
+                <input className={input} value={newTicket.name} onChange={(e) => setNewTicket({ ...newTicket, name: e.target.value })} />
+              </div>
+              <div>
+                <label className={label}>Código</label>
+                <input className={input} value={newTicket.code} onChange={(e) => setNewTicket({ ...newTicket, code: e.target.value })} />
+              </div>
+              <div>
+                <label className={label}>Categoria*</label>
+                <input className={input} list="ticket-category-options" value={newTicket.category} onChange={(e) => setNewTicket({ ...newTicket, category: e.target.value })} />
+              </div>
+              <div>
+                <label className={label}>Descrição</label>
+                <input className={input} value={newTicket.description} onChange={(e) => setNewTicket({ ...newTicket, description: e.target.value })} />
+              </div>
             </div>
-            {newTicket.imageUrl && (
-              <img
-                src={newTicket.imageUrl}
-                alt="Preview novo ingresso"
-                className={`mt-2 h-16 w-28 rounded-md border border-gray-200 bg-gray-50 ${newTicket.imageFit === 'COVER' ? 'object-cover' : 'object-contain'} p-0.5`}
-              />
-            )}
           </div>
-          <div>
-            <label className={label}>Ajuste da imagem</label>
-            <select
-              className={input}
-              value={newTicket.imageFit}
-              onChange={(e) => setNewTicket({ ...newTicket, imageFit: e.target.value as 'CONTAIN' | 'COVER' })}
-            >
-              <option value="CONTAIN">Encaixar (inteira)</option>
-              <option value="COVER">Preencher (pode cortar)</option>
-            </select>
+
+          <div className={subCard}>
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Imagem do ingresso</p>
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+              <div className="lg:col-span-2">
+                <label className={label}>Imagem (URL)</label>
+                <input className={input} placeholder="https://... ou /branding/meia.png" value={newTicket.imageUrl} onChange={(e) => setNewTicket({ ...newTicket, imageUrl: e.target.value })} />
+                <div className="mt-2 flex items-center gap-3">
+                  <input type="file" accept="image/*" onChange={(e) => void handleNewTicketImageUpload(e.target.files?.[0] || null)} className="block w-full text-xs text-gray-600 file:mr-3 file:rounded-md file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-slate-700 hover:file:bg-slate-200" />
+                  {uploadingImageKey === 'new' && <span className="whitespace-nowrap text-xs font-semibold text-cyan-700">Processando...</span>}
+                </div>
+              </div>
+              <div>
+                <label className={label}>Ajuste da imagem</label>
+                <select className={input} value={newTicket.imageFit} onChange={(e) => setNewTicket({ ...newTicket, imageFit: e.target.value as 'CONTAIN' | 'COVER' })}>
+                  <option value="CONTAIN">Encaixar (inteira)</option>
+                  <option value="COVER">Preencher (pode cortar)</option>
+                </select>
+                {newTicket.imageUrl && <img src={newTicket.imageUrl} alt="Preview novo ingresso" className={`mt-3 h-20 w-36 rounded-md border border-gray-200 bg-gray-50 ${newTicket.imageFit === 'COVER' ? 'object-cover' : 'object-contain'} p-0.5`} />}
+              </div>
+            </div>
           </div>
-          <div>
-            <label className={label}>Preço (R$)*</label>
-            <input className={input} type="number" min={0} step="0.01" value={newTicket.price} onChange={(e) => setNewTicket({ ...newTicket, price: Number(e.target.value) })} />
+
+          <div className={subCard}>
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Comercial</p>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+              <div><label className={label}>Preço (R$)*</label><input className={input} type="number" min={0} step="0.01" value={newTicket.price} onChange={(e) => setNewTicket({ ...newTicket, price: Number(e.target.value) })} /></div>
+              <div><label className={label}>Taxa serviço (R$)</label><input className={input} type="number" min={0} step="0.01" value={newTicket.serviceFee} onChange={(e) => setNewTicket({ ...newTicket, serviceFee: Number(e.target.value) })} /></div>
+              <div><label className={label}>Alíquota (%)</label><input className={input} type="number" min={0} max={100} step="0.01" value={newTicket.taxRate} onChange={(e) => setNewTicket({ ...newTicket, taxRate: Number(e.target.value) })} /></div>
+              <div><label className={label}>Estoque*</label><input className={input} type="number" min={0} step={1} value={newTicket.stock} onChange={(e) => setNewTicket({ ...newTicket, stock: Number(e.target.value) })} /></div>
+              <div><label className={label}>Min/pedido*</label><input className={input} type="number" min={1} step={1} value={newTicket.minPerOrder} onChange={(e) => setNewTicket({ ...newTicket, minPerOrder: Number(e.target.value) })} /></div>
+              <div><label className={label}>Max/pedido*</label><input className={input} type="number" min={1} step={1} value={newTicket.maxPerOrder} onChange={(e) => setNewTicket({ ...newTicket, maxPerOrder: Number(e.target.value) })} /></div>
+              <div><label className={label}>Entradas/unidade*</label><input className={input} type="number" min={1} step={1} value={newTicket.ticketsPerUnit} onChange={(e) => setNewTicket({ ...newTicket, ticketsPerUnit: Number(e.target.value) })} /></div>
+            </div>
           </div>
-          <div>
-            <label className={label}>Taxa serviço (R$)</label>
-            <input className={input} type="number" min={0} step="0.01" value={newTicket.serviceFee} onChange={(e) => setNewTicket({ ...newTicket, serviceFee: Number(e.target.value) })} />
-          </div>
-          <div>
-            <label className={label}>Alíquota (%)</label>
-            <input className={input} type="number" min={0} max={100} step="0.01" value={newTicket.taxRate} onChange={(e) => setNewTicket({ ...newTicket, taxRate: Number(e.target.value) })} />
-          </div>
-          <div>
-            <label className={label}>Estoque*</label>
-            <input className={input} type="number" min={0} step={1} value={newTicket.stock} onChange={(e) => setNewTicket({ ...newTicket, stock: Number(e.target.value) })} />
-          </div>
-          <div>
-            <label className={label}>Min/pedido*</label>
-            <input className={input} type="number" min={1} step={1} value={newTicket.minPerOrder} onChange={(e) => setNewTicket({ ...newTicket, minPerOrder: Number(e.target.value) })} />
-          </div>
-          <div>
-            <label className={label}>Max/pedido*</label>
-            <input className={input} type="number" min={1} step={1} value={newTicket.maxPerOrder} onChange={(e) => setNewTicket({ ...newTicket, maxPerOrder: Number(e.target.value) })} />
-          </div>
-          <div>
-            <label className={label}>Entradas/unidade*</label>
-            <input className={input} type="number" min={1} step={1} value={newTicket.ticketsPerUnit} onChange={(e) => setNewTicket({ ...newTicket, ticketsPerUnit: Number(e.target.value) })} />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <label className="flex items-center gap-2 text-sm mt-7">
-              <input type="checkbox" checked={newTicket.isActive} onChange={(e) => setNewTicket({ ...newTicket, isActive: e.target.checked })} />
-              Ativo
-            </label>
-            <label className="flex items-center gap-2 text-sm mt-7">
-              <input type="checkbox" checked={newTicket.allowCourtesy} onChange={(e) => setNewTicket({ ...newTicket, allowCourtesy: e.target.checked })} />
-              Cortesia
-            </label>
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={newTicket.allowPdv} onChange={(e) => setNewTicket({ ...newTicket, allowPdv: e.target.checked })} />
-              Venda PDV
-            </label>
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={newTicket.allowSite} onChange={(e) => setNewTicket({ ...newTicket, allowSite: e.target.checked })} />
-              Venda Site
-            </label>
-          </div>
-          <div>
-            <label className={label}>Inicio vendas</label>
-            <input className={input} type="datetime-local" value={newTicket.saleStartAt} onChange={(e) => setNewTicket({ ...newTicket, saleStartAt: e.target.value })} />
-          </div>
-          <div>
-            <label className={label}>Fim vendas</label>
-            <input className={input} type="datetime-local" value={newTicket.saleEndAt} onChange={(e) => setNewTicket({ ...newTicket, saleEndAt: e.target.value })} />
-          </div>
-          <div>
-            <label className={label}>Data sessão</label>
-            <input className={input} type="datetime-local" value={newTicket.sessionDate} onChange={(e) => setNewTicket({ ...newTicket, sessionDate: e.target.value })} />
+
+          <div className={subCard}>
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Canais e período de venda</p>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+              <div className="grid grid-cols-2 gap-3 md:col-span-2">
+                <label className="mt-7 flex items-center gap-2 text-sm"><input type="checkbox" checked={newTicket.isActive} onChange={(e) => setNewTicket({ ...newTicket, isActive: e.target.checked })} />Ativo</label>
+                <label className="mt-7 flex items-center gap-2 text-sm"><input type="checkbox" checked={newTicket.allowCourtesy} onChange={(e) => setNewTicket({ ...newTicket, allowCourtesy: e.target.checked })} />Cortesia</label>
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={newTicket.allowPdv} onChange={(e) => setNewTicket({ ...newTicket, allowPdv: e.target.checked })} />Venda PDV</label>
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={newTicket.allowSite} onChange={(e) => setNewTicket({ ...newTicket, allowSite: e.target.checked })} />Venda Site</label>
+              </div>
+              <div><label className={label}>Início vendas</label><input className={input} type="datetime-local" value={newTicket.saleStartAt} onChange={(e) => setNewTicket({ ...newTicket, saleStartAt: e.target.value })} /></div>
+              <div><label className={label}>Fim vendas</label><input className={input} type="datetime-local" value={newTicket.saleEndAt} onChange={(e) => setNewTicket({ ...newTicket, saleEndAt: e.target.value })} /></div>
+              <div><label className={label}>Data sessão</label><input className={input} type="datetime-local" value={newTicket.sessionDate} onChange={(e) => setNewTicket({ ...newTicket, sessionDate: e.target.value })} /></div>
+            </div>
           </div>
         </div>
       </section>
@@ -987,8 +956,8 @@ export function Ingressos() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 rounded-lg border border-gray-200 bg-gray-50 p-3">
-          <div className="md:col-span-2">
+        <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 md:grid-cols-2 lg:grid-cols-6">
+          <div className="md:col-span-2 lg:col-span-2">
             <label className={label}>Pesquisa</label>
             <input
               className={input}
@@ -1027,7 +996,7 @@ export function Ingressos() {
               ))}
             </select>
           </div>
-          <div className="flex items-end">
+          <div className="flex items-end lg:col-span-2">
             <button
               type="button"
               onClick={() => {
@@ -1056,7 +1025,23 @@ export function Ingressos() {
 
         <div className="space-y-4">
           {filteredTickets.map((ticket) => (
-            <div key={ticket.id} className="border border-gray-200 rounded-xl p-4 space-y-3">
+            <div key={ticket.id} className="space-y-3 rounded-xl border border-slate-200 p-4">
+              <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 pb-2">
+                <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-semibold text-slate-700">
+                  {(ticket.category || 'Sem categoria').trim() || 'Sem categoria'}
+                </span>
+                <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${ticket.isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                  {ticket.isActive ? 'Ativo' : 'Inativo'}
+                </span>
+                <span className="rounded-full bg-cyan-100 px-2 py-0.5 text-xs font-semibold text-cyan-700">
+                  {ticket.allowPdv && ticket.allowSite ? 'PDV + Site' : ticket.allowPdv ? 'PDV' : ticket.allowSite ? 'Site' : 'Sem canal'}
+                </span>
+                {ticket.code && (
+                  <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-xs font-semibold text-indigo-700">
+                    Código: {ticket.code}
+                  </span>
+                )}
+              </div>
               {(() => {
                 const now = new Date();
                 const batches = batchesByTicket[ticket.id] || [];

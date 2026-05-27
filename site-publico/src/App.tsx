@@ -39,8 +39,28 @@ const getTodayLocalDate = () => {
   return `${yyyy}-${mm}-${dd}`;
 };
 
+const isIsoDate = (value: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(value);
+
 const CART_STORAGE_KEY = '@Ticket:public:cart';
 const VISIT_DATE_STORAGE_KEY = '@Ticket:public:visitDate';
+const BOOT_MIN_MS = 850;
+const BOOT_MAX_MS = 9000;
+
+const isHeroVideoSource = (src: string): boolean => {
+  const s = String(src || '').trim();
+  if (!s || s.startsWith('blob:')) return false;
+  if (s.startsWith('/videos/')) return true;
+  if (s.startsWith('/uploads/')) return true;
+  return /^https?:\/\//i.test(s);
+};
+
+const getHeroBootSource = (theme: PublicSiteTheme): string => {
+  const playlist = Array.isArray(theme.heroVideoUrls) ? theme.heroVideoUrls : [];
+  const firstPlaylist = playlist.map((v) => String(v || '').trim()).find(isHeroVideoSource) || '';
+  if (firstPlaylist) return firstPlaylist;
+  const fallback = String(theme.heroVideoUrl || '').trim();
+  return isHeroVideoSource(fallback) ? fallback : '';
+};
 
 const loadStoredCart = (): CartItem[] => {
   if (typeof window === 'undefined') return [];
@@ -59,8 +79,12 @@ const loadStoredCart = (): CartItem[] => {
 
 const loadStoredVisitDate = (): string => {
   if (typeof window === 'undefined') return getTodayLocalDate();
+  const today = getTodayLocalDate();
   const raw = String(localStorage.getItem(VISIT_DATE_STORAGE_KEY) || '').trim();
-  if (!raw) return getTodayLocalDate();
+  if (!raw) return today;
+  if (!isIsoDate(raw)) return today;
+  // Evita carregar data antiga ao abrir o site publico.
+  if (raw < today) return today;
   return raw;
 };
 
@@ -68,7 +92,7 @@ function App() {
   const [cart, setCart] = useState<CartItem[]>(() => loadStoredCart());
   const [visitDate, setVisitDate] = useState<string>(() => loadStoredVisitDate());
   const [publicTheme, setPublicTheme] = useState<PublicSiteTheme>(getCurrentPublicTheme());
-  const themeReady = true;
+  const [themeReady, setThemeReady] = useState(false);
   const cartRef = useRef<CartItem[]>([]);
 
   useEffect(() => {
@@ -93,8 +117,50 @@ function App() {
 
   useEffect(() => {
     let mounted = true;
-    let deferredTimer: number | null = null;
-    loadPublicTheme({ lite: true })
+    const bootStart = Date.now();
+    let bootWatchdog: number | null = null;
+
+    const releaseBoot = () => {
+      if (!mounted) return;
+      const elapsed = Date.now() - bootStart;
+      const remaining = Math.max(0, BOOT_MIN_MS - elapsed);
+      window.setTimeout(() => {
+        if (!mounted) return;
+        setThemeReady(true);
+      }, remaining);
+    };
+
+    const preloadHero = (src: string) => {
+      if (!src) {
+        releaseBoot();
+        return;
+      }
+      try {
+        const video = document.createElement('video');
+        video.preload = 'auto';
+        video.muted = true;
+        video.playsInline = true;
+        const done = () => {
+          video.oncanplaythrough = null;
+          video.onloadeddata = null;
+          video.onerror = null;
+          releaseBoot();
+        };
+        video.oncanplaythrough = done;
+        video.onloadeddata = done;
+        video.onerror = done;
+        video.src = src;
+        video.load();
+      } catch {
+        releaseBoot();
+      }
+    };
+
+    bootWatchdog = window.setTimeout(() => {
+      releaseBoot();
+    }, BOOT_MAX_MS);
+
+    loadPublicTheme()
       .then((theme) => {
         if (!mounted) return;
         setPublicTheme(theme);
@@ -106,44 +172,53 @@ function App() {
           debug: Boolean(theme.googleAds?.debug),
         });
         initGoogleAdsTag();
-
-        // Carregamento completo do tema fica em segundo plano para
-        // priorizar o primeiro render e reduzir lentidão percebida.
-        deferredTimer = window.setTimeout(() => {
-          if (document.visibilityState === 'hidden') return;
-          void loadPublicTheme()
-            .then((fullTheme) => {
-              if (!mounted || !fullTheme) return;
-              setPublicTheme(fullTheme);
-              configureGoogleAds({
-                enabled: Boolean(fullTheme.googleAds?.enabled),
-                adsId: String(fullTheme.googleAds?.adsId || ''),
-                conversionLabelPurchase: String(fullTheme.googleAds?.conversionLabelPurchase || ''),
-                conversionLabelBeginCheckout: String(fullTheme.googleAds?.conversionLabelBeginCheckout || ''),
-                debug: Boolean(fullTheme.googleAds?.debug),
-              });
-            })
-            .catch(() => undefined);
-        }, 3500);
+        preloadHero(getHeroBootSource(theme));
       })
-      .catch(() => undefined);
+      .catch(() => {
+        // Fallback para tema leve em caso de falha no tema completo
+        void loadPublicTheme({ lite: true })
+          .then((liteTheme) => {
+            if (!mounted) return;
+            setPublicTheme(liteTheme);
+            configureGoogleAds({
+              enabled: Boolean(liteTheme.googleAds?.enabled),
+              adsId: String(liteTheme.googleAds?.adsId || ''),
+              conversionLabelPurchase: String(liteTheme.googleAds?.conversionLabelPurchase || ''),
+              conversionLabelBeginCheckout: String(liteTheme.googleAds?.conversionLabelBeginCheckout || ''),
+              debug: Boolean(liteTheme.googleAds?.debug),
+            });
+            initGoogleAdsTag();
+            preloadHero(getHeroBootSource(liteTheme));
+          })
+          .catch(() => {
+            releaseBoot();
+          });
+      });
+
     return () => {
       mounted = false;
-      if (deferredTimer) window.clearTimeout(deferredTimer);
+      if (bootWatchdog) window.clearTimeout(bootWatchdog);
     };
   }, []);
 
   if (!themeReady) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-white text-slate-700">
-        <img
-          src="/branding/logo-aquaticket.png"
-          alt="Logomarca do Aquário de Ubatuba"
-          className="h-14 w-auto"
-          loading="eager"
-          decoding="async"
-        />
-        <span>Carregando...</span>
+      <div className="public-boot-screen">
+        <div className="public-boot-glow" />
+        <div className="public-boot-card">
+          <img
+            src="/branding/logo-aquaticket.png"
+            alt="Logo Aquario de Ubatuba"
+            className="public-boot-logo"
+            loading="eager"
+            decoding="async"
+          />
+          <h1 className="public-boot-title">Preparando sua experiência</h1>
+          <p className="public-boot-subtitle">Carregando...</p>
+          <div className="public-boot-progress">
+            <span />
+          </div>
+        </div>
       </div>
     );
   }
@@ -159,9 +234,7 @@ function App() {
     setCart((prevCart) => {
       const prevExisting = prevCart.find((item) => item.id === ticket.id);
       if (prevExisting) {
-        return prevCart.map((item) =>
-          item.id === ticket.id ? { ...item, quantity: item.quantity + 1 } : item
-        );
+        return prevCart.map((item) => (item.id === ticket.id ? { ...item, quantity: item.quantity + 1 } : item));
       }
       return [...prevCart, { ...ticket, quantity: 1 }];
     });
@@ -172,9 +245,7 @@ function App() {
     setCart((prevCart) => {
       const existing = prevCart.find((item) => item.id === ticketId);
       if (existing && existing.quantity > 1) {
-        return prevCart.map((item) =>
-          item.id === ticketId ? { ...item, quantity: item.quantity - 1 } : item
-        );
+        return prevCart.map((item) => (item.id === ticketId ? { ...item, quantity: item.quantity - 1 } : item));
       }
       return prevCart.filter((item) => item.id !== ticketId);
     });
@@ -191,15 +262,22 @@ function App() {
       <BrowserRouter>
         <Suspense
           fallback={
-            <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-white text-slate-700">
-              <img
-                src="/branding/logo-aquaticket.png"
-                alt="Logomarca do Aquário de Ubatuba"
-                className="h-14 w-auto"
-                loading="eager"
-                decoding="async"
-              />
-              <span>Carregando...</span>
+            <div className="public-boot-screen">
+              <div className="public-boot-glow" />
+              <div className="public-boot-card">
+                <img
+                  src="/branding/logo-aquaticket.png"
+                  alt="Logo Aquario de Ubatuba"
+                  className="public-boot-logo"
+                  loading="eager"
+                  decoding="async"
+                />
+                <h1 className="public-boot-title">Preparando sua experiência</h1>
+                <p className="public-boot-subtitle">Carregando...</p>
+                <div className="public-boot-progress">
+                  <span />
+                </div>
+              </div>
             </div>
           }
         >

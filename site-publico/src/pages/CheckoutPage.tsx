@@ -18,6 +18,86 @@ interface CheckoutPageProps {
   visitDate: string;
 }
 
+type PublicCardData = {
+  holderName: string;
+  number: string;
+  expiryMonth: string;
+  expiryYear: string;
+  cvv: string;
+};
+
+type CardBrand = 'VISA' | 'MASTERCARD' | 'ELO' | 'AMEX' | 'HIPERCARD' | 'DESCONHECIDA';
+
+const detectCardBrand = (digits: string): CardBrand => {
+  if (!digits) return 'DESCONHECIDA';
+  if (/^4/.test(digits)) return 'VISA';
+  if (/^(5[1-5]|2[2-7])/.test(digits)) return 'MASTERCARD';
+  if (/^(4011|4312|4389|4514|4576|5041|5066|5090|6277|6362|6363|6504|6505|6509|6516|6550)/.test(digits)) return 'ELO';
+  if (/^(34|37)/.test(digits)) return 'AMEX';
+  if (/^(6062|3841)/.test(digits)) return 'HIPERCARD';
+  return 'DESCONHECIDA';
+};
+
+const formatCardNumber = (value: string): string => {
+  const digits = value.replace(/\D/g, '').slice(0, 19);
+  return digits.replace(/(.{4})/g, '$1 ').trim();
+};
+
+const formatExpiry = (value: string): string => {
+  const digits = value.replace(/\D/g, '').slice(0, 4);
+  if (digits.length <= 2) return digits;
+  return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+};
+
+const CardBrandBadge = ({ brand, active }: { brand: Exclude<CardBrand, 'DESCONHECIDA'>; active: boolean }) => {
+  const base = `inline-flex items-center justify-center h-7 min-w-[52px] rounded-md border px-2 text-[9px] font-black tracking-wide transition ${
+    active
+      ? 'border-cyan-600 bg-cyan-500 text-white shadow-sm shadow-cyan-700/30'
+      : 'border-slate-300 bg-white text-slate-600'
+  }`;
+  if (brand === 'VISA') {
+    return (
+      <span className={base} title="Visa">
+        <span className="rounded px-1 py-[1px] text-[9px] font-black leading-none text-[#1a2fa3] bg-white">VISA</span>
+      </span>
+    );
+  }
+  if (brand === 'MASTERCARD') {
+    return (
+      <span className={`${base} gap-1`}>
+        <span className="h-3 w-3 rounded-full bg-red-500" />
+        <span className="-ml-1 h-3 w-3 rounded-full bg-amber-400" />
+      </span>
+    );
+  }
+  if (brand === 'ELO') {
+    return (
+      <span className={base} title="Elo">
+        <span className="relative inline-flex items-center justify-center rounded bg-[#111] px-1.5 py-[1px] text-[9px] font-black leading-none text-white">
+          ELO
+          <span className="absolute -left-1.5 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-yellow-400" />
+          <span className="absolute -right-1.5 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-cyan-400" />
+        </span>
+      </span>
+    );
+  }
+  if (brand === 'AMEX') {
+    return (
+      <span className={base} title="Amex">
+        <span className="rounded bg-[#2e77bb] px-1 py-[1px] text-[8px] font-black leading-none text-white">AMEX</span>
+      </span>
+    );
+  }
+  if (brand === 'HIPERCARD') {
+    return (
+      <span className={base} title="Hipercard">
+        <span className="rounded bg-[#d72828] px-1 py-[1px] text-[8px] font-black leading-none text-white">HIPER</span>
+      </span>
+    );
+  }
+  return <span className={base}>{brand}</span>;
+};
+
 export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate }: CheckoutPageProps) {
   const navigate = useNavigate();
   const { isAuthenticated, customer } = useAuth();
@@ -28,12 +108,24 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
   const [uiNotice, setUiNotice] = useState<string>('');
   const [showFinalConfirmation, setShowFinalConfirmation] = useState(false);
   const [buyerConfirmed, setBuyerConfirmed] = useState(false);
+  const [customerDocument, setCustomerDocument] = useState<string>(String(customer?.document || ''));
+  const [cardData, setCardData] = useState<PublicCardData>({
+    holderName: '',
+    number: '',
+    expiryMonth: '',
+    expiryYear: '',
+    cvv: '',
+  });
+  const cardNumberDigits = cardData.number.replace(/\D/g, '');
+  const detectedBrand = detectCardBrand(cardNumberDigits);
   const { operationalStatus, loadingOperationalStatus } = usePublicOperationalStatus(visitDate);
   const publicTheme = getCurrentPublicTheme();
   const enabledMethods = operationalStatus.sitePaymentMethodsEnabled || ['PIX', 'CREDITO', 'DEBITO'];
+  const debit3dsEnabled = !!operationalStatus.debit3dsEnabled;
+  const showDebitOption = enabledMethods.includes('DEBITO') && debit3dsEnabled;
   const canPayPix = enabledMethods.includes('PIX');
   const canPayCredit = enabledMethods.includes('CREDITO');
-  const canPayDebit = enabledMethods.includes('DEBITO');
+  const canPayDebit = showDebitOption;
   const hasAnyMethodEnabled = canPayPix || canPayCredit || canPayDebit;
 
   useEffect(() => {
@@ -47,6 +139,10 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
     const timer = window.setTimeout(() => setUiNotice(''), 3500);
     return () => window.clearTimeout(timer);
   }, [uiNotice]);
+
+  useEffect(() => {
+    setCustomerDocument(String(customer?.document || ''));
+  }, [customer?.document]);
 
   useEffect(() => {
     if (paymentMethod === 'PIX' && canPayPix) return;
@@ -92,6 +188,46 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
     if (!hasAnyMethodEnabled) {
       return 'Nenhuma forma de pagamento esta habilitada para o site publico.';
     }
+
+    if (paymentMethod === 'CREDIT' || paymentMethod === 'DEBIT') {
+      const holder = cardData.holderName.trim();
+      const numberDigits = cardData.number.replace(/\D/g, '');
+      const monthDigits = cardData.expiryMonth.replace(/\D/g, '');
+      const yearDigits = cardData.expiryYear.replace(/\D/g, '');
+      const cvvDigits = cardData.cvv.replace(/\D/g, '');
+
+      if (!holder || holder.length < 3) {
+        return 'Informe o nome impresso no cartao.';
+      }
+      if (numberDigits.length < 13 || numberDigits.length > 19) {
+        return 'Numero do cartao invalido.';
+      }
+      const month = Number(monthDigits);
+      if (!monthDigits || Number.isNaN(month) || month < 1 || month > 12) {
+        return 'Mes de validade invalido.';
+      }
+      if (yearDigits.length < 2 || yearDigits.length > 4) {
+        return 'Ano de validade invalido.';
+      }
+      const now = new Date();
+      const currentYear = now.getFullYear();
+      const currentMonth = now.getMonth() + 1;
+      const normalizedYear =
+        yearDigits.length === 2 ? 2000 + Number(yearDigits) : Number(yearDigits);
+      if (Number.isNaN(normalizedYear) || normalizedYear < currentYear || normalizedYear > currentYear + 30) {
+        return 'Ano de validade invalido. Use o formato MM/AA (ex.: 12/30).';
+      }
+      if (normalizedYear === currentYear && month < currentMonth) {
+        return 'Cartao vencido. Verifique a validade (MM/AA).';
+      }
+      if (cvvDigits.length < 3 || cvvDigits.length > 4) {
+        return 'CVV invalido.';
+      }
+      const documentDigits = customerDocument.replace(/\D/g, '');
+      if (documentDigits.length !== 11 && documentDigits.length !== 14) {
+        return 'Informe CPF/CNPJ valido para pagamento com cartao.';
+      }
+    }
     return null;
   };
 
@@ -111,6 +247,22 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
           })),
           paymentMethod,
           visitDate,
+          customerData: {
+            name: String(customer?.name || '').trim(),
+            email: String(customer?.email || '').trim(),
+            phone: String(customer?.phone || '').trim(),
+            document: customerDocument.replace(/\D/g, ''),
+          },
+                  cardData:
+                    paymentMethod === 'CREDIT' || paymentMethod === 'DEBIT'
+                      ? {
+                          holderName: cardData.holderName.trim(),
+                          number: cardNumberDigits,
+                          expiryMonth: cardData.expiryMonth.replace(/\D/g, ''),
+                          expiryYear: cardData.expiryYear.replace(/\D/g, ''),
+                          cvv: cardData.cvv.replace(/\D/g, ''),
+                        }
+                      : undefined,
         },
         {
           headers: {
@@ -275,7 +427,7 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
               <div className="mt-8 border-t border-cyan-300/40 pt-8">
                 <h3 className="text-xl font-black text-cyan-900">Pagamento</h3>
                 <div className="mt-4 rounded-[1.6rem] border border-cyan-300/50 bg-white/75 p-4 shadow-sm shadow-cyan-100/40">
-                  <div className="grid gap-2 sm:grid-cols-3">
+                  <div className={`grid gap-2 ${showDebitOption ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('PIX')}
@@ -300,22 +452,95 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
                     >
                       Credito
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setPaymentMethod('DEBIT')}
-                      disabled={!canPayDebit}
-                      className={`public-action rounded-lg border px-3 py-2 text-sm font-bold transition ${
-                        paymentMethod === 'DEBIT'
-                          ? 'border-cyan-600 bg-cyan-500 text-white'
-                          : 'border-cyan-300 bg-white text-cyan-900 hover:bg-cyan-50'
-                      } ${!canPayDebit ? 'cursor-not-allowed opacity-40' : ''}`}
-                    >
-                      Debito
-                    </button>
+                    {showDebitOption && (
+                      <button
+                        type="button"
+                        onClick={() => setPaymentMethod('DEBIT')}
+                        disabled={!canPayDebit}
+                        className={`public-action rounded-lg border px-3 py-2 text-sm font-bold transition ${
+                          paymentMethod === 'DEBIT'
+                            ? 'border-cyan-600 bg-cyan-500 text-white'
+                            : 'border-cyan-300 bg-white text-cyan-900 hover:bg-cyan-50'
+                        } ${!canPayDebit ? 'cursor-not-allowed opacity-40' : ''}`}
+                      >
+                        Debito
+                      </button>
+                    )}
+                </div>
+                {(paymentMethod === 'CREDIT' || paymentMethod === 'DEBIT') && (
+                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                    <div className="sm:col-span-2 flex flex-wrap items-center gap-2">
+                      <span className="rounded-full border border-cyan-300 bg-cyan-50 px-3 py-1 text-xs font-bold text-cyan-900">
+                        Bandeira detectada: {detectedBrand === 'DESCONHECIDA' ? 'Aguardando' : detectedBrand}
+                      </span>
+                      <CardBrandBadge brand="VISA" active={detectedBrand === 'VISA'} />
+                      <CardBrandBadge brand="MASTERCARD" active={detectedBrand === 'MASTERCARD'} />
+                      <CardBrandBadge brand="ELO" active={detectedBrand === 'ELO'} />
+                      <CardBrandBadge brand="AMEX" active={detectedBrand === 'AMEX'} />
+                      <CardBrandBadge brand="HIPERCARD" active={detectedBrand === 'HIPERCARD'} />
+                    </div>
+                    <input
+                      type="text"
+                      value={cardData.holderName}
+                      onChange={(e) => setCardData((prev) => ({ ...prev, holderName: e.target.value }))}
+                      placeholder="Nome no cartao"
+                      className="rounded-lg border border-cyan-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-cyan-500"
+                    />
+                    <input
+                      type="text"
+                      value={cardData.number}
+                      onChange={(e) =>
+                        setCardData((prev) => ({ ...prev, number: formatCardNumber(e.target.value) }))
+                      }
+                      placeholder="Numero do cartao (0000 0000 0000 0000)"
+                      inputMode="numeric"
+                      autoComplete="cc-number"
+                      className="rounded-lg border border-cyan-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-cyan-500"
+                    />
+                    <input
+                      type="text"
+                      value={formatExpiry(`${cardData.expiryMonth}${cardData.expiryYear}`)}
+                      onChange={(e) => {
+                        const formatted = formatExpiry(e.target.value);
+                        const digits = formatted.replace(/\D/g, '');
+                        setCardData((prev) => ({
+                          ...prev,
+                          expiryMonth: digits.slice(0, 2),
+                          expiryYear: digits.slice(2, 4),
+                        }));
+                      }}
+                      placeholder="Validade (MM/AA)"
+                      inputMode="numeric"
+                      autoComplete="cc-exp"
+                      className="rounded-lg border border-cyan-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-cyan-500"
+                    />
+                    <input
+                      type="password"
+                      value={cardData.cvv}
+                      onChange={(e) =>
+                        setCardData((prev) => ({
+                          ...prev,
+                          cvv: e.target.value.replace(/\D/g, '').slice(0, 4),
+                        }))
+                      }
+                      placeholder="CVV"
+                      inputMode="numeric"
+                      autoComplete="cc-csc"
+                      className="rounded-lg border border-cyan-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-cyan-500"
+                    />
+                    <input
+                      type="text"
+                      value={customerDocument}
+                      onChange={(e) => setCustomerDocument(e.target.value.replace(/[^\d.\-\/]/g, '').slice(0, 18))}
+                      placeholder="CPF/CNPJ do titular"
+                      inputMode="numeric"
+                      className="sm:col-span-2 rounded-lg border border-cyan-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-cyan-500"
+                    />
                   </div>
-                  {!hasAnyMethodEnabled && (
-                    <div className="mt-3 text-sm font-semibold text-rose-700">
-                      Nenhuma forma de pagamento habilitada no site.
+                )}
+                {!hasAnyMethodEnabled && (
+                  <div className="mt-3 text-sm font-semibold text-rose-700">
+                    Nenhuma forma de pagamento habilitada no site.
                     </div>
                   )}
                   <div className="mt-3 text-sm text-cyan-900/80">

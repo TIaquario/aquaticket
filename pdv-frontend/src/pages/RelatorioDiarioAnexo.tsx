@@ -437,12 +437,12 @@ export function RelatorioDiarioAnexo() {
                 Vendas, pagantes e visitantes com cálculo de combos por entradas totais.
               </p>
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap">
               {(['today', '7d', '30d'] as ReportWindow[]).map((period) => (
                 <button
                   key={period}
                   onClick={() => applyPreset(period)}
-                  className={`rounded-lg px-3 py-2 text-sm font-semibold ${
+                  className={`w-full rounded-lg px-3 py-2 text-sm font-semibold sm:w-auto ${
                     windowPeriod === period ? 'bg-slate-900 text-white' : 'border border-slate-300 bg-white text-slate-700'
                   }`}
                 >
@@ -451,25 +451,25 @@ export function RelatorioDiarioAnexo() {
               ))}
               <button
                 onClick={applyCurrentMonth}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 sm:w-auto"
               >
                 Mês atual
               </button>
               <button
                 onClick={() => void fetchLiveData()}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 sm:w-auto"
               >
                 Atualizar
               </button>
               <button
                 onClick={() => void exportCurrentXlsx()}
-                className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
+                className="w-full rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700 sm:w-auto"
               >
                 XLSX
               </button>
               <button
                 onClick={() => void exportCurrentPdf()}
-                className="rounded-lg bg-rose-600 px-3 py-2 text-sm font-semibold text-white hover:bg-rose-700"
+                className="w-full rounded-lg bg-rose-600 px-3 py-2 text-sm font-semibold text-white hover:bg-rose-700 sm:w-auto"
               >
                 PDF
               </button>

@@ -960,19 +960,19 @@ function getTotalEntries(item: OrderItem) {
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-4">
       <section className={`${card} space-y-4`}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-col gap-3 xl:flex-row xl:items-start xl:justify-between">
           <div>
             <h1 className="text-2xl font-bold text-slate-900">Estornos e Cancelamentos</h1>
             <p className="text-sm text-slate-600">Acompanhe estornos totais e parciais com contexto operacional e trilha gerencial.</p>
           </div>
-          <div className="flex flex-wrap items-end gap-2">
+          <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 2xl:w-auto 2xl:min-w-[860px]">
             <div>
               <label className="block text-xs font-semibold text-slate-500 mb-1">Início</label>
               <input
                 type="date"
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                className={input}
               />
             </div>
             <div>
@@ -981,7 +981,7 @@ function getTotalEntries(item: OrderItem) {
                 type="date"
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                className={input}
               />
             </div>
             <div>
@@ -989,7 +989,7 @@ function getTotalEntries(item: OrderItem) {
               <select
                 value={operatorFilter}
                 onChange={(e) => setOperatorFilter(e.target.value)}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-sm min-w-[170px]"
+                className={input}
               >
                 <option value="TODOS">Todos</option>
                 {operators.map((operator) => (
@@ -1004,7 +1004,7 @@ function getTotalEntries(item: OrderItem) {
               <select
                 value={paymentFilter}
                 onChange={(e) => setPaymentFilter(e.target.value as PaymentMethodCanonical | 'TODOS')}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-sm min-w-[140px]"
+                className={input}
               >
                 <option value="TODOS">Todos</option>
                 {paymentMethods.map((method) => (
@@ -1016,7 +1016,7 @@ function getTotalEntries(item: OrderItem) {
             </div>
             <button
               onClick={() => loadOrders().catch(() => undefined)}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100"
+              className="w-full rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100"
               disabled={loading}
             >
               {loading ? 'Atualizando...' : 'Atualizar'}
@@ -1024,14 +1024,14 @@ function getTotalEntries(item: OrderItem) {
             <button
               type="button"
               onClick={clearFilters}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100"
+              className="w-full rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100"
             >
               Limpar filtros
             </button>
             <button
               type="button"
               onClick={() => setOnlyUsedBlocked((v) => !v)}
-              className={`rounded-lg border px-4 py-2 text-sm font-semibold ${
+              className={`w-full rounded-lg border px-4 py-2 text-sm font-semibold ${
                 onlyUsedBlocked
                   ? 'border-rose-600 bg-rose-600 text-white hover:bg-rose-700'
                   : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
@@ -1041,13 +1041,13 @@ function getTotalEntries(item: OrderItem) {
             </button>
             <button
               onClick={exportXlsx}
-              className="rounded-lg border border-emerald-700 bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
+              className="w-full rounded-lg border border-emerald-700 bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
             >
               Exportar XLSX
             </button>
             <button
               onClick={exportPdf}
-              className="rounded-lg border border-rose-700 bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700"
+              className="w-full rounded-lg border border-rose-700 bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700"
             >
               Exportar PDF
             </button>
@@ -1103,11 +1103,11 @@ function getTotalEntries(item: OrderItem) {
             <h2 className="text-lg font-semibold text-slate-900">Fila de estorno</h2>
             <p className="text-sm text-slate-500 mt-1">Priorize vendas elegíveis e identifique rapidamente os bloqueios por uso.</p>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="grid w-full grid-cols-1 gap-2 text-xs sm:w-auto sm:grid-cols-[minmax(220px,1fr)_auto_auto] sm:items-center">
             <input
               value={paidSearch}
               onChange={(e) => setPaidSearch(e.target.value)}
-              className="rounded-md border border-slate-300 px-2.5 py-1.5 text-sm min-w-[220px]"
+              className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm outline-none focus:ring-2 focus:ring-blue-500"
               placeholder="Buscar pedido, operador, pagamento..."
             />
             <span className="text-slate-500">Itens por página</span>
@@ -1347,7 +1347,7 @@ function getTotalEntries(item: OrderItem) {
             <input
               value={historySearch}
               onChange={(e) => setHistorySearch(e.target.value)}
-              className="rounded-md border border-slate-300 px-2.5 py-1.5 text-sm min-w-[260px]"
+              className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 md:min-w-[260px]"
               placeholder="Buscar pedido, operador, motivo..."
             />
             <span className="text-slate-500">Itens por página</span>
