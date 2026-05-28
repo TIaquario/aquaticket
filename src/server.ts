@@ -391,6 +391,9 @@ const isGatewayTransactionNotFound = (message: unknown): boolean => {
 const isCardRefundRetryableError = (message: unknown): boolean => {
   const text = String(message || '').toLowerCase();
   return (
+    text.includes('40008') ||
+    text.includes('indisponibilidade temporaria para estorno de cartao') ||
+    text.includes('indisponibilidade temporária para estorno de cartão') ||
     text.includes('refund_temporarily_unavailable') ||
     text.includes('transaction is not found') ||
     text.includes('pagbank cartao http 400: invalid_parameter') ||
@@ -433,6 +436,7 @@ const cancelEcommerceCardViaPagBank = async (params: {
   fiscalData: Record<string, unknown>;
   amount?: number;
 }): Promise<CancelPaymentResponse> => {
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   const settings = (await SettingsService.getOperationalSettings()) as Record<string, unknown>;
   const auth = normalizeCardGatewayAuthorization(settings.siteCardAuthorization);
   if (!auth) {
@@ -447,6 +451,9 @@ const cancelEcommerceCardViaPagBank = async (params: {
   const apiBase = await resolveSiteCardApiBaseFromSettings();
   let chargeId = String(params.paymentTransactionId || '').trim();
   const orderProviderId = String(params.fiscalData.providerTransactionId || '').trim();
+  let orderId =
+    (orderProviderId.startsWith('ORDE_') ? orderProviderId : '') ||
+    (chargeId.startsWith('ORDE_') ? chargeId : '');
   let amountCents = Number.isFinite(Number(params.amount))
     ? Math.max(0, Math.round(Number(params.amount) * 100))
     : null;
@@ -470,6 +477,10 @@ const cancelEcommerceCardViaPagBank = async (params: {
         parsed = {};
       }
       const resolvedChargeId = String(parsed?.charges?.[0]?.id || '').trim();
+      const resolvedOrderId = String(parsed?.id || candidate || '').trim();
+      if (resolvedOrderId && resolvedOrderId.startsWith('ORDE_')) {
+        orderId = resolvedOrderId;
+      }
       if (resolvedChargeId) {
         chargeId = resolvedChargeId;
         if (!amountCents) {
@@ -507,6 +518,16 @@ const cancelEcommerceCardViaPagBank = async (params: {
   }
 
   const attempts: Array<{ url: string; body?: Record<string, unknown> }> = [];
+  if (orderId) {
+    if (amountCents && amountCents > 0) {
+      attempts.push({
+        url: `${apiBase}/orders/${encodeURIComponent(orderId)}/cancel`,
+        body: { amount: { value: amountCents } },
+      });
+    }
+    attempts.push({ url: `${apiBase}/orders/${encodeURIComponent(orderId)}/cancel` });
+  }
+
   if (chargeId) {
     if (amountCents && amountCents > 0) {
       attempts.push({
@@ -520,62 +541,74 @@ const cancelEcommerceCardViaPagBank = async (params: {
   if (attempts.length === 0) {
     return {
       success: false,
-      message: 'Sem referencia de charge (CHAR_*) no PagBank para estornar.',
+      message: 'Sem referencia valida ORDE_*/CHAR_* no PagBank para estornar.',
     };
   }
 
   let lastError = 'Falha ao estornar no PagBank.';
   for (const attempt of attempts) {
+    let retryable40008Count = 0;
     try {
-      const response = await fetch(attempt.url, {
-        method: 'POST',
-        headers: {
-          Authorization: authHeader,
-          'Content-Type': 'application/json',
-        },
-        body: attempt.body ? JSON.stringify(attempt.body) : undefined,
-      });
-      const raw = await response.text();
-      let parsed: any = {};
-      try {
-        parsed = raw ? JSON.parse(raw) : {};
-      } catch {
-        parsed = { raw };
-      }
+      while (retryable40008Count < 3) {
+        const response = await fetch(attempt.url, {
+          method: 'POST',
+          headers: {
+            Authorization: authHeader,
+            'Content-Type': 'application/json',
+          },
+          body: attempt.body ? JSON.stringify(attempt.body) : undefined,
+        });
+        const raw = await response.text();
+        let parsed: any = {};
+        try {
+          parsed = raw ? JSON.parse(raw) : {};
+        } catch {
+          parsed = { raw };
+        }
 
-      if (response.ok) {
-        const cancellationId = String(parsed?.id || parsed?.charge_id || chargeId || orderProviderId || '').trim() || undefined;
-        return {
-          success: true,
-          cancellationId,
-          message: 'Estorno de cartao confirmado no PagBank.',
-        };
-      }
+        if (response.ok) {
+          const cancellationId = String(parsed?.id || parsed?.charge_id || chargeId || orderProviderId || '').trim() || undefined;
+          return {
+            success: true,
+            cancellationId,
+            message: retryable40008Count > 0
+              ? 'Estorno de cartao confirmado no PagBank apos retentativa automatica.'
+              : 'Estorno de cartao confirmado no PagBank.',
+          };
+        }
 
-      const details =
-        (Array.isArray(parsed?.error_messages) && parsed.error_messages[0]?.description) ||
-        parsed?.message ||
-        raw ||
-        `HTTP ${response.status}`;
-      const text = String(details || '').toLowerCase();
-      if (
-        response.status === 409 &&
-        (text.includes('already') || text.includes('ja') || text.includes('já') || text.includes('cancel'))
-      ) {
-        return {
-          success: true,
-          cancellationId: chargeId || orderProviderId || undefined,
-          message: 'Estorno de cartao ja constava como cancelado no PagBank.',
-        };
+        const details =
+          (Array.isArray(parsed?.error_messages) && parsed.error_messages[0]?.description) ||
+          parsed?.message ||
+          raw ||
+          `HTTP ${response.status}`;
+        const text = String(details || '').toLowerCase();
+        if (
+          response.status === 409 &&
+          (text.includes('already') || text.includes('ja') || text.includes('já') || text.includes('cancel'))
+        ) {
+          return {
+            success: true,
+            cancellationId: chargeId || orderProviderId || undefined,
+            message: 'Estorno de cartao ja constava como cancelado no PagBank.',
+          };
+        }
+        if (response.status === 400 && isCardRefundRetryableError(details)) {
+          retryable40008Count += 1;
+          if (retryable40008Count >= 3) {
+            return {
+              success: false,
+              message:
+                'PagBank retornou indisponibilidade temporaria para estorno de cartao (40008) apos 3 tentativas automáticas. Tente novamente em instantes.',
+            };
+          }
+          await wait(1200 * retryable40008Count);
+          continue;
+        }
+
+        lastError = `PagBank cartao HTTP ${response.status}: ${String(details).slice(0, 350)} (authMode=bearer; ${authFp})`;
+        break;
       }
-      if (response.status === 400 && isCardRefundRetryableError(details)) {
-        return {
-          success: false,
-          message:
-            'PagBank retornou indisponibilidade temporaria para estorno de cartao (40008). Tente novamente em instantes.',
-        };
-      }
-      lastError = `PagBank cartao HTTP ${response.status}: ${String(details).slice(0, 350)} (authMode=bearer; ${authFp})`;
     } catch (error) {
       lastError = `Falha de comunicacao com PagBank: ${(error as Error).message}`;
     }

@@ -1,0 +1,39 @@
+﻿Assunto: API Order - Falha recorrente no estorno de cartão (40008)
+
+Olá, time PagBank (Alan).
+
+Estamos usando o fluxo indicado por vocês para estorno na API Order (cancelar pagamento) e seguimos com falha temporária recorrente durante o cancelamento.
+
+Ambiente:
+- Conta: AQUARIO DE UBATUBA (staff@aquariodeubatuba.com.br)
+- Endpoint base: https://api.pagseguro.com
+- Integração: API Orders (ORDE_*/CHAR_*)
+
+Ocorrências recentes:
+- Order interno: cmppha0yb0001zw1m4aumf4fo
+  ORDE: ORDE_AB7FD75C-8CC5-4F8B-BF48-71B5485C2E30
+  CHAR: CHAR_79E1D43E-51AF-4002-9718-C19F3AFFECB7
+  Valor: R$ 70,00
+  Refund status atual: 
+  Mensagem de refund: 
+  ---
+- Order interno: cmppfyyqz00013f171mgqjcj4
+  ORDE: ORDE_3A25182F-0C0E-41E0-A6CF-EA584DE9FD6B
+  CHAR: CHAR_17380DF6-BC16-4E9C-8B48-E0772CA402FB
+  Valor: R$ 35,00
+  Refund status atual: 
+  Mensagem de refund: 
+  ---
+
+Comportamento observado:
+- Cancelamento no sistema retorna conflito operacional porque o gateway responde indisponibilidade temporária para estorno (40008), mesmo após retentativas automáticas.
+- Precisamos confirmar se há regra adicional de janela/estado da charge/order para aceitar cancelamento nesses casos.
+
+Pedido de apoio:
+- Validar no lado PagBank os IDs ORDE/CHAR acima e informar o motivo específico da recusa do cancelamento.
+- Confirmar payload exato esperado para cancelamento nesses casos (com/sem amount.value) e eventual pré-condição de estado.
+
+Anexo técnico:
+- Segue pacote JSON com trilha de tentativas e auditoria local: pagbank-refund-support-packet-1779972749125.json
+
+Obrigado.

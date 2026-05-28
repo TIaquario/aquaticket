@@ -2663,7 +2663,10 @@ function App() {
               });
               if (pendingCashReceiptPrint?.text) {
                 const cashReceiptJob = pendingCashReceiptPrint;
+                let cashReceiptPrinted = false;
                 const printCashAfterFocus = () => {
+                  if (cashReceiptPrinted) return;
+                  cashReceiptPrinted = true;
                   printReceiptCopies(
                     cashReceiptJob.title,
                     cashReceiptJob.text,
@@ -2677,6 +2680,9 @@ function App() {
                 // Evita perder o segundo comprovante quando o timer dispara enquanto
                 // o dialogo de impressao do primeiro ainda esta aberto.
                 window.addEventListener('focus', printCashAfterFocus, { once: true });
+                // Fallback: alguns navegadores/driver nao disparam "focus" ao fechar o print dialog.
+                // Nesse caso, dispara automaticamente apos pequeno atraso.
+                window.setTimeout(printCashAfterFocus, 1200);
                 setPendingCashReceiptPrint(null);
               }
               setPendingReceiptPrint(null);
