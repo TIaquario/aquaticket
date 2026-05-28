@@ -26,6 +26,15 @@ type PublicCardData = {
   cvv: string;
 };
 
+type Card3dsData = {
+  cavv: string;
+  eci: string;
+  xid: string;
+  version: string;
+  dstrans_id: string;
+  status: string;
+};
+
 type CardBrand = 'VISA' | 'MASTERCARD' | 'ELO' | 'AMEX' | 'HIPERCARD' | 'DESCONHECIDA';
 
 const detectCardBrand = (digits: string): CardBrand => {
@@ -115,6 +124,14 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
     expiryMonth: '',
     expiryYear: '',
     cvv: '',
+  });
+  const [card3dsData, setCard3dsData] = useState<Card3dsData>({
+    cavv: '',
+    eci: '',
+    xid: '',
+    version: '',
+    dstrans_id: '',
+    status: '',
   });
   const cardNumberDigits = cardData.number.replace(/\D/g, '');
   const detectedBrand = detectCardBrand(cardNumberDigits);
@@ -227,6 +244,19 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
       if (documentDigits.length !== 11 && documentDigits.length !== 14) {
         return 'Informe CPF/CNPJ valido para pagamento com cartao.';
       }
+      if (paymentMethod === 'DEBIT') {
+        if (!debit3dsEnabled) return 'Debito indisponivel sem 3DS habilitado.';
+        const missing3dsFields = [
+          !card3dsData.cavv.trim() ? 'cavv' : '',
+          !card3dsData.eci.trim() ? 'eci' : '',
+          !card3dsData.xid.trim() ? 'xid' : '',
+          !card3dsData.version.trim() ? 'version' : '',
+          !card3dsData.dstrans_id.trim() ? 'dstrans_id' : '',
+        ].filter(Boolean);
+        if (missing3dsFields.length) {
+          return `Preencha os campos 3DS do débito: ${missing3dsFields.join(', ')}.`;
+        }
+      }
     }
     return null;
   };
@@ -261,6 +291,17 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
                           expiryMonth: cardData.expiryMonth.replace(/\D/g, ''),
                           expiryYear: cardData.expiryYear.replace(/\D/g, ''),
                           cvv: cardData.cvv.replace(/\D/g, ''),
+                        }
+                      : undefined,
+                  card3dsData:
+                    paymentMethod === 'DEBIT'
+                      ? {
+                          cavv: card3dsData.cavv.trim(),
+                          eci: card3dsData.eci.trim(),
+                          xid: card3dsData.xid.trim(),
+                          version: card3dsData.version.trim(),
+                          dstrans_id: card3dsData.dstrans_id.trim(),
+                          status: card3dsData.status.trim(),
                         }
                       : undefined,
         },
@@ -536,6 +577,57 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
                       inputMode="numeric"
                       className="sm:col-span-2 rounded-lg border border-cyan-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-cyan-500"
                     />
+                    {paymentMethod === 'DEBIT' && debit3dsEnabled && (
+                      <>
+                        <div className="sm:col-span-2 mt-1 rounded-lg border border-cyan-300/60 bg-cyan-50 px-3 py-2">
+                          <p className="text-xs font-semibold uppercase tracking-wide text-cyan-900">
+                            Autenticação 3DS (débito)
+                          </p>
+                        </div>
+                        <input
+                          type="text"
+                          value={card3dsData.cavv}
+                          onChange={(e) => setCard3dsData((prev) => ({ ...prev, cavv: e.target.value }))}
+                          placeholder="cavv"
+                          className="rounded-lg border border-cyan-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-cyan-500"
+                        />
+                        <input
+                          type="text"
+                          value={card3dsData.eci}
+                          onChange={(e) => setCard3dsData((prev) => ({ ...prev, eci: e.target.value }))}
+                          placeholder="eci"
+                          className="rounded-lg border border-cyan-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-cyan-500"
+                        />
+                        <input
+                          type="text"
+                          value={card3dsData.xid}
+                          onChange={(e) => setCard3dsData((prev) => ({ ...prev, xid: e.target.value }))}
+                          placeholder="xid"
+                          className="rounded-lg border border-cyan-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-cyan-500"
+                        />
+                        <input
+                          type="text"
+                          value={card3dsData.version}
+                          onChange={(e) => setCard3dsData((prev) => ({ ...prev, version: e.target.value }))}
+                          placeholder="version (ex.: 2.2.0)"
+                          className="rounded-lg border border-cyan-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-cyan-500"
+                        />
+                        <input
+                          type="text"
+                          value={card3dsData.dstrans_id}
+                          onChange={(e) => setCard3dsData((prev) => ({ ...prev, dstrans_id: e.target.value }))}
+                          placeholder="dstrans_id"
+                          className="sm:col-span-2 rounded-lg border border-cyan-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-cyan-500"
+                        />
+                        <input
+                          type="text"
+                          value={card3dsData.status}
+                          onChange={(e) => setCard3dsData((prev) => ({ ...prev, status: e.target.value }))}
+                          placeholder="status (opcional)"
+                          className="sm:col-span-2 rounded-lg border border-cyan-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-cyan-500"
+                        />
+                      </>
+                    )}
                   </div>
                 )}
                 {!hasAnyMethodEnabled && (

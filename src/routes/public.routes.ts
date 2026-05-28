@@ -469,6 +469,8 @@ export async function publicRoutes(server: FastifyInstance) {
       eci?: string;
       xid?: string;
       version?: string;
+      dstrans_id?: string;
+      status?: string;
     };
   }) => {
     const apiBase = resolveSiteCardApiBase(params.cardConfig);
@@ -559,11 +561,13 @@ export async function publicRoutes(server: FastifyInstance) {
           type: paymentType,
           card: cardPayload,
           authentication_method: {
-            type: 'INAPP',
+            type: 'THREEDS',
             ...(params.card3dsData?.cavv ? { cavv: params.card3dsData.cavv } : {}),
             ...(params.card3dsData?.eci ? { eci: params.card3dsData.eci } : {}),
             ...(params.card3dsData?.xid ? { xid: params.card3dsData.xid } : {}),
             ...(params.card3dsData?.version ? { version: params.card3dsData.version } : {}),
+            ...(params.card3dsData?.dstrans_id ? { dstrans_id: params.card3dsData.dstrans_id } : {}),
+            ...(params.card3dsData?.status ? { status: params.card3dsData.status } : {}),
           },
         }
       : {
@@ -1278,6 +1282,8 @@ export async function publicRoutes(server: FastifyInstance) {
         eci?: string;
         xid?: string;
         version?: string;
+        dstrans_id?: string;
+        status?: string;
       };
       customerData?: {
         name: string;
@@ -1387,11 +1393,21 @@ export async function publicRoutes(server: FastifyInstance) {
             });
           }
           const cavv = String(card3dsData?.cavv || '').trim();
+          const dstransId = String(card3dsData?.dstrans_id || '').trim();
           const eci = String(card3dsData?.eci || '').trim();
-          if (!cavv || !eci) {
+          const xid = String(card3dsData?.xid || '').trim();
+          const version = String(card3dsData?.version || '').trim();
+          const missing3dsFields = [
+            !cavv ? 'cavv' : '',
+            !eci ? 'eci' : '',
+            !xid ? 'xid' : '',
+            !version ? 'version' : '',
+            !dstransId ? 'dstrans_id' : '',
+          ].filter(Boolean);
+          if (missing3dsFields.length) {
             return reply.status(400).send({
               error:
-                'Debito requer autenticacao 3DS completa (cavv/eci). Verifique integracao 3DS no checkout antes de habilitar DEBITO.',
+                `Debito requer autenticacao 3DS completa. Campos ausentes: ${missing3dsFields.join(', ')}.`,
             });
           }
         }
@@ -1541,6 +1557,8 @@ export async function publicRoutes(server: FastifyInstance) {
                   eci: String(card3dsData?.eci || '').trim(),
                   xid: String(card3dsData?.xid || '').trim() || undefined,
                   version: String(card3dsData?.version || '').trim() || undefined,
+                  dstrans_id: String(card3dsData?.dstrans_id || '').trim() || undefined,
+                  status: String(card3dsData?.status || '').trim() || undefined,
                 }
               : undefined,
         });
