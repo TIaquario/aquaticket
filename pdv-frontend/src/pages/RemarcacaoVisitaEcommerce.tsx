@@ -203,9 +203,10 @@ export function RemarcacaoVisitaEcommerce() {
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Remarcação de visita (E-commerce)</h1>
-        <p className="text-sm text-slate-600">Altere a data de visita escolhida no calendário para pedidos do site público.</p>
+      <div className="rounded-2xl border border-slate-200 bg-gradient-to-r from-slate-50 via-white to-cyan-50 p-4 shadow-sm sm:p-5">
+        <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-cyan-700">Operação • E-commerce</p>
+        <h1 className="mt-1 text-2xl font-bold text-slate-900">Remarcação de visita (E-commerce)</h1>
+        <p className="mt-2 text-sm text-slate-600">Altere a data de visita escolhida no calendário para pedidos do site público.</p>
       </div>
 
       <CenteredNotice notice={notice} />

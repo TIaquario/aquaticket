@@ -37,8 +37,9 @@ import { publicRoutes } from './routes/public.routes';
 import { settingsRoutes } from './routes/settings.routes';
 import { TicketPricingService } from './services/TicketPricingService';
 import { AuditTrailService } from './services/AuditTrailService';
-import { SettingsService } from './services/SettingsService';
-import { applyCliSitefOperationalSettings } from './services/payment/CliSitefService';
+import { SettingsService } from './services/SettingsService'; 
+import { NfseAdnClient } from './services/fiscal/NfseAdnClient';
+import { applyCliSitefOperationalSettings } from './services/payment/CliSitefService'; 
 import { applySmartTefOperationalSettings } from './services/payment/SmartTefProvider';
 import { applyPlugPagBridgeOperationalSettings } from './services/payment/PlugPagBridgeTefProvider';
 import type { PlugPagAndroidDeviceResultPayload } from './services/payment/PlugPagAndroidTefProvider';
@@ -423,6 +424,40 @@ const authFingerprint = (value: string): string => {
   return `auth=len:${raw.length}|${head}...${tail}`;
 };
 
+const pagbankE2eLogPath = path.join(process.cwd(), 'runtime', 'pagbank-homolog-end2end.jsonl');
+const redactSensitiveLogFields = (input: any): any => {
+  if (input === null || typeof input !== 'object') return input;
+  if (Array.isArray(input)) return input.map((item) => redactSensitiveLogFields(item));
+  const obj: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(input)) {
+    const lower = key.toLowerCase();
+    if (lower === 'authorization' && typeof value === 'string') {
+      obj[key] = `${value.slice(0, 16)}...`;
+      continue;
+    }
+    if (lower === 'security_code' || lower === 'cvv') {
+      obj[key] = '***';
+      continue;
+    }
+    if (lower === 'number' && typeof value === 'string') {
+      const digits = value.replace(/\D/g, '');
+      obj[key] = digits.length >= 4 ? `**** **** **** ${digits.slice(-4)}` : '****';
+      continue;
+    }
+    obj[key] = redactSensitiveLogFields(value);
+  }
+  return obj;
+};
+const appendPagbankE2eLog = (payload: Record<string, unknown>) => {
+  try {
+    fs.mkdirSync(path.dirname(pagbankE2eLogPath), { recursive: true });
+    const line = `${new Date().toISOString()} ${JSON.stringify(redactSensitiveLogFields(payload))}\n`;
+    fs.appendFileSync(pagbankE2eLogPath, line, 'utf8');
+  } catch {
+    // nao deve interromper operacao
+  }
+};
+
 const resolveSiteCardApiBaseFromSettings = async (): Promise<string> => {
   const settings = (await SettingsService.getOperationalSettings()) as Record<string, unknown>;
   const explicit = String(settings.siteCardApiBaseUrl || '').trim();
@@ -465,6 +500,15 @@ const cancelEcommerceCardViaPagBank = async (params: {
   const candidate = chargeId || orderProviderId;
   if ((!chargeId || chargeId.startsWith('ORDE_')) && candidate && candidate.startsWith('ORDE_')) {
     try {
+      const orderLookupUrl = `${apiBase}/orders/${encodeURIComponent(candidate)}`;
+      appendPagbankE2eLog({
+        tag: 'PAGBANK_E2E',
+        stage: 'refund.order_lookup.request',
+        orderRef: params.fiscalData?.orderId || null,
+        candidate,
+        method: 'GET',
+        url: orderLookupUrl,
+      });
       const orderResp = await fetch(`${apiBase}/orders/${encodeURIComponent(candidate)}`, {
         method: 'GET',
         headers: { Authorization: authHeader },
@@ -476,6 +520,15 @@ const cancelEcommerceCardViaPagBank = async (params: {
       } catch {
         parsed = {};
       }
+      appendPagbankE2eLog({
+        tag: 'PAGBANK_E2E',
+        stage: 'refund.order_lookup.response',
+        orderRef: params.fiscalData?.orderId || null,
+        candidate,
+        status: orderResp.status,
+        ok: orderResp.ok,
+        body: parsed,
+      });
       const resolvedChargeId = String(parsed?.charges?.[0]?.id || '').trim();
       const resolvedOrderId = String(parsed?.id || candidate || '').trim();
       if (resolvedOrderId && resolvedOrderId.startsWith('ORDE_')) {
@@ -497,6 +550,15 @@ const cancelEcommerceCardViaPagBank = async (params: {
 
   if (chargeId && (!amountCents || amountCents <= 0)) {
     try {
+      const chargeLookupUrl = `${apiBase}/charges/${encodeURIComponent(chargeId)}`;
+      appendPagbankE2eLog({
+        tag: 'PAGBANK_E2E',
+        stage: 'refund.charge_lookup.request',
+        orderRef: params.fiscalData?.orderId || null,
+        chargeId,
+        method: 'GET',
+        url: chargeLookupUrl,
+      });
       const chargeResp = await fetch(`${apiBase}/charges/${encodeURIComponent(chargeId)}`, {
         method: 'GET',
         headers: { Authorization: authHeader },
@@ -508,6 +570,15 @@ const cancelEcommerceCardViaPagBank = async (params: {
       } catch {
         parsed = {};
       }
+      appendPagbankE2eLog({
+        tag: 'PAGBANK_E2E',
+        stage: 'refund.charge_lookup.response',
+        orderRef: params.fiscalData?.orderId || null,
+        chargeId,
+        status: chargeResp.status,
+        ok: chargeResp.ok,
+        body: parsed,
+      });
       const fromChargeAmount = Number(parsed?.amount?.value);
       if (Number.isFinite(fromChargeAmount) && fromChargeAmount > 0) {
         amountCents = Math.round(fromChargeAmount);
@@ -550,6 +621,16 @@ const cancelEcommerceCardViaPagBank = async (params: {
     let retryable40008Count = 0;
     try {
       while (retryable40008Count < 3) {
+        appendPagbankE2eLog({
+          tag: 'PAGBANK_E2E',
+          stage: 'refund.cancel.request',
+          orderRef: params.fiscalData?.orderId || null,
+          paymentTransactionId: params.paymentTransactionId,
+          method: 'POST',
+          url: attempt.url,
+          body: attempt.body || null,
+          attempt: retryable40008Count + 1,
+        });
         const response = await fetch(attempt.url, {
           method: 'POST',
           headers: {
@@ -565,6 +646,17 @@ const cancelEcommerceCardViaPagBank = async (params: {
         } catch {
           parsed = { raw };
         }
+        appendPagbankE2eLog({
+          tag: 'PAGBANK_E2E',
+          stage: 'refund.cancel.response',
+          orderRef: params.fiscalData?.orderId || null,
+          paymentTransactionId: params.paymentTransactionId,
+          status: response.status,
+          ok: response.ok,
+          url: attempt.url,
+          attempt: retryable40008Count + 1,
+          body: parsed,
+        });
 
         if (response.ok) {
           const cancellationId = String(parsed?.id || parsed?.charge_id || chargeId || orderProviderId || '').trim() || undefined;
@@ -2308,8 +2400,8 @@ server.get('/pdv/status', { preHandler: [authenticateToken, requireCashier] }, a
   }
 });
 
-// Endpoint para Log de Transmissão SEFAZ
-server.get('/fiscal/status', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+// Endpoint para Log de Transmissão SEFAZ 
+server.get('/fiscal/status', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => { 
   try {
     const movimentacoes = await prisma.movimentacaoFiscal.findMany({
       take: 50,
@@ -2351,11 +2443,174 @@ server.get('/fiscal/status', { preHandler: [authenticateToken, requireAdmin] }, 
   } catch (error) {
     server.log.error(error);
     return reply.status(500).send({ error: 'Falha ao buscar status fiscal.' });
+  } 
+}); 
+
+const buildNfseAdnClientFromSettings = async () => {
+  const settings = (await SettingsService.getOperationalSettings()) as Record<string, unknown>;
+  return new NfseAdnClient({
+    enabled: Boolean(settings.nfseEnabled),
+    environment: String(settings.nfseEnvironment || 'HOMOLOGACAO').toUpperCase() === 'PRODUCAO' ? 'PRODUCAO' : 'HOMOLOGACAO',
+    baseUrlHomolog: String(settings.nfseAdnBaseUrlHomolog || ''),
+    baseUrlProd: String(settings.nfseAdnBaseUrlProd || ''),
+    certPath: String(settings.nfseAdnCertPath || ''),
+    keyPath: String(settings.nfseAdnKeyPath || ''),
+    pfxPath: String(settings.nfseAdnPfxPath || ''),
+    pfxPassphrase: String(settings.nfseAdnPfxPassphrase || ''),
+    cnpjConsulta: String(settings.nfseAdnCnpjConsulta || ''),
+    timeoutMs: Number(settings.nfseAdnTimeoutMs || 15000),
+  });
+};
+
+// Teste de conectividade NFS-e (ADN distribuição) via mTLS
+server.post('/fiscal/nfse/adn/test', { preHandler: [authenticateToken, requireAdmin] }, async (_request, reply) => {
+  try {
+    const client = await buildNfseAdnClientFromSettings();
+    const response = await client.healthCheck();
+    return reply.status(200).send({
+      success: true,
+      status: response.status,
+      data: response.data,
+      message: 'Conectividade NFS-e ADN validada (mTLS ativo).',
+    });
+  } catch (error) {
+    return reply.status(400).send({
+      success: false,
+      error: (error as Error).message,
+    });
   }
 });
 
-// Endpoint para listar vendas pendentes de NFS-e
-server.get('/fiscal/pendentes-nfse', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
+// Consulta distribuição por NSU
+server.get<{ Params: { nsu: string }; Querystring: { cnpjConsulta?: string; lote?: string } }>(
+  '/fiscal/nfse/adn/dfe/:nsu',
+  { preHandler: [authenticateToken, requireAdmin] },
+  async (request, reply) => {
+    try {
+      const nsu = String(request.params.nsu || '').trim();
+      if (!/^\d+$/.test(nsu)) {
+        return reply.status(400).send({ error: 'NSU inválido. Use apenas números.' });
+      }
+      const client = await buildNfseAdnClientFromSettings();
+      const lote = String(request.query.lote || 'true').toLowerCase() !== 'false';
+      const response = await client.consultarPorNsu(nsu, request.query.cnpjConsulta, lote);
+      return reply.status(200).send({
+        success: true,
+        status: response.status,
+        data: response.data,
+      });
+    } catch (error) {
+      return reply.status(400).send({
+        success: false,
+        error: (error as Error).message,
+      });
+    }
+  }
+);
+
+// Consulta eventos por chave de acesso
+server.get<{ Params: { chaveAcesso: string } }>(
+  '/fiscal/nfse/adn/eventos/:chaveAcesso',
+  { preHandler: [authenticateToken, requireAdmin] },
+  async (request, reply) => {
+    try {
+      const chaveAcesso = String(request.params.chaveAcesso || '').trim();
+      if (!chaveAcesso) {
+        return reply.status(400).send({ error: 'Chave de acesso obrigatória.' });
+      }
+      const client = await buildNfseAdnClientFromSettings();
+      const response = await client.consultarEventos(chaveAcesso);
+      return reply.status(200).send({
+        success: true,
+        status: response.status,
+        data: response.data,
+      });
+    } catch (error) {
+      return reply.status(400).send({
+        success: false,
+        error: (error as Error).message,
+      });
+    }
+  }
+);
+
+// Emissao sincrona de NFS-e no Sistema Nacional (manual assistida via tela)
+server.post<{ Body: { payload: unknown; contentType?: string; movimentacaoIds?: string[] } }>(
+  '/fiscal/nfse/adn/emitir',
+  { preHandler: [authenticateToken, requireAdmin] },
+  async (request, reply) => {
+    try {
+      const payload = request.body?.payload;
+      const contentType = String(request.body?.contentType || 'application/json').trim() || 'application/json';
+      const movimentacaoIds = Array.isArray(request.body?.movimentacaoIds)
+        ? request.body.movimentacaoIds.map((id) => String(id || '').trim()).filter(Boolean)
+        : [];
+
+      if (payload === undefined || payload === null || (typeof payload === 'string' && !String(payload).trim())) {
+        return reply.status(400).send({ error: 'Payload da NFS-e obrigatorio.' });
+      }
+
+      const client = await buildNfseAdnClientFromSettings();
+      const response = await client.emitirNfse(payload, contentType);
+
+      if (movimentacaoIds.length > 0) {
+        const ok = response.status >= 200 && response.status < 300;
+        const resumido = typeof response.data === 'string' ? response.data.slice(0, 3000) : JSON.stringify(response.data).slice(0, 3000);
+        await prisma.movimentacaoFiscal.updateMany({
+          where: { id: { in: movimentacaoIds } },
+          data: {
+            status: ok ? 'ENVIADO' : 'FALHA',
+            xml: `SNNFSE:${ok ? 'SUCESSO' : 'ERRO'}|HTTP:${response.status}|${resumido}`,
+            errorLog: ok ? null : `Falha emissao NFS-e nacional. HTTP ${response.status}`,
+          },
+        });
+      }
+
+      return reply.status(200).send({
+        success: response.status >= 200 && response.status < 300,
+        status: response.status,
+        data: response.data,
+      });
+    } catch (error) {
+      return reply.status(400).send({ success: false, error: (error as Error).message });
+    }
+  },
+);
+
+server.get<{ Params: { chaveAcesso: string } }>(
+  '/fiscal/nfse/adn/nfse/:chaveAcesso',
+  { preHandler: [authenticateToken, requireAdmin] },
+  async (request, reply) => {
+    try {
+      const chaveAcesso = String(request.params.chaveAcesso || '').trim();
+      if (!chaveAcesso) return reply.status(400).send({ error: 'Chave de acesso obrigatoria.' });
+      const client = await buildNfseAdnClientFromSettings();
+      const response = await client.consultarNfsePorChave(chaveAcesso);
+      return reply.status(200).send({ success: true, status: response.status, data: response.data });
+    } catch (error) {
+      return reply.status(400).send({ success: false, error: (error as Error).message });
+    }
+  },
+);
+
+server.get<{ Params: { id: string } }>(
+  '/fiscal/nfse/adn/dps/:id',
+  { preHandler: [authenticateToken, requireAdmin] },
+  async (request, reply) => {
+    try {
+      const id = String(request.params.id || '').trim();
+      if (!id) return reply.status(400).send({ error: 'Identificador da DPS obrigatorio.' });
+      const client = await buildNfseAdnClientFromSettings();
+      const response = await client.consultarDpsPorId(id);
+      return reply.status(200).send({ success: true, status: response.status, data: response.data });
+    } catch (error) {
+      return reply.status(400).send({ success: false, error: (error as Error).message });
+    }
+  },
+);
+
+// Endpoint para listar vendas pendentes de NFS-e 
+server.get('/fiscal/pendentes-nfse', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => { 
   try {
     const vendasPendentes = await prisma.movimentacaoFiscal.findMany({
       where: {
@@ -2400,25 +2655,144 @@ server.get('/fiscal/pendentes-nfse', { preHandler: [authenticateToken, requireAd
     server.log.error(error);
     return reply.status(500).send({ error: 'Falha ao buscar vendas pendentes.' });
   }
-});
+}); 
 
-// Endpoint para marcar NFS-e como emitida
-server.post<{ Body: { movimentacaoId: string; numeroNfse: string } }>('/fiscal/marcar-nfse-emitida', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => {
-  try {
-    const { movimentacaoId, numeroNfse } = request.body;
-    
-    if (!movimentacaoId || !numeroNfse) {
-      return reply.status(400).send({ error: 'Dados inválidos.' });
-    }
-
-    await prisma.movimentacaoFiscal.update({
-      where: { id: movimentacaoId },
-      data: {
-        status: 'ENVIADO',
-        xml: `NFS-e: ${numeroNfse}`,
-        errorLog: null
+// Endpoint com dados completos para emissao manual da NFS-e
+server.get<{ Params: { movimentacaoId: string } }>(
+  '/fiscal/pendentes-nfse/:movimentacaoId/dados',
+  { preHandler: [authenticateToken, requireAdmin] },
+  async (request, reply) => {
+    try {
+      const movimentacaoId = String(request.params.movimentacaoId || '').trim();
+      if (!movimentacaoId) {
+        return reply.status(400).send({ error: 'movimentacaoId é obrigatório.' });
       }
-    });
+
+      const movimentacao = await prisma.movimentacaoFiscal.findUnique({
+        where: { id: movimentacaoId },
+        include: {
+          Order: {
+            include: {
+              CustomerOrder: {
+                include: {
+                  Customer: true,
+                },
+              },
+              OrderItem: {
+                include: {
+                  Ticket: true,
+                  Product: true,
+                  TicketInstance: true,
+                },
+              },
+              Transaction: true,
+            },
+          },
+        },
+      });
+
+      if (!movimentacao) {
+        return reply.status(404).send({ error: 'Movimentação fiscal não encontrada.' });
+      }
+
+      const order = movimentacao.Order;
+      const customerOrder = order.CustomerOrder;
+      const customer = customerOrder?.Customer;
+
+      const itens = order.OrderItem.map((item) => {
+        const descricao = item.Ticket?.name || item.Product?.name || 'Item';
+        const quantidade = Number(item.quantity || 0);
+        const valorUnitario = Number(item.price || 0);
+        const valorTotal = quantidade * valorUnitario;
+        return {
+          descricao,
+          quantidade,
+          valorUnitario,
+          valorTotal,
+          ticketId: item.ticketId || null,
+          productId: item.productId || null,
+          usosDisponiveis: Array.isArray(item.TicketInstance)
+            ? item.TicketInstance.reduce((acc, t) => acc + Math.max(0, (t.maxUses || 1) - (t.usedCount || 0)), 0)
+            : 0,
+        };
+      });
+
+      const pagamentos = order.Transaction.map((tx) => {
+        const fiscalData =
+          tx.fiscalData && typeof tx.fiscalData === 'object' && !Array.isArray(tx.fiscalData)
+            ? (tx.fiscalData as Record<string, unknown>)
+            : {};
+        return {
+          id: tx.id,
+          metodo: tx.paymentMethod,
+          valor: Number(tx.amount || 0),
+          status: tx.status,
+          transactionId: String(fiscalData.transactionId || fiscalData.paymentTransactionId || ''),
+          nsu: String(fiscalData.nsu || fiscalData.nsuHost || ''),
+          autorizacao: String(fiscalData.authorizationCode || fiscalData.authCode || ''),
+        };
+      });
+
+      return reply.status(200).send({
+        movimentacaoFiscal: {
+          id: movimentacao.id,
+          status: movimentacao.status,
+          createdAt: movimentacao.createdAt,
+          updatedAt: movimentacao.updatedAt,
+          errorLog: movimentacao.errorLog,
+        },
+        emissaoManualNfse: {
+          pedidoId: order.id,
+          dataVenda: order.createdAt,
+          statusPedido: order.status,
+          valorTotal: Number(order.total || 0),
+          cliente: {
+            nome: customer?.name || '',
+            email: customer?.email || '',
+            documento: customer?.document || '',
+            telefone: customer?.phone || '',
+          },
+          itens,
+          pagamentos,
+          observacoesSugeridas: [
+            'Emissão manual de NFS-e para venda de ingressos.',
+            `Pedido ${order.id} - total R$ ${Number(order.total || 0).toFixed(2)}.`,
+          ],
+        },
+      });
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({ error: 'Falha ao montar dados para emissão manual de NFS-e.' });
+    }
+  }
+);
+
+// Endpoint para marcar NFS-e como emitida 
+server.post<{ Body: { movimentacaoId: string; numeroNfse: string; chaveAcesso?: string; observacao?: string } }>('/fiscal/marcar-nfse-emitida', { preHandler: [authenticateToken, requireAdmin] }, async (request, reply) => { 
+  try { 
+    const { movimentacaoId, numeroNfse, chaveAcesso, observacao } = request.body; 
+     
+    if (!movimentacaoId || !numeroNfse) { 
+      return reply.status(400).send({ error: 'Dados inválidos.' }); 
+    } 
+
+    const registro = [
+      `NFS-e: ${String(numeroNfse).trim()}`,
+      chaveAcesso ? `Chave: ${String(chaveAcesso).trim()}` : null,
+      observacao ? `Obs: ${String(observacao).trim()}` : null,
+      `Registrado em: ${new Date().toISOString()}`,
+    ]
+      .filter(Boolean)
+      .join(' | ');
+
+    await prisma.movimentacaoFiscal.update({ 
+      where: { id: movimentacaoId }, 
+      data: { 
+        status: 'ENVIADO', 
+        xml: registro, 
+        errorLog: null 
+      } 
+    }); 
 
     return reply.status(200).send({ success: true, message: 'NFS-e registrada com sucesso.' });
   } catch (error) {
@@ -3814,6 +4188,59 @@ server.post('/orders/:id/refund/retry', { preHandler: [authenticateToken, requir
     return reply.status(400).send({ error: (error as Error).message });
   }
 });
+
+// Endpoint para marcar NFS-e emitida em lote (selecao manual de vendas)
+server.post<{ Body: { movimentacaoIds: string[]; numeroNfse: string; chaveAcesso?: string; observacao?: string } }>(
+  '/fiscal/marcar-nfse-emitida-lote',
+  { preHandler: [authenticateToken, requireAdmin] },
+  async (request, reply) => {
+    try {
+      const { movimentacaoIds, numeroNfse, chaveAcesso, observacao } = request.body;
+
+      const ids = Array.isArray(movimentacaoIds)
+        ? movimentacaoIds.map((id) => String(id || '').trim()).filter(Boolean)
+        : [];
+      const uniqueIds = Array.from(new Set(ids));
+
+      if (uniqueIds.length === 0 || !numeroNfse?.trim()) {
+        return reply.status(400).send({ error: 'Dados invalidos para emissao em lote.' });
+      }
+
+      const registro = [
+        `NFS-e: ${String(numeroNfse).trim()}`,
+        chaveAcesso ? `Chave: ${String(chaveAcesso).trim()}` : null,
+        observacao ? `Obs: ${String(observacao).trim()}` : null,
+        `Lote manual com ${uniqueIds.length} venda(s)`,
+        `Registrado em: ${new Date().toISOString()}`,
+      ]
+        .filter(Boolean)
+        .join(' | ');
+
+      const updateResult = await prisma.movimentacaoFiscal.updateMany({
+        where: { id: { in: uniqueIds } },
+        data: {
+          status: 'ENVIADO',
+          xml: registro,
+          errorLog: null,
+        },
+      });
+
+      const totalAtualizadas = Number(updateResult.count || 0);
+      const idsIgnoradas = uniqueIds.length > totalAtualizadas ? uniqueIds.length - totalAtualizadas : 0;
+
+      return reply.status(200).send({
+        success: true,
+        message: `NFS-e registrada para ${totalAtualizadas} venda(s).`,
+        totalSelecionadas: uniqueIds.length,
+        totalAtualizadas,
+        totalIgnoradas: idsIgnoradas,
+      });
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({ error: 'Falha ao registrar NFS-e em lote.' });
+    }
+  },
+);
 
 // POST /orders/:id/refund/manual-register - Registrar devolucao manual no banco (auditoria)
 server.post('/orders/:id/refund/manual-register', { preHandler: [authenticateToken, requireCashier] }, async (request, reply) => {

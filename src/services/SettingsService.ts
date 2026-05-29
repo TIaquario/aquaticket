@@ -98,6 +98,16 @@ interface OperationalSettingsInput {
     bradescoPixPfxPath?: string;
     bradescoPixPfxPassphrase?: string;
     bradescoPixTimeoutMs?: number;
+    nfseEnabled?: boolean;
+    nfseEnvironment?: 'HOMOLOGACAO' | 'PRODUCAO';
+    nfseAdnBaseUrlHomolog?: string;
+    nfseAdnBaseUrlProd?: string;
+    nfseAdnCertPath?: string;
+    nfseAdnKeyPath?: string;
+    nfseAdnPfxPath?: string;
+    nfseAdnPfxPassphrase?: string;
+    nfseAdnCnpjConsulta?: string;
+    nfseAdnTimeoutMs?: number;
     publicSiteBaseUrl?: string;
     publicApiBaseUrl?: string;
     oauthGoogleClientId?: string;
@@ -442,14 +452,54 @@ export class SettingsService {
       ALTER TABLE "OperationalSettings"
       ADD COLUMN IF NOT EXISTS bradesco_pix_pfx_passphrase TEXT NOT NULL DEFAULT ''
     `);
+    await prisma.$executeRawUnsafe(` 
+      ALTER TABLE "OperationalSettings" 
+      ADD COLUMN IF NOT EXISTS bradesco_pix_timeout_ms INTEGER NOT NULL DEFAULT 15000 
+    `); 
     await prisma.$executeRawUnsafe(`
       ALTER TABLE "OperationalSettings"
-      ADD COLUMN IF NOT EXISTS bradesco_pix_timeout_ms INTEGER NOT NULL DEFAULT 15000
+      ADD COLUMN IF NOT EXISTS nfse_enabled BOOLEAN NOT NULL DEFAULT false
     `);
     await prisma.$executeRawUnsafe(`
       ALTER TABLE "OperationalSettings"
-      ADD COLUMN IF NOT EXISTS public_site_base_url TEXT NOT NULL DEFAULT ''
+      ADD COLUMN IF NOT EXISTS nfse_environment TEXT NOT NULL DEFAULT 'HOMOLOGACAO'
     `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_adn_base_url_homolog TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_adn_base_url_prod TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_adn_cert_path TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_adn_key_path TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_adn_pfx_path TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_adn_pfx_passphrase TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_adn_cnpj_consulta TEXT NOT NULL DEFAULT ''
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_adn_timeout_ms INTEGER NOT NULL DEFAULT 15000
+    `);
+    await prisma.$executeRawUnsafe(` 
+      ALTER TABLE "OperationalSettings" 
+      ADD COLUMN IF NOT EXISTS public_site_base_url TEXT NOT NULL DEFAULT '' 
+    `); 
     await prisma.$executeRawUnsafe(`
       ALTER TABLE "OperationalSettings"
       ADD COLUMN IF NOT EXISTS public_api_base_url TEXT NOT NULL DEFAULT ''
@@ -763,7 +813,7 @@ export class SettingsService {
         FROM "OperationalSettings" WHERE id = $1 LIMIT 1`,
       settings.id
     );
-    const blocked = blockedRows[0] || {
+    const blocked = blockedRows[0] || { 
       blocked_dates_pdv: [],
       blocked_dates_site: [],
       pdv_payment_methods_enabled: ['PIX', 'DINHEIRO', 'CREDITO', 'DEBITO'],
@@ -826,11 +876,40 @@ export class SettingsService {
       site_card_enable_antifraud: false,
       site_card_require_brand_collection: false,
       site_card_enable_debit: false,
-      report_pdf_default_template: 'director',
+      report_pdf_default_template: 'director', 
+    }; 
+
+    const nfseRows = await prisma.$queryRawUnsafe<Array<{
+      nfse_enabled: unknown;
+      nfse_environment: unknown;
+      nfse_adn_base_url_homolog: unknown;
+      nfse_adn_base_url_prod: unknown;
+      nfse_adn_cert_path: unknown;
+      nfse_adn_key_path: unknown;
+      nfse_adn_pfx_path: unknown;
+      nfse_adn_pfx_passphrase: unknown;
+      nfse_adn_cnpj_consulta: unknown;
+      nfse_adn_timeout_ms: unknown;
+    }>>(
+      `SELECT nfse_enabled, nfse_environment, nfse_adn_base_url_homolog, nfse_adn_base_url_prod, nfse_adn_cert_path, nfse_adn_key_path, nfse_adn_pfx_path, nfse_adn_pfx_passphrase, nfse_adn_cnpj_consulta, nfse_adn_timeout_ms
+       FROM "OperationalSettings" WHERE id = $1 LIMIT 1`,
+      settings.id
+    );
+    const nfse = nfseRows[0] || {
+      nfse_enabled: false,
+      nfse_environment: 'HOMOLOGACAO',
+      nfse_adn_base_url_homolog: '',
+      nfse_adn_base_url_prod: '',
+      nfse_adn_cert_path: '',
+      nfse_adn_key_path: '',
+      nfse_adn_pfx_path: '',
+      nfse_adn_pfx_passphrase: '',
+      nfse_adn_cnpj_consulta: '',
+      nfse_adn_timeout_ms: 15000,
     };
 
-    return {
-      ...settings,
+    return { 
+      ...settings, 
       blockedDatesPdv: SettingsService.parsePgTextArray(blocked.blocked_dates_pdv),
       blockedDatesSite: SettingsService.parsePgTextArray(blocked.blocked_dates_site),
       pdvPaymentMethodsEnabled: SettingsService.parsePgTextArray(blocked.pdv_payment_methods_enabled),
@@ -896,10 +975,20 @@ export class SettingsService {
       siteCardRequireBrandCollection:
         blocked.site_card_require_brand_collection === true ||
         String(blocked.site_card_require_brand_collection).toLowerCase() === 'true',
-      siteCardEnableDebit: blocked.site_card_enable_debit === true || String(blocked.site_card_enable_debit).toLowerCase() === 'true',
-      reportPdfDefaultTemplate:
-        SettingsService.normalizeReportPdfDefaultTemplate(String(blocked.report_pdf_default_template || 'director')) ||
-        'director',
+      siteCardEnableDebit: blocked.site_card_enable_debit === true || String(blocked.site_card_enable_debit).toLowerCase() === 'true', 
+      nfseEnabled: nfse.nfse_enabled === true || String(nfse.nfse_enabled).toLowerCase() === 'true',
+      nfseEnvironment: String(nfse.nfse_environment || 'HOMOLOGACAO'),
+      nfseAdnBaseUrlHomolog: String(nfse.nfse_adn_base_url_homolog || ''),
+      nfseAdnBaseUrlProd: String(nfse.nfse_adn_base_url_prod || ''),
+      nfseAdnCertPath: String(nfse.nfse_adn_cert_path || ''),
+      nfseAdnKeyPath: String(nfse.nfse_adn_key_path || ''),
+      nfseAdnPfxPath: String(nfse.nfse_adn_pfx_path || ''),
+      nfseAdnPfxPassphrase: String(nfse.nfse_adn_pfx_passphrase || ''),
+      nfseAdnCnpjConsulta: String(nfse.nfse_adn_cnpj_consulta || ''),
+      nfseAdnTimeoutMs: Number(nfse.nfse_adn_timeout_ms || 15000),
+      reportPdfDefaultTemplate: 
+        SettingsService.normalizeReportPdfDefaultTemplate(String(blocked.report_pdf_default_template || 'director')) || 
+        'director', 
     };
   }
 
@@ -954,12 +1043,22 @@ export class SettingsService {
       bradescoPixScope: _bradescoPixScope,
       bradescoPixDevelopmentKey: _bradescoPixDevelopmentKey,
       bradescoPixCertPath: _bradescoPixCertPath,
-      bradescoPixKeyPath: _bradescoPixKeyPath,
-      bradescoPixPfxPath: _bradescoPixPfxPath,
-      bradescoPixPfxPassphrase: _bradescoPixPfxPassphrase,
-      bradescoPixTimeoutMs: _bradescoPixTimeoutMs,
-      publicSiteBaseUrl: _publicSiteBaseUrl,
-      publicApiBaseUrl: _publicApiBaseUrl,
+      bradescoPixKeyPath: _bradescoPixKeyPath, 
+      bradescoPixPfxPath: _bradescoPixPfxPath, 
+      bradescoPixPfxPassphrase: _bradescoPixPfxPassphrase, 
+      bradescoPixTimeoutMs: _bradescoPixTimeoutMs, 
+      nfseEnabled: _nfseEnabled,
+      nfseEnvironment: _nfseEnvironment,
+      nfseAdnBaseUrlHomolog: _nfseAdnBaseUrlHomolog,
+      nfseAdnBaseUrlProd: _nfseAdnBaseUrlProd,
+      nfseAdnCertPath: _nfseAdnCertPath,
+      nfseAdnKeyPath: _nfseAdnKeyPath,
+      nfseAdnPfxPath: _nfseAdnPfxPath,
+      nfseAdnPfxPassphrase: _nfseAdnPfxPassphrase,
+      nfseAdnCnpjConsulta: _nfseAdnCnpjConsulta,
+      nfseAdnTimeoutMs: _nfseAdnTimeoutMs,
+      publicSiteBaseUrl: _publicSiteBaseUrl, 
+      publicApiBaseUrl: _publicApiBaseUrl, 
       oauthGoogleClientId: _oauthGoogleClientId,
       oauthGoogleClientSecret: _oauthGoogleClientSecret,
       oauthFacebookClientId: _oauthFacebookClientId,
@@ -1046,12 +1145,28 @@ export class SettingsService {
     const normalizedBradescoPixCertPath = SettingsService.normalizeOptionalText(data.bradescoPixCertPath, 1024);
     const normalizedBradescoPixKeyPath = SettingsService.normalizeOptionalText(data.bradescoPixKeyPath, 1024);
     const normalizedBradescoPixPfxPath = SettingsService.normalizeOptionalText(data.bradescoPixPfxPath, 1024);
-    const normalizedBradescoPixPfxPassphrase = SettingsService.normalizeOptionalText(
-      data.bradescoPixPfxPassphrase,
-      1024
+    const normalizedBradescoPixPfxPassphrase = SettingsService.normalizeOptionalText( 
+      data.bradescoPixPfxPassphrase, 
+      1024 
+    ); 
+    const normalizedBradescoPixTimeoutMs = SettingsService.normalizeSmartTefTimeout(data.bradescoPixTimeoutMs); 
+    const normalizedNfseEnabled = data.nfseEnabled === undefined ? undefined : Boolean(data.nfseEnabled);
+    const normalizedNfseEnvironment = SettingsService.normalizeOptionalText(
+      String(data.nfseEnvironment || '').trim().toUpperCase() || 'HOMOLOGACAO',
+      32
     );
-    const normalizedBradescoPixTimeoutMs = SettingsService.normalizeSmartTefTimeout(data.bradescoPixTimeoutMs);
-    const normalizedPublicSiteBaseUrl = SettingsService.normalizeOptionalText(data.publicSiteBaseUrl, 1024);
+    const normalizedNfseAdnBaseUrlHomolog = SettingsService.normalizeOptionalText(data.nfseAdnBaseUrlHomolog, 1024);
+    const normalizedNfseAdnBaseUrlProd = SettingsService.normalizeOptionalText(data.nfseAdnBaseUrlProd, 1024);
+    const normalizedNfseAdnCertPath = SettingsService.normalizeOptionalText(data.nfseAdnCertPath, 1024);
+    const normalizedNfseAdnKeyPath = SettingsService.normalizeOptionalText(data.nfseAdnKeyPath, 1024);
+    const normalizedNfseAdnPfxPath = SettingsService.normalizeOptionalText(data.nfseAdnPfxPath, 1024);
+    const normalizedNfseAdnPfxPassphrase = SettingsService.normalizeOptionalText(data.nfseAdnPfxPassphrase, 1024);
+    const normalizedNfseAdnCnpjConsulta = SettingsService.normalizeOptionalText(
+      String(data.nfseAdnCnpjConsulta || '').replace(/\D/g, ''),
+      14
+    );
+    const normalizedNfseAdnTimeoutMs = SettingsService.normalizeSmartTefTimeout(data.nfseAdnTimeoutMs);
+    const normalizedPublicSiteBaseUrl = SettingsService.normalizeOptionalText(data.publicSiteBaseUrl, 1024); 
     const normalizedPublicApiBaseUrl = SettingsService.normalizeOptionalText(data.publicApiBaseUrl, 1024);
     const normalizedOauthGoogleClientId = SettingsService.normalizeOptionalText(data.oauthGoogleClientId, 512);
     const normalizedOauthGoogleClientSecret = SettingsService.normalizeOptionalText(
@@ -1214,8 +1329,8 @@ export class SettingsService {
       );
     }
 
-    await prisma.$executeRawUnsafe(
-      `UPDATE "OperationalSettings"
+    await prisma.$executeRawUnsafe( 
+      `UPDATE "OperationalSettings" 
        SET pix_mode = $1::text,
            pix_provider = $2::text,
            pix_webhook_secret = $3::text,
@@ -1292,10 +1407,36 @@ export class SettingsService {
       normalizedSiteCardEnableAntifraud ?? false,
       normalizedSiteCardRequireBrandCollection ?? false,
       normalizedSiteCardEnableDebit ?? false,
-      normalizedReportPdfDefaultTemplate ?? 'director',
+      normalizedReportPdfDefaultTemplate ?? 'director', 
+      saved.id 
+    ); 
+
+    await prisma.$executeRawUnsafe(
+      `UPDATE "OperationalSettings"
+       SET nfse_enabled = $1::boolean,
+           nfse_environment = $2::text,
+           nfse_adn_base_url_homolog = $3::text,
+           nfse_adn_base_url_prod = $4::text,
+           nfse_adn_cert_path = $5::text,
+           nfse_adn_key_path = $6::text,
+           nfse_adn_pfx_path = $7::text,
+           nfse_adn_pfx_passphrase = $8::text,
+           nfse_adn_cnpj_consulta = $9::text,
+           nfse_adn_timeout_ms = $10::integer
+       WHERE id = $11`,
+      normalizedNfseEnabled ?? false,
+      normalizedNfseEnvironment ?? 'HOMOLOGACAO',
+      normalizedNfseAdnBaseUrlHomolog ?? '',
+      normalizedNfseAdnBaseUrlProd ?? '',
+      normalizedNfseAdnCertPath ?? '',
+      normalizedNfseAdnKeyPath ?? '',
+      normalizedNfseAdnPfxPath ?? '',
+      normalizedNfseAdnPfxPassphrase ?? '',
+      normalizedNfseAdnCnpjConsulta ?? '',
+      normalizedNfseAdnTimeoutMs ?? 15000,
       saved.id
     );
 
-    return await SettingsService.getOperationalSettings();
-  }
-}
+    return await SettingsService.getOperationalSettings(); 
+  } 
+} 

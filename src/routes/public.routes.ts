@@ -125,6 +125,40 @@ export async function publicRoutes(server: FastifyInstance) {
     }
   };
 
+  const pagbankE2eLogPath = path.join(process.cwd(), 'runtime', 'pagbank-homolog-end2end.jsonl');
+  const redactCardFields = (input: any): any => {
+    if (input === null || typeof input !== 'object') return input;
+    if (Array.isArray(input)) return input.map((item) => redactCardFields(item));
+    const obj: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(input)) {
+      const lower = key.toLowerCase();
+      if (lower === 'security_code' || lower === 'cvv') {
+        obj[key] = '***';
+        continue;
+      }
+      if (lower === 'number' && typeof value === 'string') {
+        const digits = value.replace(/\D/g, '');
+        obj[key] = digits.length >= 4 ? `**** **** **** ${digits.slice(-4)}` : '****';
+        continue;
+      }
+      if (lower === 'authorization' && typeof value === 'string') {
+        obj[key] = `${value.slice(0, 16)}...`;
+        continue;
+      }
+      obj[key] = redactCardFields(value);
+    }
+    return obj;
+  };
+  const appendPagBankE2eLog = (payload: Record<string, unknown>) => {
+    try {
+      fs.mkdirSync(path.dirname(pagbankE2eLogPath), { recursive: true });
+      const line = `${new Date().toISOString()} ${JSON.stringify(redactCardFields(payload))}\n`;
+      fs.appendFileSync(pagbankE2eLogPath, line, 'utf8');
+    } catch {
+      // nao deve quebrar fluxo de venda
+    }
+  };
+
   const cleanExpiredOauthStates = () => {
     const now = Date.now();
     for (const [key, value] of oauthStateStore.entries()) {
@@ -508,6 +542,15 @@ export async function publicRoutes(server: FastifyInstance) {
     let tokenizationFailedDetails = '';
     if (!isDebit) {
       try {
+        const tokenizationUrl = `${apiBase}/tokens/cards`;
+        appendPagBankE2eLog({
+          tag: 'PAGBANK_E2E',
+          stage: 'tokenization.request',
+          orderRef: params.orderId,
+          method: 'POST',
+          url: tokenizationUrl,
+          body: tokenizationPayload,
+        });
         const tokenResponse = await fetch(`${apiBase}/tokens/cards`, {
           method: 'POST',
           headers: {
@@ -523,6 +566,14 @@ export async function publicRoutes(server: FastifyInstance) {
         } catch {
           tokenParsed = { raw: tokenRaw };
         }
+        appendPagBankE2eLog({
+          tag: 'PAGBANK_E2E',
+          stage: 'tokenization.response',
+          orderRef: params.orderId,
+          status: tokenResponse.status,
+          ok: tokenResponse.ok,
+          body: tokenParsed,
+        });
         if (!tokenResponse.ok) {
           tokenizationFailedStatus = tokenResponse.status;
           tokenizationFailedDetails =
@@ -604,6 +655,14 @@ export async function publicRoutes(server: FastifyInstance) {
       ],
     };
 
+    appendPagBankE2eLog({
+      tag: 'PAGBANK_E2E',
+      stage: 'order.request',
+      orderRef: params.orderId,
+      method: 'POST',
+      url: `${apiBase}/orders`,
+      body: payload,
+    });
     const response = await fetch(`${apiBase}/orders`, {
       method: 'POST',
       headers: {
@@ -619,6 +678,14 @@ export async function publicRoutes(server: FastifyInstance) {
     } catch {
       parsed = { raw };
     }
+    appendPagBankE2eLog({
+      tag: 'PAGBANK_E2E',
+      stage: 'order.response',
+      orderRef: params.orderId,
+      status: response.status,
+      ok: response.ok,
+      body: parsed,
+    });
     if (!response.ok) {
       const firstError =
         Array.isArray(parsed?.error_messages) && parsed.error_messages.length > 0

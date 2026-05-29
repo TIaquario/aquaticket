@@ -36,6 +36,7 @@ const EstornosVendas = React.lazy(() => import('./pages/EstornosVendas.tsx').the
 const VisitantesTempoReal = React.lazy(() => import('./pages/VisitantesTempoReal.tsx').then((m) => ({ default: m.VisitantesTempoReal })))
 const AgendamentosRetaguarda = React.lazy(() => import('./pages/AgendamentosRetaguarda.tsx').then((m) => ({ default: m.AgendamentosRetaguarda })))
 const RemarcacaoVisitaEcommerce = React.lazy(() => import('./pages/RemarcacaoVisitaEcommerce.tsx').then((m) => ({ default: m.RemarcacaoVisitaEcommerce })))
+const NfseEmissaoManual = React.lazy(() => import('./pages/NfseEmissaoManual.tsx').then((m) => ({ default: m.NfseEmissaoManual })))
 const CustomerConfirmationScreen = React.lazy(() => import('./pages/CustomerConfirmationScreen.tsx').then((m) => ({ default: m.CustomerConfirmationScreen })))
 const RelatorioDiarioAnexo = React.lazy(() => import('./pages/RelatorioDiarioAnexo.tsx').then((m) => ({ default: m.RelatorioDiarioAnexo })))
 
@@ -309,6 +310,14 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
               element={
                 <ProtectedRoute allowedRoles={['ADMIN']}>
                   <Layout>{withSuspense(<RemarcacaoVisitaEcommerce />)}</Layout>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/operacao/nfse-manual"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN']}>
+                  <Layout>{withSuspense(<NfseEmissaoManual />)}</Layout>
                 </ProtectedRoute>
               }
             />

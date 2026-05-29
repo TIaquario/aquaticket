@@ -429,11 +429,12 @@ export function RelatorioDiarioAnexo() {
   return (
     <div className="min-h-screen bg-slate-50">
       <div className="mx-auto w-full max-w-7xl space-y-5 p-4 md:p-6">
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="rounded-2xl border border-slate-200 bg-gradient-to-r from-slate-50 via-white to-cyan-50 p-4 shadow-sm sm:p-5">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
             <div>
-              <h1 className="text-xl font-bold text-slate-900">Painel executivo premium</h1>
-              <p className="text-sm text-slate-600">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-cyan-700">Inteligência • Relatórios</p>
+              <h1 className="mt-1 text-xl font-bold text-slate-900">Painel executivo premium</h1>
+              <p className="mt-2 text-sm text-slate-600">
                 Vendas, pagantes e visitantes com cálculo de combos por entradas totais.
               </p>
             </div>

@@ -50,6 +50,7 @@ const menuItems: MenuItem[] = [
       { path: '/', icon: 'pdv', label: 'PDV Bilheteria', roles: ['CASHIER', 'ADMIN'] },
       { path: '/operacao/agendamentos', icon: 'agendamentos', label: 'Agendamentos', roles: ['CASHIER', 'ADMIN'] },
       { path: '/operacao/remarcacoes', icon: 'agendamentos', label: 'Remarcação E-commerce', roles: ['ADMIN'] },
+      { path: '/operacao/nfse-manual', icon: 'relatorios', label: 'Emissão NFS-e', roles: ['ADMIN'] },
       { path: '/portaria', icon: 'gate', label: 'Portaria', roles: ['GATE', 'ADMIN'] },
       { path: '/fechamento-caixa', icon: 'caixa', label: 'Caixa', roles: ['CASHIER', 'ADMIN'] },
       { path: '/operacao/estornos', icon: 'estornos', label: 'Estornos', roles: ['CASHIER', 'ADMIN'] },

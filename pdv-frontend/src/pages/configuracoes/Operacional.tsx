@@ -239,9 +239,10 @@ export function Operacional() {
 
   return (
     <div className="p-3 sm:p-4 md:p-6 space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-gray-800">Configurações Operacionais</h1>
-        <p className="text-sm text-gray-500 mt-1">
+      <div className="rounded-2xl border border-slate-200 bg-gradient-to-r from-slate-50 via-white to-cyan-50 p-4 shadow-sm sm:p-5">
+        <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-cyan-700">Configurações • Operação</p>
+        <h1 className="mt-1 text-2xl font-bold text-gray-800">Configurações Operacionais</h1>
+        <p className="mt-2 text-sm text-gray-600">
           Defina regras separadas para PDV e Site público, com pausa imediata de venda online.
         </p>
       </div>

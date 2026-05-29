@@ -962,8 +962,9 @@ function getTotalEntries(item: OrderItem) {
       <section className={`${card} space-y-4`}>
         <div className="flex flex-col gap-3 xl:flex-row xl:items-start xl:justify-between">
           <div>
-            <h1 className="text-2xl font-bold text-slate-900">Estornos e Cancelamentos</h1>
-            <p className="text-sm text-slate-600">Acompanhe estornos totais e parciais com contexto operacional e trilha gerencial.</p>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-cyan-700">Operação • Financeiro</p>
+            <h1 className="mt-1 text-2xl font-bold text-slate-900">Estornos e Cancelamentos</h1>
+            <p className="mt-2 text-sm text-slate-600">Acompanhe estornos totais e parciais com contexto operacional e trilha gerencial.</p>
           </div>
           <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 2xl:w-auto 2xl:min-w-[860px]">
             <div>
