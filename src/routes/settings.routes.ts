@@ -516,6 +516,64 @@ export async function settingsRoutes(server: FastifyInstance) {
     }
   });
 
+  server.post('/api/settings/operational/nfse/certificate/upload', {
+    preHandler: [authenticateToken, requireAdmin],
+  }, async (request, reply) => {
+    try {
+      const reqAny = request as any;
+      if (typeof reqAny.file !== 'function') {
+        return reply.status(500).send({ error: 'Upload de arquivo nao habilitado no servidor' });
+      }
+
+      const kindRaw = String((request.query as any)?.kind || '').trim().toLowerCase();
+      const kind = kindRaw === 'pfx' || kindRaw === 'cert' || kindRaw === 'key' ? kindRaw : '';
+      if (!kind) {
+        return reply.status(400).send({ error: 'Parametro kind invalido. Use: pfx, cert ou key.' });
+      }
+
+      const upload = await reqAny.file({
+        limits: {
+          fileSize: 10 * 1024 * 1024,
+        },
+      });
+      if (!upload) {
+        return reply.status(400).send({ error: 'Arquivo nao enviado.' });
+      }
+
+      const originalName = String(upload.filename || '').trim();
+      const ext = path.extname(originalName).toLowerCase();
+      const allowedByKind: Record<string, string[]> = {
+        pfx: ['.pfx', '.p12'],
+        cert: ['.pem', '.crt', '.cer'],
+        key: ['.pem', '.key'],
+      };
+      const allowed = allowedByKind[kind] || [];
+      if (!allowed.includes(ext)) {
+        return reply.status(400).send({
+          error: `Extensao invalida para ${kind}. Permitidas: ${allowed.join(', ')}`,
+        });
+      }
+
+      const safeBase = path.basename(originalName, ext).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100) || 'certificado';
+      const targetDir = path.join(process.cwd(), 'uploads', 'nfse-certificates');
+      await fs.promises.mkdir(targetDir, { recursive: true });
+      const filename = `${Date.now()}_${kind}_${safeBase}${ext}`;
+      const targetPath = path.join(targetDir, filename);
+
+      await pipeline(upload.file, fs.createWriteStream(targetPath));
+
+      return reply.send({
+        success: true,
+        kind,
+        filename,
+        path: targetPath,
+      });
+    } catch (error) {
+      server.log.error(error);
+      return reply.status(500).send({ error: 'Erro ao fazer upload do certificado NFS-e', message: (error as Error).message });
+    }
+  });
+
   server.post('/api/settings/operational/pix/certificate/inspect', {
     preHandler: [authenticateToken, requireAdmin],
   }, async (_request, reply) => {

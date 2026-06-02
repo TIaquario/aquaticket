@@ -108,6 +108,10 @@ interface OperationalSettingsInput {
     nfseAdnPfxPassphrase?: string;
     nfseAdnCnpjConsulta?: string;
     nfseAdnTimeoutMs?: number;
+    nfseSerie?: string;
+    nfseProximoNumero?: number;
+    nfseProximoNumeroHomolog?: number;
+    nfseProximoNumeroProd?: number;
     publicSiteBaseUrl?: string;
     publicApiBaseUrl?: string;
     oauthGoogleClientId?: string;
@@ -495,6 +499,22 @@ export class SettingsService {
     await prisma.$executeRawUnsafe(`
       ALTER TABLE "OperationalSettings"
       ADD COLUMN IF NOT EXISTS nfse_adn_timeout_ms INTEGER NOT NULL DEFAULT 15000
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_serie TEXT NOT NULL DEFAULT '900'
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_proximo_numero BIGINT NOT NULL DEFAULT 1
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_proximo_numero_homolog BIGINT NOT NULL DEFAULT 1
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_proximo_numero_prod BIGINT NOT NULL DEFAULT 1
     `);
     await prisma.$executeRawUnsafe(` 
       ALTER TABLE "OperationalSettings" 
@@ -890,23 +910,42 @@ export class SettingsService {
       nfse_adn_pfx_passphrase: unknown;
       nfse_adn_cnpj_consulta: unknown;
       nfse_adn_timeout_ms: unknown;
+      nfse_serie: unknown;
+      nfse_proximo_numero: unknown;
+      nfse_proximo_numero_homolog: unknown;
+      nfse_proximo_numero_prod: unknown;
     }>>(
-      `SELECT nfse_enabled, nfse_environment, nfse_adn_base_url_homolog, nfse_adn_base_url_prod, nfse_adn_cert_path, nfse_adn_key_path, nfse_adn_pfx_path, nfse_adn_pfx_passphrase, nfse_adn_cnpj_consulta, nfse_adn_timeout_ms
+      `SELECT nfse_enabled, nfse_environment, nfse_adn_base_url_homolog, nfse_adn_base_url_prod, nfse_adn_cert_path, nfse_adn_key_path, nfse_adn_pfx_path, nfse_adn_pfx_passphrase, nfse_adn_cnpj_consulta, nfse_adn_timeout_ms, nfse_serie, nfse_proximo_numero, nfse_proximo_numero_homolog, nfse_proximo_numero_prod
        FROM "OperationalSettings" WHERE id = $1 LIMIT 1`,
       settings.id
     );
     const nfse = nfseRows[0] || {
       nfse_enabled: false,
       nfse_environment: 'HOMOLOGACAO',
-      nfse_adn_base_url_homolog: '',
-      nfse_adn_base_url_prod: '',
+      nfse_adn_base_url_homolog: 'https://adn.producaorestrita.nfse.gov.br',
+      nfse_adn_base_url_prod: 'https://adn.nfse.gov.br',
       nfse_adn_cert_path: '',
       nfse_adn_key_path: '',
       nfse_adn_pfx_path: '',
       nfse_adn_pfx_passphrase: '',
       nfse_adn_cnpj_consulta: '',
       nfse_adn_timeout_ms: 15000,
+      nfse_serie: '900',
+      nfse_proximo_numero: 1,
+      nfse_proximo_numero_homolog: 1,
+      nfse_proximo_numero_prod: 1,
     };
+    const nfseEnvironmentValue = String(nfse.nfse_environment || 'HOMOLOGACAO').toUpperCase();
+    const nfseProximoNumeroHomolog = Math.max(
+      1,
+      Number(nfse.nfse_proximo_numero_homolog || nfse.nfse_proximo_numero || 1)
+    );
+    const nfseProximoNumeroProd = Math.max(
+      1,
+      Number(nfse.nfse_proximo_numero_prod || nfse.nfse_proximo_numero || 1)
+    );
+    const nfseProximoNumeroCurrent =
+      nfseEnvironmentValue === 'PRODUCAO' ? nfseProximoNumeroProd : nfseProximoNumeroHomolog;
 
     return { 
       ...settings, 
@@ -986,6 +1025,10 @@ export class SettingsService {
       nfseAdnPfxPassphrase: String(nfse.nfse_adn_pfx_passphrase || ''),
       nfseAdnCnpjConsulta: String(nfse.nfse_adn_cnpj_consulta || ''),
       nfseAdnTimeoutMs: Number(nfse.nfse_adn_timeout_ms || 15000),
+      nfseSerie: String(nfse.nfse_serie || '900'),
+      nfseProximoNumero: nfseProximoNumeroCurrent,
+      nfseProximoNumeroHomolog,
+      nfseProximoNumeroProd,
       reportPdfDefaultTemplate: 
         SettingsService.normalizeReportPdfDefaultTemplate(String(blocked.report_pdf_default_template || 'director')) || 
         'director', 
@@ -1057,6 +1100,10 @@ export class SettingsService {
       nfseAdnPfxPassphrase: _nfseAdnPfxPassphrase,
       nfseAdnCnpjConsulta: _nfseAdnCnpjConsulta,
       nfseAdnTimeoutMs: _nfseAdnTimeoutMs,
+      nfseSerie: _nfseSerie,
+      nfseProximoNumero: _nfseProximoNumero,
+      nfseProximoNumeroHomolog: _nfseProximoNumeroHomolog,
+      nfseProximoNumeroProd: _nfseProximoNumeroProd,
       publicSiteBaseUrl: _publicSiteBaseUrl, 
       publicApiBaseUrl: _publicApiBaseUrl, 
       oauthGoogleClientId: _oauthGoogleClientId,
@@ -1166,6 +1213,31 @@ export class SettingsService {
       14
     );
     const normalizedNfseAdnTimeoutMs = SettingsService.normalizeSmartTefTimeout(data.nfseAdnTimeoutMs);
+    // Travamento de série por ambiente para reduzir erro operacional:
+    // Homologação = 900, Produção = 1.
+    const normalizedNfseSerie =
+      (normalizedNfseEnvironment ?? 'HOMOLOGACAO') === 'PRODUCAO' ? '1' : '900';
+    const normalizedNfseProximoNumero = Math.max(1, Math.floor(Number(data.nfseProximoNumero || 1) || 1));
+    const normalizedNfseProximoNumeroHomolog = Math.max(
+      1,
+      Math.floor(Number(data.nfseProximoNumeroHomolog || 1) || 1)
+    );
+    const normalizedNfseProximoNumeroProd = Math.max(
+      1,
+      Math.floor(Number(data.nfseProximoNumeroProd || 1) || 1)
+    );
+    const finalNfseProximoNumeroHomolog =
+      data.nfseProximoNumeroHomolog !== undefined
+        ? normalizedNfseProximoNumeroHomolog
+        : (normalizedNfseEnvironment ?? 'HOMOLOGACAO') === 'PRODUCAO'
+          ? normalizedNfseProximoNumeroHomolog
+          : normalizedNfseProximoNumero;
+    const finalNfseProximoNumeroProd =
+      data.nfseProximoNumeroProd !== undefined
+        ? normalizedNfseProximoNumeroProd
+        : (normalizedNfseEnvironment ?? 'HOMOLOGACAO') === 'PRODUCAO'
+          ? normalizedNfseProximoNumero
+          : normalizedNfseProximoNumeroProd;
     const normalizedPublicSiteBaseUrl = SettingsService.normalizeOptionalText(data.publicSiteBaseUrl, 1024); 
     const normalizedPublicApiBaseUrl = SettingsService.normalizeOptionalText(data.publicApiBaseUrl, 1024);
     const normalizedOauthGoogleClientId = SettingsService.normalizeOptionalText(data.oauthGoogleClientId, 512);
@@ -1422,8 +1494,12 @@ export class SettingsService {
            nfse_adn_pfx_path = $7::text,
            nfse_adn_pfx_passphrase = $8::text,
            nfse_adn_cnpj_consulta = $9::text,
-           nfse_adn_timeout_ms = $10::integer
-       WHERE id = $11`,
+           nfse_adn_timeout_ms = $10::integer,
+           nfse_serie = $11::text,
+           nfse_proximo_numero = $12::bigint,
+           nfse_proximo_numero_homolog = $13::bigint,
+           nfse_proximo_numero_prod = $14::bigint
+       WHERE id = $15`,
       normalizedNfseEnabled ?? false,
       normalizedNfseEnvironment ?? 'HOMOLOGACAO',
       normalizedNfseAdnBaseUrlHomolog ?? '',
@@ -1434,6 +1510,10 @@ export class SettingsService {
       normalizedNfseAdnPfxPassphrase ?? '',
       normalizedNfseAdnCnpjConsulta ?? '',
       normalizedNfseAdnTimeoutMs ?? 15000,
+      normalizedNfseSerie,
+      normalizedNfseProximoNumero,
+      finalNfseProximoNumeroHomolog,
+      finalNfseProximoNumeroProd,
       saved.id
     );
 

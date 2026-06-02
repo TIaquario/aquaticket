@@ -145,6 +145,10 @@ export async function publicRoutes(server: FastifyInstance) {
         obj[key] = `${value.slice(0, 16)}...`;
         continue;
       }
+      if (lower === 'encrypted' && typeof value === 'string') {
+        obj[key] = `${value.slice(0, 12)}...`;
+        continue;
+      }
       obj[key] = redactCardFields(value);
     }
     return obj;
@@ -493,10 +497,11 @@ export async function publicRoutes(server: FastifyInstance) {
     customerDocument?: string;
     cardData: {
       holderName: string;
-      number: string;
-      expiryMonth: string;
-      expiryYear: string;
-      cvv: string;
+      encryptedCard?: string;
+      number?: string;
+      expiryMonth?: string;
+      expiryYear?: string;
+      cvv?: string;
     };
     card3dsData?: {
       cavv?: string;
@@ -523,26 +528,32 @@ export async function publicRoutes(server: FastifyInstance) {
     const expYear = expYearRaw.length === 2 ? `20${expYearRaw}` : expYearRaw;
     const paymentType = params.paymentMethod === 'DEBIT' ? 'DEBIT_CARD' : 'CREDIT_CARD';
     const notificationBase = String(process.env.PUBLIC_API_BASE_URL || '').trim().replace(/\/+$/, '');
+    const encryptedCard = String(params.cardData.encryptedCard || '').trim();
 
     const cardNumber = onlyDigits(params.cardData.number);
     const cardExpMonth = String(params.cardData.expiryMonth || '').padStart(2, '0');
     const cardSecurityCode = onlyDigits(params.cardData.cvv);
 
-    const tokenizationPayload: Record<string, unknown> = {
-      number: cardNumber,
-      exp_month: cardExpMonth,
-      exp_year: expYear,
-      security_code: cardSecurityCode,
-      holder: { name: params.cardData.holderName },
-    };
-
     const isDebit = params.paymentMethod === 'DEBIT';
+    const isCredit = params.paymentMethod === 'CREDIT';
     let cardToken = '';
     let tokenizationFailedStatus: number | null = null;
     let tokenizationFailedDetails = '';
     if (!isDebit) {
       try {
         const tokenizationUrl = `${apiBase}/tokens/cards`;
+        if (isCredit && !encryptedCard) {
+          throw new Error('Dados de cartao criptografados ausentes para tokenizacao PagBank.');
+        }
+        const tokenizationPayload: Record<string, unknown> = encryptedCard
+          ? { encrypted: encryptedCard }
+          : {
+              number: cardNumber,
+              exp_month: cardExpMonth,
+              exp_year: expYear,
+              security_code: cardSecurityCode,
+              holder: { name: params.cardData.holderName },
+            };
         appendPagBankE2eLog({
           tag: 'PAGBANK_E2E',
           stage: 'tokenization.request',
@@ -589,6 +600,12 @@ export async function publicRoutes(server: FastifyInstance) {
       }
     }
 
+    if (isCredit && !cardToken) {
+      const details = String(tokenizationFailedDetails || 'token nao retornado').slice(0, 350);
+      const hint = tokenizationFailedStatus ? `HTTP ${tokenizationFailedStatus}` : 'sem status HTTP';
+      throw new Error(`PagBank tokenizacao do cartao falhou (${hint}): ${details}`);
+    }
+
     const cardPayload = isDebit
       ? {
           number: cardNumber,
@@ -597,15 +614,7 @@ export async function publicRoutes(server: FastifyInstance) {
           security_code: cardSecurityCode,
           holder: { name: params.cardData.holderName, tax_id: taxId || undefined },
         }
-      : cardToken
-      ? { id: cardToken, security_code: cardSecurityCode, holder: { name: params.cardData.holderName } }
-      : {
-          number: cardNumber,
-          exp_month: cardExpMonth,
-          exp_year: expYear,
-          security_code: cardSecurityCode,
-          holder: { name: params.cardData.holderName },
-        };
+      : { id: cardToken, security_code: cardSecurityCode, holder: { name: params.cardData.holderName } };
 
     const paymentMethodPayload: Record<string, unknown> = isDebit
       ? {
@@ -625,6 +634,7 @@ export async function publicRoutes(server: FastifyInstance) {
           type: paymentType,
           installments: 1,
           capture: true,
+          store: false,
           card: cardPayload,
         };
 
@@ -692,14 +702,17 @@ export async function publicRoutes(server: FastifyInstance) {
           ? parsed.error_messages[0]
           : null;
       const parsedRaw = parsed && Object.keys(parsed).length > 0 ? JSON.stringify(parsed).slice(0, 700) : '';
+      const code = firstError?.code ? String(firstError.code) : '';
+      const parameterName = firstError?.parameter_name ? String(firstError.parameter_name) : '';
+      const description = firstError?.description ? String(firstError.description) : '';
       const detailsBase =
-        firstError?.description ||
-        (firstError?.code && firstError?.parameter_name
-          ? `${String(firstError.code)} em ${String(firstError.parameter_name)}`
-          : firstError?.code) ||
-        parsed?.message ||
-        raw ||
-        `HTTP ${response.status}`;
+        [
+          description || parsed?.message || raw || `HTTP ${response.status}`,
+          code ? `[code:${code}]` : '',
+          parameterName ? `[campo:${parameterName}]` : '',
+        ]
+          .filter(Boolean)
+          .join(' ') || `HTTP ${response.status}`;
       const details =
         parsedRaw && !String(detailsBase).includes(parsedRaw)
           ? `${detailsBase} | payload: ${parsedRaw}`
@@ -790,6 +803,7 @@ export async function publicRoutes(server: FastifyInstance) {
         sitePaymentMethodsEnabled,
         dateConstraints,
         cardGatewayConfigured: cardConfig.configured,
+        cardGatewayPublicKey: cardConfig.encryptionKey || '',
         debit3dsEnabled,
       });
     } catch (error) {
@@ -801,6 +815,7 @@ export async function publicRoutes(server: FastifyInstance) {
         message: 'Nao foi possivel verificar disponibilidade de vendas online.',
         sitePaymentMethodsEnabled: ['PIX', 'CREDITO', 'DEBITO'],
         cardGatewayConfigured: false,
+        cardGatewayPublicKey: '',
         debit3dsEnabled: false,
         dateConstraints: {
           minDate: new Date().toISOString().slice(0, 10),
@@ -1339,6 +1354,7 @@ export async function publicRoutes(server: FastifyInstance) {
       visitDate?: string;
       cardData?: {
         holderName?: string;
+        encryptedCard?: string;
         number?: string;
         expiryMonth?: string;
         expiryYear?: string;
@@ -1480,25 +1496,35 @@ export async function publicRoutes(server: FastifyInstance) {
         }
 
         const holderName = String(cardData?.holderName || '').trim();
-        const number = String(cardData?.number || '').replace(/\D/g, '');
-        const expiryMonth = String(cardData?.expiryMonth || '').replace(/\D/g, '');
-        const expiryYear = String(cardData?.expiryYear || '').replace(/\D/g, '');
-        const cvv = String(cardData?.cvv || '').replace(/\D/g, '');
-        const month = Number(expiryMonth);
         if (!holderName || holderName.length < 3) {
           return reply.status(400).send({ error: 'Dados do cartao invalidos: nome do titular obrigatorio.' });
         }
-        if (number.length < 13 || number.length > 19) {
-          return reply.status(400).send({ error: 'Dados do cartao invalidos: numero de cartao invalido.' });
-        }
-        if (!expiryMonth || Number.isNaN(month) || month < 1 || month > 12) {
-          return reply.status(400).send({ error: 'Dados do cartao invalidos: mes de validade invalido.' });
-        }
-        if (expiryYear.length < 2 || expiryYear.length > 4) {
-          return reply.status(400).send({ error: 'Dados do cartao invalidos: ano de validade invalido.' });
-        }
-        if (cvv.length < 3 || cvv.length > 4) {
-          return reply.status(400).send({ error: 'Dados do cartao invalidos: CVV invalido.' });
+        if (normalizedForValidation === 'CREDITO') {
+          const encryptedCard = String(cardData?.encryptedCard || '').trim();
+          if (!encryptedCard) {
+            return reply.status(400).send({
+              error:
+                'Dados do cartao invalidos: cartao deve ser criptografado no navegador (SDK PagBank) antes do envio.',
+            });
+          }
+        } else {
+          const number = String(cardData?.number || '').replace(/\D/g, '');
+          const expiryMonth = String(cardData?.expiryMonth || '').replace(/\D/g, '');
+          const expiryYear = String(cardData?.expiryYear || '').replace(/\D/g, '');
+          const cvv = String(cardData?.cvv || '').replace(/\D/g, '');
+          const month = Number(expiryMonth);
+          if (number.length < 13 || number.length > 19) {
+            return reply.status(400).send({ error: 'Dados do cartao invalidos: numero de cartao invalido.' });
+          }
+          if (!expiryMonth || Number.isNaN(month) || month < 1 || month > 12) {
+            return reply.status(400).send({ error: 'Dados do cartao invalidos: mes de validade invalido.' });
+          }
+          if (expiryYear.length < 2 || expiryYear.length > 4) {
+            return reply.status(400).send({ error: 'Dados do cartao invalidos: ano de validade invalido.' });
+          }
+          if (cvv.length < 3 || cvv.length > 4) {
+            return reply.status(400).send({ error: 'Dados do cartao invalidos: CVV invalido.' });
+          }
         }
 
       }
@@ -1612,6 +1638,7 @@ export async function publicRoutes(server: FastifyInstance) {
           customerDocument: finalCustomerData.document,
           cardData: {
             holderName: String(cardData?.holderName || '').trim(),
+            encryptedCard: String(cardData?.encryptedCard || '').trim() || undefined,
             number: String(cardData?.number || '').replace(/\D/g, ''),
             expiryMonth: String(cardData?.expiryMonth || '').replace(/\D/g, ''),
             expiryYear: String(cardData?.expiryYear || '').replace(/\D/g, ''),

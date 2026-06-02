@@ -29,6 +29,7 @@ const Geral = React.lazy(() => import('./pages/configuracoes/Geral.tsx').then((m
 const Operacional = React.lazy(() => import('./pages/configuracoes/Operacional.tsx').then((m) => ({ default: m.Operacional })))
 const Ingressos = React.lazy(() => import('./pages/configuracoes/Ingressos.tsx').then((m) => ({ default: m.Ingressos })))
 const Pagamentos = React.lazy(() => import('./pages/configuracoes/Pagamentos.tsx').then((m) => ({ default: m.Pagamentos })))
+const Nfse = React.lazy(() => import('./pages/configuracoes/Nfse.tsx').then((m) => ({ default: m.Nfse })))
 const FinanceiroConciliacao = React.lazy(() => import('./pages/configuracoes/FinanceiroConciliacao.tsx').then((m) => ({ default: m.FinanceiroConciliacao })))
 const GestaoModulos = React.lazy(() => import('./pages/GestaoModulos.tsx').then((m) => ({ default: m.GestaoModulos })))
 const AuditoriaSistema = React.lazy(() => import('./pages/AuditoriaSistema.tsx').then((m) => ({ default: m.AuditoriaSistema })))
@@ -358,6 +359,14 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
               element={
                 <ProtectedRoute allowedRoles={['ADMIN']}>
                   <Layout>{withSuspense(<Pagamentos />)}</Layout>
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/configuracoes/nfse"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN']}>
+                  <Layout>{withSuspense(<Nfse />)}</Layout>
                 </ProtectedRoute>
               }
             />

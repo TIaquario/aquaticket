@@ -37,7 +37,8 @@ import { publicRoutes } from './routes/public.routes';
 import { settingsRoutes } from './routes/settings.routes';
 import { TicketPricingService } from './services/TicketPricingService';
 import { AuditTrailService } from './services/AuditTrailService';
-import { SettingsService } from './services/SettingsService'; 
+import { SettingsService } from './services/SettingsService';
+import zlib from 'zlib';
 import { NfseAdnClient } from './services/fiscal/NfseAdnClient';
 import { applyCliSitefOperationalSettings } from './services/payment/CliSitefService'; 
 import { applySmartTefOperationalSettings } from './services/payment/SmartTefProvider';
@@ -2462,21 +2463,77 @@ const buildNfseAdnClientFromSettings = async () => {
   });
 };
 
+const mapNfseMtlsErrorMessage = (rawMessage: string): string => {
+  const message = String(rawMessage || '').toLowerCase();
+  if (message.includes('mac verify failure')) {
+    return 'PFX inválido ou senha incorreta. Reenvie o arquivo PFX e confira a senha.';
+  }
+  if (
+    message.includes('bad decrypt')
+    || message.includes('pkcs12')
+    || message.includes('unsupported')
+  ) {
+    return 'Falha ao ler o PFX. Verifique o arquivo e a senha do certificado.';
+  }
+  if (message.includes('no such file') || message.includes('nao encontrado')) {
+    return 'Arquivo do certificado não encontrado. Verifique o caminho configurado.';
+  }
+  return rawMessage;
+};
+
+const mapNfseUpstreamHttpError = (status: number, data: unknown): string => {
+  const asText = typeof data === 'string' ? data : JSON.stringify(data || {});
+  if (status === 404) {
+    return `API NFS-e retornou 404 (rota não encontrada). Verifique a Base URL sem sufixos de /docs. Detalhe: ${asText.slice(0, 300)}`;
+  }
+  if (status === 401 || status === 403) {
+    return `API NFS-e recusou autenticação/autorização. Verifique certificado mTLS e permissões do contribuinte. Detalhe: ${asText.slice(0, 300)}`;
+  }
+  if (status >= 500) {
+    return 'API NFS-e indisponível no momento. Tente novamente em instantes.';
+  }
+  return `API NFS-e retornou erro HTTP ${status}: ${asText.slice(0, 400)}`;
+};
+
 // Teste de conectividade NFS-e (ADN distribuição) via mTLS
 server.post('/fiscal/nfse/adn/test', { preHandler: [authenticateToken, requireAdmin] }, async (_request, reply) => {
   try {
     const client = await buildNfseAdnClientFromSettings();
-    const response = await client.healthCheck();
+    const response = (await client.healthCheck()) as {
+      status: number;
+      data: unknown;
+      url?: string;
+      tried?: Array<{ url: string; status: number }>;
+    };
+    const httpOk = Number(response.status || 0) >= 200 && Number(response.status || 0) < 400;
+    const dataObj =
+      response.data && typeof response.data === 'object'
+        ? (response.data as { Erros?: Array<{ Codigo?: string }>; StatusProcessamento?: string })
+        : null;
+    const logicalOk =
+      dataObj?.StatusProcessamento === 'NENHUM_DOCUMENTO_LOCALIZADO' ||
+      Boolean(dataObj?.Erros?.some((err) => String(err?.Codigo || '').toUpperCase() === 'E2220'));
+    const ok = httpOk || logicalOk;
     return reply.status(200).send({
-      success: true,
+      success: ok,
       status: response.status,
       data: response.data,
-      message: 'Conectividade NFS-e ADN validada (mTLS ativo).',
+      testedUrl: response.url,
+      tried: response.tried || [],
+      message: ok
+        ? logicalOk
+          ? 'Conectividade NFS-e ADN validada (mTLS ativo). Sem documentos para o NSU informado (E2220).'
+          : 'Conectividade NFS-e ADN validada (mTLS ativo).'
+        : 'mTLS validado, mas a rota de distribuicao retornou erro. Revise a Base URL.',
     });
   } catch (error) {
+    const raw = (error as Error).message || 'Falha ao validar mTLS da NFS-e.';
+    const friendly = mapNfseMtlsErrorMessage(raw);
+    server.log.warn({ err: raw }, 'NFS-e mTLS test failed');
     return reply.status(400).send({
       success: false,
-      error: (error as Error).message,
+      error: friendly,
+      technicalError: raw,
     });
   }
 });
@@ -2500,9 +2557,13 @@ server.get<{ Params: { nsu: string }; Querystring: { cnpjConsulta?: string; lote
         data: response.data,
       });
     } catch (error) {
+      const raw = (error as Error).message || 'Falha ao consultar distribuição NFS-e.';
+      const friendly = mapNfseMtlsErrorMessage(raw);
+      server.log.warn({ err: raw }, 'NFS-e DFe query failed');
       return reply.status(400).send({
         success: false,
-        error: (error as Error).message,
+        error: friendly,
+        technicalError: raw,
       });
     }
   }
@@ -2526,9 +2587,13 @@ server.get<{ Params: { chaveAcesso: string } }>(
         data: response.data,
       });
     } catch (error) {
+      const raw = (error as Error).message || 'Falha ao consultar eventos da NFS-e.';
+      const friendly = mapNfseMtlsErrorMessage(raw);
+      server.log.warn({ err: raw }, 'NFS-e events query failed');
       return reply.status(400).send({
         success: false,
-        error: (error as Error).message,
+        error: friendly,
+        technicalError: raw,
       });
     }
   }
@@ -2550,8 +2615,49 @@ server.post<{ Body: { payload: unknown; contentType?: string; movimentacaoIds?: 
         return reply.status(400).send({ error: 'Payload da NFS-e obrigatorio.' });
       }
 
+      if (contentType.toLowerCase().includes('json') && typeof payload === 'object' && payload !== null) {
+        const obj = payload as Record<string, unknown>;
+        const hasInternalDps = Boolean(obj.dps && typeof obj.dps === 'object');
+        const hasAcceptedJsonField =
+          (typeof obj.dpsXmlGZipB64 === 'string' && obj.dpsXmlGZipB64.trim().length > 0)
+          || (typeof obj.pedidoRegistroEventoXmlGZipB64 === 'string' && obj.pedidoRegistroEventoXmlGZipB64.trim().length > 0);
+        if (!hasAcceptedJsonField && !hasInternalDps) {
+          return reply.status(400).send({
+            success: false,
+            error:
+              'Formato de emissão inválido para API Nacional. Envie JSON com dps (interno), dpsXmlGZipB64 ou XML bruto.',
+          });
+        }
+      }
+
       const client = await buildNfseAdnClientFromSettings();
-      const response = await client.emitirNfse(payload, contentType);
+      const response = (await client.emitirNfse(payload, contentType)) as {
+        status: number;
+        data: unknown;
+        url?: string;
+        tried?: Array<{ url: string; status: number }>;
+      };
+
+      if (response.status < 200 || response.status >= 300) {
+        const friendly = mapNfseUpstreamHttpError(response.status, response.data);
+        if (movimentacaoIds.length > 0) {
+          await prisma.movimentacaoFiscal.updateMany({
+            where: { id: { in: movimentacaoIds } },
+            data: {
+              status: 'FALHA',
+              errorLog: `${friendly} (HTTP ${response.status})`,
+            },
+          });
+        }
+        return reply.status(400).send({
+          success: false,
+          error: friendly,
+          upstreamStatus: response.status,
+          upstreamData: response.data,
+          testedUrl: response.url,
+          tried: response.tried || [],
+        });
+      }
 
       if (movimentacaoIds.length > 0) {
         const ok = response.status >= 200 && response.status < 300;
@@ -2570,9 +2676,40 @@ server.post<{ Body: { payload: unknown; contentType?: string; movimentacaoIds?: 
         success: response.status >= 200 && response.status < 300,
         status: response.status,
         data: response.data,
+        testedUrl: response.url,
+        tried: response.tried || [],
       });
     } catch (error) {
-      return reply.status(400).send({ success: false, error: (error as Error).message });
+      const raw = (error as Error).message || 'Falha ao emitir NFS-e.';
+      const friendly = mapNfseMtlsErrorMessage(raw);
+      server.log.warn({ err: raw }, 'NFS-e issue failed');
+      return reply.status(400).send({ success: false, error: friendly, technicalError: raw });
+    }
+  },
+);
+
+// Utilitário: converte XML DPS em JSON aceito pela API Nacional (dpsXmlGZipB64)
+server.post<{ Body: { xml?: string } }>(
+  '/fiscal/nfse/adn/encode-dps',
+  { preHandler: [authenticateToken, requireAdmin] },
+  async (request, reply) => {
+    try {
+      const xml = String(request.body?.xml || '').trim();
+      if (!xml) {
+        return reply.status(400).send({ success: false, error: 'XML da DPS é obrigatório.' });
+      }
+      if (!xml.startsWith('<')) {
+        return reply.status(400).send({ success: false, error: 'Conteúdo XML inválido.' });
+      }
+      const gz = zlib.gzipSync(Buffer.from(xml, 'utf-8'));
+      const dpsXmlGZipB64 = gz.toString('base64');
+      return reply.status(200).send({
+        success: true,
+        payload: { dpsXmlGZipB64 },
+      });
+    } catch (error) {
+      const raw = (error as Error).message || 'Falha ao converter XML da DPS.';
+      return reply.status(400).send({ success: false, error: raw });
     }
   },
 );
@@ -2588,7 +2725,10 @@ server.get<{ Params: { chaveAcesso: string } }>(
       const response = await client.consultarNfsePorChave(chaveAcesso);
       return reply.status(200).send({ success: true, status: response.status, data: response.data });
     } catch (error) {
-      return reply.status(400).send({ success: false, error: (error as Error).message });
+      const raw = (error as Error).message || 'Falha ao consultar NFS-e por chave.';
+      const friendly = mapNfseMtlsErrorMessage(raw);
+      server.log.warn({ err: raw }, 'NFS-e by key query failed');
+      return reply.status(400).send({ success: false, error: friendly, technicalError: raw });
     }
   },
 );
@@ -2604,7 +2744,70 @@ server.get<{ Params: { id: string } }>(
       const response = await client.consultarDpsPorId(id);
       return reply.status(200).send({ success: true, status: response.status, data: response.data });
     } catch (error) {
-      return reply.status(400).send({ success: false, error: (error as Error).message });
+      const raw = (error as Error).message || 'Falha ao consultar DPS.';
+      const friendly = mapNfseMtlsErrorMessage(raw);
+      server.log.warn({ err: raw }, 'NFS-e DPS query failed');
+      return reply.status(400).send({ success: false, error: friendly, technicalError: raw });
+    }
+  },
+);
+
+// Cancelamento oficial NFS-e (registro de evento na API Nacional)
+server.post<{ Body: { chaveAcesso: string; payload?: unknown; motivo?: string; contentType?: string } }>(
+  '/fiscal/nfse/adn/cancelar',
+  { preHandler: [authenticateToken, requireAdmin] },
+  async (request, reply) => {
+    try {
+      const chaveAcesso = String(request.body?.chaveAcesso || '').trim();
+      const payload = request.body?.payload;
+      const motivo = String(request.body?.motivo || '').trim();
+      const contentType = String(request.body?.contentType || 'application/json').trim() || 'application/json';
+
+      if (!chaveAcesso) {
+        return reply.status(400).send({ success: false, error: 'Chave de acesso obrigatória para cancelamento.' });
+      }
+      if (
+        (payload === undefined || payload === null || (typeof payload === 'string' && !String(payload).trim()))
+        && !motivo
+      ) {
+        return reply.status(400).send({ success: false, error: 'Informe o payload do evento ou ao menos o motivo para cancelamento automático.' });
+      }
+
+      const client = await buildNfseAdnClientFromSettings();
+      const eventoPayload = payload === undefined || payload === null || (typeof payload === 'string' && !String(payload).trim())
+        ? { motivo: motivo || 'Cancelamento operacional' }
+        : payload;
+      const response = (await client.registrarEvento(chaveAcesso, eventoPayload, contentType)) as {
+        status: number;
+        data: unknown;
+        url?: string;
+        tried?: Array<{ url: string; status: number }>;
+      };
+
+      if (response.status < 200 || response.status >= 300) {
+        const friendly = mapNfseUpstreamHttpError(response.status, response.data);
+        return reply.status(400).send({
+          success: false,
+          error: friendly,
+          upstreamStatus: response.status,
+          upstreamData: response.data,
+          testedUrl: response.url,
+          tried: response.tried || [],
+        });
+      }
+
+      return reply.status(200).send({
+        success: true,
+        status: response.status,
+        data: response.data,
+        testedUrl: response.url,
+        tried: response.tried || [],
+      });
+    } catch (error) {
+      const raw = (error as Error).message || 'Falha ao cancelar NFS-e no Sistema Nacional.';
+      const friendly = mapNfseMtlsErrorMessage(raw);
+      server.log.warn({ err: raw }, 'NFS-e cancel event failed');
+      return reply.status(400).send({ success: false, error: friendly, technicalError: raw });
     }
   },
 );
@@ -4611,6 +4814,10 @@ server.get('/caixa/status', { preHandler: [authenticateToken, requireCashier] },
 // GET /caixa/abertos/resumo - Resumo de caixas abertos para alertas de saída/logout
 server.get('/caixa/abertos/resumo', { preHandler: [authenticateToken] }, async (request, reply) => {
   try {
+    if (!request.user?.userId) {
+      return reply.status(401).send({ error: 'Nao autenticado.' });
+    }
+
     const caixasAbertos = await FechamentoCaixaService.getCaixasAbertosGlobais();
     return reply.status(200).send({
       openCount: caixasAbertos.length,
@@ -4620,7 +4827,13 @@ server.get('/caixa/abertos/resumo', { preHandler: [authenticateToken] }, async (
         userId: caixa.userId,
         operatorName: caixa.User?.name || 'Operador não identificado',
         operatorEmail: caixa.User?.email || '-',
-        openedAt: caixa.dataAbertura.toISOString(),
+        openedAt: (() => {
+          try {
+            return new Date(caixa.dataAbertura).toISOString();
+          } catch {
+            return null;
+          }
+        })(),
       })),
     });
   } catch (error) {

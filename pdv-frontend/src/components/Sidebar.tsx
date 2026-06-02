@@ -50,12 +50,22 @@ const menuItems: MenuItem[] = [
       { path: '/', icon: 'pdv', label: 'PDV Bilheteria', roles: ['CASHIER', 'ADMIN'] },
       { path: '/operacao/agendamentos', icon: 'agendamentos', label: 'Agendamentos', roles: ['CASHIER', 'ADMIN'] },
       { path: '/operacao/remarcacoes', icon: 'agendamentos', label: 'Remarcação E-commerce', roles: ['ADMIN'] },
-      { path: '/operacao/nfse-manual', icon: 'relatorios', label: 'Emissão NFS-e', roles: ['ADMIN'] },
       { path: '/portaria', icon: 'gate', label: 'Portaria', roles: ['GATE', 'ADMIN'] },
       { path: '/fechamento-caixa', icon: 'caixa', label: 'Caixa', roles: ['CASHIER', 'ADMIN'] },
       { path: '/operacao/estornos', icon: 'estornos', label: 'Estornos', roles: ['CASHIER', 'ADMIN'] },
       { path: '/operacao/catraca-leituras', icon: 'catraca', label: 'Leituras Catraca', roles: ['GATE', 'ADMIN'] },
       { path: '/operacao/catraca', icon: 'catraca', label: 'Comunicação Catraca', roles: ['GATE', 'ADMIN'] },
+    ],
+  },
+  {
+    path: '/menu/fiscal',
+    icon: 'relatorios',
+    label: 'Fiscal',
+    description: 'NFS-e e documentos fiscais',
+    roles: ['ADMIN'],
+    children: [
+      { path: '/operacao/nfse-manual', icon: 'relatorios', label: 'Emissão NFS-e', roles: ['ADMIN'] },
+      { path: '/configuracoes/nfse', icon: 'operacional', label: 'Configuração NFS-e', roles: ['ADMIN'] },
     ],
   },
   {
@@ -113,6 +123,7 @@ const menuItems: MenuItem[] = [
       { path: '/configuracoes/ingressos', icon: 'ingressos', label: 'Ingressos', roles: ['ADMIN'] },
       { path: '/gerenciar-ingressos', icon: 'ingressos', label: 'Gerenciar Ingressos', roles: ['ADMIN'] },
       { path: '/configuracoes/pagamentos', icon: 'pagamentos', label: 'Pagamentos', roles: ['ADMIN'] },
+      { path: '/configuracoes/nfse', icon: 'operacional', label: 'NFS-e', roles: ['ADMIN'] },
     ],
   },
 ];

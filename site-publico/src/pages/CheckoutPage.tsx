@@ -10,6 +10,25 @@ import { API_BASE_URL } from '../lib/apiBase';
 import { trackBeginCheckout } from '../lib/googleAds';
 import { BRAND_MEMORY_CHECKOUT, BRAND_MEMORY_SHORT } from '../lib/brandNarrative';
 
+declare global {
+  interface Window {
+    PagSeguro?: {
+      encryptCard?: (payload: {
+        publicKey: string;
+        holder: string;
+        number: string;
+        expMonth: string;
+        expYear: string;
+        securityCode: string;
+      }) => {
+        encryptedCard?: string;
+        hasErrors?: boolean;
+        errors?: Array<{ message?: string; code?: string }>;
+      };
+    };
+  }
+}
+
 interface CheckoutPageProps {
   cart: CartItem[];
   total: number;
@@ -37,6 +56,33 @@ type Card3dsData = {
 
 type CardBrand = 'VISA' | 'MASTERCARD' | 'ELO' | 'AMEX' | 'HIPERCARD' | 'DESCONHECIDA';
 
+const PAGBANK_SDK_URL =
+  import.meta.env.VITE_PAGBANK_SDK_URL ||
+  'https://assets.pagseguro.com.br/checkout-sdk-js/rc/dist/browser/pagseguro.min.js';
+
+const ensurePagBankSdk = async (): Promise<void> => {
+  if (window.PagSeguro?.encryptCard) return;
+  await new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>('script[data-pagbank-sdk="1"]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener('error', () => reject(new Error('Falha ao carregar SDK PagBank.')), { once: true });
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = PAGBANK_SDK_URL;
+    script.async = true;
+    script.defer = true;
+    script.dataset.pagbankSdk = '1';
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error('Falha ao carregar SDK PagBank.'));
+    document.head.appendChild(script);
+  });
+  if (!window.PagSeguro?.encryptCard) {
+    throw new Error('SDK PagBank carregou sem função de criptografia.');
+  }
+};
+
 const detectCardBrand = (digits: string): CardBrand => {
   if (!digits) return 'DESCONHECIDA';
   if (/^4/.test(digits)) return 'VISA';
@@ -53,7 +99,7 @@ const formatCardNumber = (value: string): string => {
 };
 
 const formatExpiry = (value: string): string => {
-  const digits = value.replace(/\D/g, '').slice(0, 4);
+  const digits = value.replace(/\D/g, '').slice(0, 6);
   if (digits.length <= 2) return digits;
   return `${digits.slice(0, 2)}/${digits.slice(2)}`;
 };
@@ -138,6 +184,7 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
   const { operationalStatus, loadingOperationalStatus } = usePublicOperationalStatus(visitDate);
   const publicTheme = getCurrentPublicTheme();
   const enabledMethods = operationalStatus.sitePaymentMethodsEnabled || ['PIX', 'CREDITO', 'DEBITO'];
+  const cardGatewayPublicKey = String(operationalStatus.cardGatewayPublicKey || '').trim();
   const debit3dsEnabled = !!operationalStatus.debit3dsEnabled;
   const showDebitOption = enabledMethods.includes('DEBITO') && debit3dsEnabled;
   const canPayPix = enabledMethods.includes('PIX');
@@ -223,19 +270,18 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
       if (!monthDigits || Number.isNaN(month) || month < 1 || month > 12) {
         return 'Mes de validade invalido.';
       }
-      if (yearDigits.length < 2 || yearDigits.length > 4) {
-        return 'Ano de validade invalido.';
+      if (yearDigits.length !== 4) {
+        return 'Ano de validade invalido. Use MM/AAAA (ex.: 12/2030).';
       }
       const now = new Date();
       const currentYear = now.getFullYear();
       const currentMonth = now.getMonth() + 1;
-      const normalizedYear =
-        yearDigits.length === 2 ? 2000 + Number(yearDigits) : Number(yearDigits);
+      const normalizedYear = Number(yearDigits);
       if (Number.isNaN(normalizedYear) || normalizedYear < currentYear || normalizedYear > currentYear + 30) {
-        return 'Ano de validade invalido. Use o formato MM/AA (ex.: 12/30).';
+        return 'Ano de validade invalido. Use o formato MM/AAAA (ex.: 12/2030).';
       }
       if (normalizedYear === currentYear && month < currentMonth) {
-        return 'Cartao vencido. Verifique a validade (MM/AA).';
+        return 'Cartao vencido. Verifique a validade (MM/AAAA).';
       }
       if (cvvDigits.length < 3 || cvvDigits.length > 4) {
         return 'CVV invalido.';
@@ -243,6 +289,9 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
       const documentDigits = customerDocument.replace(/\D/g, '');
       if (documentDigits.length !== 11 && documentDigits.length !== 14) {
         return 'Informe CPF/CNPJ valido para pagamento com cartao.';
+      }
+      if (paymentMethod === 'CREDIT' && !cardGatewayPublicKey) {
+        return 'Chave pública do PagBank não configurada. Verifique Pagamentos > Cartão (Site Público).';
       }
       if (paymentMethod === 'DEBIT') {
         if (!debit3dsEnabled) return 'Debito indisponivel sem 3DS habilitado.';
@@ -267,6 +316,31 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
     try {
       const API_KEY = import.meta.env.VITE_API_KEY;
       const token = localStorage.getItem('@AquaTicket:token');
+      let encryptedCardPayload: string | undefined;
+
+      if (paymentMethod === 'CREDIT') {
+        await ensurePagBankSdk();
+        const sdkExpYearRaw = cardData.expiryYear.replace(/\D/g, '');
+        const sdkExpYear = sdkExpYearRaw.length === 2 ? `20${sdkExpYearRaw}` : sdkExpYearRaw;
+        const sdkExpYearNumber = Number(sdkExpYear);
+        if (!Number.isFinite(sdkExpYearNumber) || sdkExpYearNumber < 1900 || sdkExpYearNumber > 2099) {
+          throw new Error('Ano de validade inválido para tokenização do cartão (use MM/AAAA).');
+        }
+        const encrypted = window.PagSeguro?.encryptCard?.({
+          publicKey: cardGatewayPublicKey,
+          holder: cardData.holderName.trim(),
+          number: cardNumberDigits,
+          expMonth: cardData.expiryMonth.replace(/\D/g, '').padStart(2, '0'),
+          expYear: sdkExpYear,
+          securityCode: cardData.cvv.replace(/\D/g, ''),
+        });
+
+        if (!encrypted || encrypted.hasErrors || !encrypted.encryptedCard) {
+          const firstError = encrypted?.errors?.[0]?.message || 'Não foi possível criptografar os dados do cartão.';
+          throw new Error(firstError);
+        }
+        encryptedCardPayload = encrypted.encryptedCard;
+      }
 
       const response = await axios.post(
         `${API_BASE_URL}/api/public/purchase`,
@@ -283,27 +357,31 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
             phone: String(customer?.phone || '').trim(),
             document: customerDocument.replace(/\D/g, ''),
           },
-                  cardData:
-                    paymentMethod === 'CREDIT' || paymentMethod === 'DEBIT'
-                      ? {
-                          holderName: cardData.holderName.trim(),
-                          number: cardNumberDigits,
-                          expiryMonth: cardData.expiryMonth.replace(/\D/g, ''),
-                          expiryYear: cardData.expiryYear.replace(/\D/g, ''),
-                          cvv: cardData.cvv.replace(/\D/g, ''),
-                        }
+          cardData:
+            paymentMethod === 'CREDIT' || paymentMethod === 'DEBIT'
+              ? {
+                  holderName: cardData.holderName.trim(),
+                  encryptedCard: paymentMethod === 'CREDIT' ? encryptedCardPayload : undefined,
+                  number: paymentMethod === 'DEBIT' ? cardNumberDigits : undefined,
+                  expiryMonth: paymentMethod === 'DEBIT' ? cardData.expiryMonth.replace(/\D/g, '') : undefined,
+                  expiryYear: paymentMethod === 'DEBIT' ? cardData.expiryYear.replace(/\D/g, '') : undefined,
+                  cvv:
+                    paymentMethod === 'DEBIT' || paymentMethod === 'CREDIT'
+                      ? cardData.cvv.replace(/\D/g, '')
                       : undefined,
-                  card3dsData:
-                    paymentMethod === 'DEBIT'
-                      ? {
-                          cavv: card3dsData.cavv.trim(),
-                          eci: card3dsData.eci.trim(),
-                          xid: card3dsData.xid.trim(),
-                          version: card3dsData.version.trim(),
-                          dstrans_id: card3dsData.dstrans_id.trim(),
-                          status: card3dsData.status.trim(),
-                        }
-                      : undefined,
+                }
+              : undefined,
+          card3dsData:
+            paymentMethod === 'DEBIT'
+              ? {
+                  cavv: card3dsData.cavv.trim(),
+                  eci: card3dsData.eci.trim(),
+                  xid: card3dsData.xid.trim(),
+                  version: card3dsData.version.trim(),
+                  dstrans_id: card3dsData.dstrans_id.trim(),
+                  status: card3dsData.status.trim(),
+                }
+              : undefined,
         },
         {
           headers: {
@@ -327,7 +405,12 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
         payload?.message ||
         (error as { message?: string })?.message ||
         'Falha desconhecida';
-      setUiNotice('Erro ao processar pedido: ' + apiError);
+      const normalized = String(apiError);
+      const friendly =
+        normalized.includes('invalid_parameter') && !normalized.includes('[campo:')
+          ? `${normalized} (verifique: nome no cartão, validade MM/AAAA, CVV e CPF do titular)`
+          : normalized;
+      setUiNotice('Erro ao processar pedido: ' + friendly);
     } finally {
       setLoading(false);
     }
@@ -547,10 +630,10 @@ export function CheckoutPage({ cart, total, clearCart, removeFromCart, visitDate
                         setCardData((prev) => ({
                           ...prev,
                           expiryMonth: digits.slice(0, 2),
-                          expiryYear: digits.slice(2, 4),
+                          expiryYear: digits.slice(2, 6),
                         }));
                       }}
-                      placeholder="Validade (MM/AA)"
+                      placeholder="Validade (MM/AAAA)"
                       inputMode="numeric"
                       autoComplete="cc-exp"
                       className="rounded-lg border border-cyan-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-cyan-500"
