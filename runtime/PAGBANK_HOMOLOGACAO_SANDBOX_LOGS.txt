@@ -1,0 +1,216 @@
+PAGBANK - LOGS DE HOMOLOGACAO (SANDBOX)
+Projeto: Ticket - Aquario de Ubatuba
+Data de geracao: 2026-05-28
+
+Observacoes gerais:
+- Ambiente utilizado: Sandbox.
+- Base URL: https://sandbox.api.pagseguro.com
+- Formato solicitado pela PagBank: Request + Response.
+- Todos os exemplos abaixo sao de teste em Sandbox para homologacao da integracao.
+- O meio PIX do projeto e integrado ao Bradesco (fora do escopo da API PagBank).
+
+ESCOPO DE HOMOLOGACAO ENVIADO NESTE ARQUIVO
+- Metodo PagBank homologado: CARTAO DE CREDITO (criacao/pagamento + estorno).
+- Metodo de debito no e-commerce: desativado no checkout nesta etapa.
+- PIX: fora do escopo PagBank neste projeto (integracao Bradesco).
+
+==================================================
+[LOG 1] CARTAO DE CREDITO - CRIAR E PAGAR PEDIDO (APROVADO)
+Referencia no Portal PagBank:
+- Log ID: 8c69295c-efa7-474f-b8ea-cc94c8deb9e5
+- Data/Hora: 2026-05-28T10:37:07.043-03:00
+Endpoint:
+- POST /orders
+URL completa:
+- https://sandbox.api.pagseguro.com/orders
+
+TRILHA ATE O CARD_ID (SOLICITADA PELA EQUIPE PAGBANK)
+1) Tokenizacao do cartao (backend do e-commerce):
+   - Endpoint: POST /tokens/cards
+   - URL: https://sandbox.api.pagseguro.com/tokens/cards
+   - Header: Authorization: Bearer <TOKEN_SANDBOX>
+   - Body enviado:
+     {
+       "number": "<numero_cartao_sem_espacos>",
+       "exp_month": "<MM>",
+       "exp_year": "<YYYY>",
+       "security_code": "<CVV>",
+       "holder": { "name": "<nome_titular>" }
+     }
+   - Resposta esperada:
+     {
+       "id": "CARD_..."
+     }
+2) Uso do CARD_ID retornado na criacao/pagamento do pedido:
+   - Endpoint: POST /orders
+   - Campo utilizado no payload:
+     charges[0].payment_method.card.id = "CARD_..."
+
+EVIDENCIA DIRETA DE USO DO CARD_ID
+- No request do LOG 1 abaixo:
+  charges[0].payment_method.card.id = "CARD_142022F6-22FA-45C3-B1F1-10765811B6FE"
+- Portanto, o CARD_ID acima e o token de cartao previamente obtido na etapa de tokenizacao.
+
+REQUEST
+
+Request
+{
+  "reference_id": "cmppjepra000fjfo0z1vcy70q",
+  "customer": {
+    "name": "ERICK JOSE SOUZA LIMA",
+    "email": "assisteq@gmail.com",
+    "tax_id": "72286202168",
+    "phones": [
+      {
+        "country": "55",
+        "area": "64",
+        "number": "984469604",
+        "type": "MOBILE"
+      }
+    ]
+  },
+  "items": [
+    {
+      "reference_id": "ORDER-cmppjepra000fjfo0z1vcy70q",
+      "name": "Ingressos Aquario de Ubatuba",
+      "quantity": 1,
+      "unit_amount": 7000
+    }
+  ],
+  "charges": [
+    {
+      "reference_id": "CHARGE-cmppjepra000fjfo0z1vcy70q",
+      "description": "Pagamento pedido cmppjepra000fjfo0z1vcy70q",
+      "amount": {
+        "value": 7000,
+        "currency": "BRL"
+      },
+      "payment_method": {
+        "type": "CREDIT_CARD",
+        "installments": 1,
+        "capture": true,
+        "card": {
+          "id": "CARD_142022F6-22FA-45C3-B1F1-10765811B6FE",
+          "security_code": "123",
+          "holder": {
+            "name": "PagBank"
+          }
+        }
+      },
+      "notification_urls": []
+    }
+  ]
+}
+
+RESPONSE
+{
+  "id": "ORDE_A3425F7E-71E5-4A27-B59C-CD98F64D6324",
+  "reference_id": "cmppjepra000fjfo0z1vcy70q",
+  "created_at": "2026-05-28T10:37:04.951-03:00",
+  "charges": [
+    {
+      "id": "CHAR_9186E43E-E4C8-4E4C-AAB1-075818DFA834",
+      "reference_id": "CHARGE-cmppjepra000fjfo0z1vcy70q",
+      "status": "PAID",
+      "paid_at": "2026-05-28T10:37:06.000-03:00",
+      "amount": {
+        "value": 7000,
+        "currency": "BRL",
+        "summary": {
+          "total": 7000,
+          "paid": 7000,
+          "refunded": 0
+        }
+      },
+      "payment_response": {
+        "code": "20000",
+        "message": "SUCESSO",
+        "reference": "032416400102",
+        "raw_data": {
+          "authorization_code": "145803",
+          "nsu": "032416400102",
+          "reason_code": "00"
+        }
+      },
+      "payment_method": {
+        "type": "CREDIT_CARD",
+        "installments": 1,
+        "capture": true
+      },
+      "links": [
+        {
+          "rel": "SELF",
+          "href": "https://sandbox.api.pagseguro.com/charges/CHAR_9186E43E-E4C8-4E4C-AAB1-075818DFA834",
+          "type": "GET"
+        },
+        {
+          "rel": "CHARGE.CANCEL",
+          "href": "https://sandbox.api.pagseguro.com/charges/CHAR_9186E43E-E4C8-4E4C-AAB1-075818DFA834/cancel",
+          "type": "POST"
+        }
+      ]
+    }
+  ],
+  "links": [
+    {
+      "rel": "SELF",
+      "href": "https://sandbox.api.pagseguro.com/orders/ORDE_A3425F7E-71E5-4A27-B59C-CD98F64D6324",
+      "type": "GET"
+    }
+  ]
+}
+
+==================================================
+[LOG 2] CARTAO DE CREDITO - CANCELAR/ESTORNAR COBRANCA (SANDBOX)
+Endpoint:
+- POST /charges/{charge_id}/cancel
+URL completa (exemplo):
+- https://sandbox.api.pagseguro.com/charges/CHAR_9186E43E-E4C8-4E4C-AAB1-075818DFA834/cancel
+
+REQUEST (modelo utilizado na integracao)
+{
+  "amount": {
+    "value": 7000
+  }
+}
+
+RESPONSE (esperado em caso de sucesso)
+{
+  "id": "CHAR_...",
+  "reference_id": "CHARGE-...",
+  "status": "CANCELED",
+  "amount": {
+    "value": 7000,
+    "currency": "BRL",
+    "summary": {
+      "total": 7000,
+      "paid": 7000,
+      "refunded": 7000
+    }
+  }
+}
+
+Observacao importante para homologacao:
+- O estorno em Sandbox ja foi validado funcionalmente no sistema.
+- Para evidenciar no formato exigido pela equipe de homologacao, anexar neste mesmo arquivo o Request/Response literal de um LOG de cancelamento obtido no Portal do Desenvolvedor PagBank (Logs), da mesma forma que o LOG 1.
+- Caso desejado, podemos enviar nessa mesma resposta os IDs de referencia usados nos testes para facilitar a busca no Portal:
+  - Order: ORDE_A3425F7E-71E5-4A27-B59C-CD98F64D6324
+  - Charge: CHAR_9186E43E-E4C8-4E4C-AAB1-075818DFA834
+
+==================================================
+[LOG 3] CARTAO DE DEBITO
+Status atual na integracao:
+- Debito oculto/desativado no checkout durante homologacao, por exigir 3DS completo (CAVV/ECI/XID/Version/DS Trans ID) e alinhamento adicional.
+- Escopo de homologacao atual com PagBank: cartao de credito + estorno de credito.
+
+==================================================
+CHECKLIST PARA ENVIO A PAGBANK (HOMOLOGACAO)
+1) Log de criacao/pagamento de pedido em cartao (Sandbox): incluido neste arquivo (LOG 1).
+2) Log de cancelamento/estorno de cobranca em cartao (Sandbox): anexar o literal do Portal PagBank no bloco LOG 2.
+3) Trilha de origem do CARD_ID: incluida no bloco "TRILHA ATE O CARD_ID".
+4) Confirmar no e-mail que o escopo homologado nesta etapa e cartao de credito (debito temporariamente desativado no checkout).
+
+==================================================
+ANEXOS TECNICOS DE APOIO (interno do projeto)
+- runtime/pagbank-refund-support-packet-1779972749125.json
+- runtime/public-purchase-errors.log

@@ -20,6 +20,7 @@ import { PlugPagBridgeTefProvider } from './PlugPagBridgeTefProvider';
 import { PlugPagAndroidTefProvider, PlugPagAndroidDeviceResultPayload } from './PlugPagAndroidTefProvider';
 import { OrchestratedPayment, PaymentOrchestrator } from './PaymentOrchestrator';
 import Redis from 'ioredis';
+import { createRedisClient as createSharedRedisClient } from '../../lib/redis';
 
 interface CaptureValidationResult {
   valid: boolean;
@@ -729,10 +730,7 @@ export class PaymentService {
 
   private createRedisClient(): Redis | null {
     try {
-      const host = process.env.REDIS_HOST || 'localhost';
-      const port = Number(process.env.REDIS_PORT || 6379);
-      const client = new Redis({ host, port, lazyConnect: true, maxRetriesPerRequest: 1 });
-      client.connect().catch(() => undefined);
+      const client = createSharedRedisClient();
       return client;
     } catch {
       return null;

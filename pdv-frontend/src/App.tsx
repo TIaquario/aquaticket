@@ -65,10 +65,24 @@ const paymentMethodLabel = (method: string): string => {
   return normalized || 'OUTRO';
 };
 
+const paymentMethodReceiptTitle = (method: string): string => {
+  const normalized = normalizePdvPaymentMethod(method);
+  if (normalized === 'CREDITO') return 'Comprovante Credito';
+  if (normalized === 'DEBITO') return 'Comprovante Debito';
+  if (normalized === 'PIX') return 'Comprovante PIX';
+  if (normalized === 'DINHEIRO') return 'Comprovante Dinheiro';
+  return `Comprovante ${paymentMethodLabel(normalized)}`;
+};
+
+const formatReceiptAmount = (amount: number): string =>
+  `R$ ${Number(amount || 0).toFixed(2).replace('.', ',')}`;
+
 const normalizeReceiptLine = (line: string): string =>
   String(line || '')
     .replace(/\s+/g, ' ')
     .trim();
+
+const ELECTRONIC_RECEIPT_SEPARATOR = '\n\n================================\n\n';
 
 const normalizeTicketNameKey = (value: unknown): string =>
   String(value || '')
@@ -89,6 +103,7 @@ function App() {
     text: string;
     receiptType: 'ELECTRONIC' | 'CASH';
     copies: number;
+    chunkTitles?: string[];
   } | null>(null);
   const [pendingCashReceiptPrint, setPendingCashReceiptPrint] = useState<{
     title: string;
@@ -220,7 +235,7 @@ function App() {
     title: string,
     text: string,
     copies: number,
-    options?: { receiptType?: 'ELECTRONIC' | 'CASH'; allowSingleElectronicCopy?: boolean }
+    options?: { receiptType?: 'ELECTRONIC' | 'CASH'; allowSingleElectronicCopy?: boolean; chunkTitles?: string[] }
   ) => {
     const compactCardReceipt = (rawText: string): string => {
       const original = String(rawText || '').trim();
@@ -267,7 +282,18 @@ function App() {
       return compactLines.join('\n');
     };
 
-    const textToPrint = pdvTefReceiptCompact ? compactCardReceipt(text) : String(text || '');
+    const originalText = String(text || '');
+    const electronicReceiptChunks =
+      options?.receiptType === 'ELECTRONIC'
+        ? originalText
+            .split(ELECTRONIC_RECEIPT_SEPARATOR)
+            .map((chunk) => String(chunk || '').trim())
+            .filter(Boolean)
+        : [originalText.trim()].filter(Boolean);
+    const chunksToPrint =
+      electronicReceiptChunks.length > 0
+        ? electronicReceiptChunks
+        : [originalText.trim()].filter(Boolean);
     const isElectronic = options?.receiptType === 'ELECTRONIC';
     const allowSingleElectronicCopy = options?.allowSingleElectronicCopy === true;
     const requestedCopies = Math.floor(Number(copies || 1));
@@ -296,13 +322,42 @@ function App() {
               : 'VIA CLIENTE'
         );
 
-    for (let i = 0; i < totalCopies; i++) {
-      const delay = i * 450;
-      window.setTimeout(() => {
+    const normalizedChunkTitles = Array.isArray(options?.chunkTitles)
+      ? options?.chunkTitles.map((value) => String(value || '').trim())
+      : [];
+    const jobs: Array<{ title: string; text: string; copyLabel: string }> = [];
+    const totalReceiptChunks = chunksToPrint.length;
+    for (const [chunkIndex, chunk] of chunksToPrint.entries()) {
+      const textToPrint = pdvTefReceiptCompact ? compactCardReceipt(chunk) : chunk;
+      const chunkTitle =
+        normalizedChunkTitles[chunkIndex] ||
+        (totalReceiptChunks > 1
+          ? `${title} ${chunkIndex + 1}/${totalReceiptChunks}`
+          : title);
+      for (let i = 0; i < totalCopies; i++) {
         const copyLabel = labels[i];
-        printReceiptText(title, textToPrint, copyLabel);
-      }, delay);
+        jobs.push({ title: chunkTitle, text: textToPrint, copyLabel });
+      }
     }
+
+    const printJobAt = (jobIndex: number) => {
+      const job = jobs[jobIndex];
+      if (!job) return;
+      const isLastJob = jobIndex >= jobs.length - 1;
+      if (!isLastJob) {
+        let advanced = false;
+        const advance = () => {
+          if (advanced) return;
+          advanced = true;
+          printJobAt(jobIndex + 1);
+        };
+        window.addEventListener('focus', advance, { once: true });
+        window.setTimeout(advance, 1400);
+      }
+      printReceiptText(job.title, job.text, job.copyLabel);
+    };
+
+    printJobAt(0);
   }, [printReceiptText, pdvTefReceiptCompact]);
 
   const duplicateTicketsForCopies = useCallback((tickets: GeneratedTicket[], copies: number): GeneratedTicket[] => {
@@ -528,6 +583,7 @@ function App() {
     receiptText: string | null;
     receiptType: 'ELECTRONIC' | 'CASH';
     electronicMethods?: string[] | null;
+    receiptChunkTitles?: string[] | null;
   }) => {
     markPrintPerf('applyFinalPrintFlow');
     const receipt = params.receiptText?.trim() || '';
@@ -579,6 +635,7 @@ function App() {
         printReceiptCopies(params.receiptTitle, receipt, normalizedReceiptCopies, {
           receiptType: params.receiptType,
           allowSingleElectronicCopy: pdvAllowSingleElectronicCopy,
+          chunkTitles: params.receiptChunkTitles || undefined,
         });
       }
       return;
@@ -594,7 +651,13 @@ function App() {
 
     if (hasTickets) {
       if (receipt) {
-        setPendingReceiptPrint({ title: params.receiptTitle, text: receipt, receiptType: params.receiptType, copies: normalizedReceiptCopies });
+        setPendingReceiptPrint({
+          title: params.receiptTitle,
+          text: receipt,
+          receiptType: params.receiptType,
+          copies: normalizedReceiptCopies,
+          chunkTitles: params.receiptChunkTitles || undefined,
+        });
       }
       markPrintPerf('setPrintData_both');
       setPrintData({ tickets: printableTickets, orderId: params.orderId });
@@ -605,6 +668,7 @@ function App() {
       printReceiptCopies(params.receiptTitle, receipt, normalizedReceiptCopies, {
         receiptType: params.receiptType,
         allowSingleElectronicCopy: pdvAllowSingleElectronicCopy,
+        chunkTitles: params.receiptChunkTitles || undefined,
       });
     }
   }, [cart, pdvPrintMode, pdvReceiptCopies, pdvPixReceiptCopies, pdvTefReceiptCopies, pdvAllowSingleElectronicCopy, pdvTicketCopies, printReceiptCopies, duplicateTicketsForCopies, markPrintPerf]);
@@ -1204,13 +1268,28 @@ function App() {
                 `COMPROVANTE ${index + 1}\n${paymentMethodLabel(part.paymentMethod)}\nVALOR: R$ ${Number(part.amount || 0).toFixed(2)}\nTX: ${String(part.transactionId || 'N/A')}`
               )
               .filter(Boolean)
-              .join('\n\n================================\n\n') || fallbackReceipt,
+              .join(ELECTRONIC_RECEIPT_SEPARATOR) || fallbackReceipt,
             {
               total,
               mainMethod: mainPayment,
               splitParts: approvedParts,
             }
           );
+          const electronicReceiptChunkTitles = (() => {
+            const totals = electronicParts.reduce<Record<string, number>>((acc, part) => {
+              const normalized = normalizePdvPaymentMethod(part.paymentMethod);
+              acc[normalized] = (acc[normalized] || 0) + 1;
+              return acc;
+            }, {});
+            const seen: Record<string, number> = {};
+            return electronicParts.map((part) => {
+              const normalized = normalizePdvPaymentMethod(part.paymentMethod);
+              const baseTitle = `${paymentMethodReceiptTitle(normalized)} - ${formatReceiptAmount(Number(part.amount || 0))}`;
+              if ((totals[normalized] || 0) <= 1) return baseTitle;
+              seen[normalized] = (seen[normalized] || 0) + 1;
+              return `${baseTitle} ${seen[normalized]}/${totals[normalized]}`;
+            });
+          })();
           applyFinalPrintFlow({
             orderId: data.orderId,
             tickets: data.tickets,
@@ -1218,6 +1297,7 @@ function App() {
             receiptText: immediateElectronicReceipt,
             receiptType: 'ELECTRONIC',
             electronicMethods: electronicParts.map((part) => part.paymentMethod),
+            receiptChunkTitles: electronicReceiptChunkTitles,
           });
           void (async () => {
             const receiptChunks = await Promise.all(
@@ -1234,7 +1314,7 @@ function App() {
                 return String(partReceipt || '').trim();
               })
             );
-            const mergedElectronicReceipt = receiptChunks.filter(Boolean).join('\n\n================================\n\n');
+            const mergedElectronicReceipt = receiptChunks.filter(Boolean).join(ELECTRONIC_RECEIPT_SEPARATOR);
             const preferredReceiptText =
               mergedElectronicReceipt ||
               electronicParts.find((part) => part.receipt)?.receipt ||
@@ -1256,6 +1336,7 @@ function App() {
               return {
                 ...current,
                 text: receiptWithBreakdown,
+                chunkTitles: electronicReceiptChunkTitles,
               };
             });
           })();
@@ -2660,6 +2741,7 @@ function App() {
               printReceiptCopies(pendingReceiptPrint.title, pendingReceiptPrint.text, pendingReceiptPrint.copies, {
                 receiptType: pendingReceiptPrint.receiptType,
                 allowSingleElectronicCopy: pdvAllowSingleElectronicCopy,
+                chunkTitles: pendingReceiptPrint.chunkTitles,
               });
               if (pendingCashReceiptPrint?.text) {
                 const cashReceiptJob = pendingCashReceiptPrint;

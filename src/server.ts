@@ -1,6 +1,7 @@
 ﻿import 'dotenv/config';
 import fastify from 'fastify';
 import cors from '@fastify/cors';
+import fastifyCompress from '@fastify/compress';
 import fastifyStatic from '@fastify/static';
 import fastifyRateLimit from '@fastify/rate-limit';
 import fastifyMultipart from '@fastify/multipart';
@@ -44,13 +45,14 @@ import { applyCliSitefOperationalSettings } from './services/payment/CliSitefSer
 import { applySmartTefOperationalSettings } from './services/payment/SmartTefProvider';
 import { applyPlugPagBridgeOperationalSettings } from './services/payment/PlugPagBridgeTefProvider';
 import type { PlugPagAndroidDeviceResultPayload } from './services/payment/PlugPagAndroidTefProvider';
+import { createRedisClient, getBullMqRedisConnection, probeRedisAvailability } from './lib/redis';
 
 const server = fastify({
   logger: true,
   bodyLimit: 15 * 1024 * 1024,
 });
 const accessControl = new AccessControlEngine();
-const redis = new Redis({ host: 'localhost', port: 6379 });
+const redis = createRedisClient();
 const paymentService = new PaymentService();
 const catracaStatus = catracaService.getStatus();
 const getPixWebhookSecret = (): string => process.env.PIX_WEBHOOK_SECRET?.trim() || '';
@@ -1147,8 +1149,18 @@ const auditRequest = async (
 };
 
 // Filas BullMQ
-const dbUpdateQueue = new Queue('dbUpdateQueue', { connection: { host: 'localhost', port: 6379 } });
-const fiscalQueue = new Queue('fiscalQueue', { connection: { host: 'localhost', port: 6379 } });
+const redisEnabledAtBoot = String(process.env.AQUA_REDIS_AVAILABLE || '').trim() === '1';
+const bullMqRedisConnection = redisEnabledAtBoot ? getBullMqRedisConnection() : null;
+const dbUpdateQueue = redisEnabledAtBoot
+  ? new Queue('dbUpdateQueue', { connection: bullMqRedisConnection! })
+  : ({
+      add: async () => ({ id: null, name: 'noop' }),
+    } as any);
+const fiscalQueue = redisEnabledAtBoot
+  ? new Queue('fiscalQueue', { connection: bullMqRedisConnection! })
+  : ({
+      add: async () => ({ id: null, name: 'noop' }),
+    } as any);
 const allowedOrigins = parseAllowedOrigins(process.env.ALLOWED_ORIGINS);
 const isAnyOriginAllowed = allowedOrigins.length === 0 || allowedOrigins.includes('*');
 const corsOriginHandler = (origin: string | undefined, callback: (err: Error | null, allow: boolean) => void): void => {
@@ -1178,6 +1190,11 @@ server.register(cors, {
     'X-Requested-With',
   ],
   credentials: true,
+});
+
+server.register(fastifyCompress, {
+  global: true,
+  encodings: ['br', 'gzip', 'deflate'],
 });
 
 const apiRateLimitMax = parseNonNegativeEnvNumber(process.env.API_RATE_LIMIT_MAX, 240);
@@ -1371,19 +1388,26 @@ const getLocalDayUtcRange = (now: Date = new Date()): { startUtc: Date; endUtcEx
 
 const ensureVisitorsCounterCurrentDay = async (now: Date = new Date()): Promise<void> => {
   const todayKey = localDateKey(now);
-  const storedDay = await redis.get(VISITORS_COUNTER_DAY_KEY);
-  if (storedDay === todayKey) return;
+  try {
+    const storedDay = await redis.get(VISITORS_COUNTER_DAY_KEY);
+    if (storedDay === todayKey) return;
 
-  await redis
-    .multi()
-    .set(VISITORS_ACTIVE_KEY, '0')
-    .set(VISITORS_COUNTER_DAY_KEY, todayKey)
-    .exec();
+    await redis
+      .multi()
+      .set(VISITORS_ACTIVE_KEY, '0')
+      .set(VISITORS_COUNTER_DAY_KEY, todayKey)
+      .exec();
 
-  server.log.info(
-    { todayKey, previousDay: storedDay || null },
-    '[Visitantes] Contador diario reiniciado automaticamente'
-  );
+    server.log.info(
+      { todayKey, previousDay: storedDay || null },
+      '[Visitantes] Contador diario reiniciado automaticamente'
+    );
+  } catch (error) {
+    server.log.warn(
+      { error: (error as Error).message, todayKey },
+      '[Visitantes] Redis indisponivel no bootstrap; contador diario mantido em memoria'
+    );
+  }
 };
 
 const parseVisitDateKey = (value: unknown): string | null => {
@@ -2447,8 +2471,37 @@ server.get('/fiscal/status', { preHandler: [authenticateToken, requireAdmin] }, 
   } 
 }); 
 
+server.get('/fiscal/nfse/historico', { preHandler: [authenticateToken, requireAdmin] }, async (_request, reply) => {
+  try {
+    const movimentacoes = await prisma.movimentacaoFiscal.findMany({
+      take: 200,
+      orderBy: { updatedAt: 'desc' },
+      include: {
+        Order: {
+          select: {
+            id: true,
+            total: true,
+            createdAt: true,
+          },
+        },
+      },
+    });
+
+    const notas = movimentacoes.map((mov) => parseNfseHistoryEntry(mov));
+    return reply.status(200).send({
+      success: true,
+      total: notas.length,
+      notas,
+    });
+  } catch (error) {
+    server.log.error({ error }, 'Erro ao montar historico NFS-e');
+    return reply.status(500).send({ success: false, error: 'Falha ao carregar histórico da NFS-e.' });
+  }
+});
+
 const buildNfseAdnClientFromSettings = async () => {
   const settings = (await SettingsService.getOperationalSettings()) as Record<string, unknown>;
+  const company = ((await SettingsService.getCompanySettings()) || {}) as Record<string, unknown>;
   return new NfseAdnClient({
     enabled: Boolean(settings.nfseEnabled),
     environment: String(settings.nfseEnvironment || 'HOMOLOGACAO').toUpperCase() === 'PRODUCAO' ? 'PRODUCAO' : 'HOMOLOGACAO',
@@ -2459,8 +2512,195 @@ const buildNfseAdnClientFromSettings = async () => {
     pfxPath: String(settings.nfseAdnPfxPath || ''),
     pfxPassphrase: String(settings.nfseAdnPfxPassphrase || ''),
     cnpjConsulta: String(settings.nfseAdnCnpjConsulta || ''),
+    defaultPrestadorCnpj: String(company.document || '').trim(),
+    defaultPrestadorInscricaoMunicipal: String(company.cityRegistration || '').trim(),
+    defaultPrestadorTaxRegime: String(company.taxRegime || '').trim(),
+    defaultEventStreet: String(company.street || '').trim(),
+    defaultEventNumber: String(company.number || '').trim(),
+    defaultEventComplement: String(company.complement || '').trim(),
+    defaultEventNeighborhood: String(company.neighborhood || '').trim(),
+    defaultEventCity: String(company.city || '').trim(),
+    defaultEventState: String(company.state || '').trim(),
+    defaultEventZipCode: String(company.zipCode || '').trim(),
+    defaultPisRate: Number(settings.nfsePisAliquotaPercentual || company.pisRate || 0.65),
+    defaultCofinsRate: Number(settings.nfseCofinsAliquotaPercentual || company.cofinsRate || 3),
+    defaultPisCofinsCst: String(settings.nfsePisCofinsCst || '01'),
+    defaultTpRetPisCofins: String(settings.nfseTpRetPisCofins || '0'),
+    defaultNbsCode: String(settings.nfseNbsCode || '118066300'),
+    defaultApproxTaxFederalPercent: Number(settings.nfseTotTribFedPercentual || 13.45),
+    defaultApproxTaxStatePercent: Number(settings.nfseTotTribEstPercentual || 0),
+    defaultApproxTaxMunicipalPercent: Number(settings.nfseTotTribMunPercentual || 4.37),
     timeoutMs: Number(settings.nfseAdnTimeoutMs || 15000),
   });
+};
+
+const buildNfseAdnClientForEnvironment = async (environment: 'HOMOLOGACAO' | 'PRODUCAO') => {
+  const settings = (await SettingsService.getOperationalSettings()) as Record<string, unknown>;
+  const company = ((await SettingsService.getCompanySettings()) || {}) as Record<string, unknown>;
+  return new NfseAdnClient({
+    enabled: Boolean(settings.nfseEnabled),
+    environment,
+    baseUrlHomolog: String(settings.nfseAdnBaseUrlHomolog || ''),
+    baseUrlProd: String(settings.nfseAdnBaseUrlProd || ''),
+    certPath: String(settings.nfseAdnCertPath || ''),
+    keyPath: String(settings.nfseAdnKeyPath || ''),
+    pfxPath: String(settings.nfseAdnPfxPath || ''),
+    pfxPassphrase: String(settings.nfseAdnPfxPassphrase || ''),
+    cnpjConsulta: String(settings.nfseAdnCnpjConsulta || ''),
+    defaultPrestadorCnpj: String(company.document || '').trim(),
+    defaultPrestadorInscricaoMunicipal: String(company.cityRegistration || '').trim(),
+    defaultPrestadorTaxRegime: String(company.taxRegime || '').trim(),
+    defaultEventStreet: String(company.street || '').trim(),
+    defaultEventNumber: String(company.number || '').trim(),
+    defaultEventComplement: String(company.complement || '').trim(),
+    defaultEventNeighborhood: String(company.neighborhood || '').trim(),
+    defaultEventCity: String(company.city || '').trim(),
+    defaultEventState: String(company.state || '').trim(),
+    defaultEventZipCode: String(company.zipCode || '').trim(),
+    defaultPisRate: Number(settings.nfsePisAliquotaPercentual || company.pisRate || 0.65),
+    defaultCofinsRate: Number(settings.nfseCofinsAliquotaPercentual || company.cofinsRate || 3),
+    defaultPisCofinsCst: String(settings.nfsePisCofinsCst || '01'),
+    defaultTpRetPisCofins: String(settings.nfseTpRetPisCofins || '0'),
+    defaultNbsCode: String(settings.nfseNbsCode || '118066300'),
+    defaultApproxTaxFederalPercent: Number(settings.nfseTotTribFedPercentual || 13.45),
+    defaultApproxTaxStatePercent: Number(settings.nfseTotTribEstPercentual || 0),
+    defaultApproxTaxMunicipalPercent: Number(settings.nfseTotTribMunPercentual || 4.37),
+    timeoutMs: Number(settings.nfseAdnTimeoutMs || 15000),
+  });
+};
+
+const extractDecodedNfseXml = (payload: unknown): string | null => {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const raw = String((payload as { nfseXmlGZipB64?: unknown }).nfseXmlGZipB64 || '').trim();
+  if (!raw) return null;
+  try {
+    const normalized = raw.replace(/\s+/g, '');
+    return zlib.gunzipSync(Buffer.from(normalized, 'base64')).toString('utf-8');
+  } catch {
+    return null;
+  }
+};
+
+const extractAttemptMetaFromPayload = (payload: unknown): {
+  dpsId?: string | null;
+  serie?: string | null;
+  numero?: string | null;
+  ambiente?: string | null;
+  movimentacaoIds?: string[] | null;
+} | null => {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const root = payload as Record<string, unknown>;
+  const dps = root.dps;
+  if (!dps || typeof dps !== 'object' || Array.isArray(dps)) return null;
+  const dpsObj = dps as Record<string, unknown>;
+  const numero = String(dpsObj.numero || dpsObj.nDPS || '').trim() || null;
+  const serie = String(dpsObj.serie || '').trim() || null;
+  const dpsId = String(dpsObj.id || '').trim() || null;
+  const tpAmb = String(dpsObj.tpAmb || '').trim();
+  const ambiente = tpAmb === '1' ? 'PRODUCAO' : tpAmb === '2' ? 'HOMOLOGACAO' : null;
+  return { dpsId, serie, numero, ambiente };
+};
+
+const encodeAttemptMeta = (meta: Record<string, unknown>): string => `SNNFSE_META:${JSON.stringify(meta)}`;
+
+const decodeAttemptMeta = (value: string | null | undefined): Record<string, unknown> | null => {
+  const raw = String(value || '').trim();
+  if (!raw.includes('SNNFSE_META:')) return null;
+  const idx = raw.indexOf('SNNFSE_META:');
+  const json = raw.slice(idx + 'SNNFSE_META:'.length).trim();
+  try {
+    return JSON.parse(json) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+};
+
+const parseNfseHistoryEntry = (mov: {
+  id: string;
+  orderId: string;
+  status: string;
+  contingencia: boolean;
+  errorLog: string | null;
+  xml: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  Order?: { id: string; total: number; createdAt: Date } | null;
+}) => {
+  const xml = String(mov.xml || '');
+  const errorLog = String(mov.errorLog || '');
+  const meta = decodeAttemptMeta(mov.xml) || decodeAttemptMeta(mov.errorLog) || {};
+  const chaveFromXml = (xml.match(/<infNFSe\s+Id="NFS(\d{50})"/i) || [])[1]
+    || (xml.match(/"chaveAcesso":"(\d{50})"/i) || [])[1]
+    || null;
+  const nNFSe = (xml.match(/<nNFSe>(\d+)<\/nNFSe>/i) || [])[1]
+    || (errorLog.match(/"nNFSe":"?(\d+)"?/i) || [])[1]
+    || null;
+  const nDFSe = (xml.match(/<nDFSe>(\d+)<\/nDFSe>/i) || [])[1] || null;
+  const dpsId =
+    (xml.match(/<infDPS\s+Id="([^"]+)"/i) || [])[1]
+    || (errorLog.match(/"idDPS":"([^"]+)"/i) || [])[1]
+    || (errorLog.match(/"idDps":"([^"]+)"/i) || [])[1]
+    || (typeof meta.dpsId === 'string' ? meta.dpsId : null)
+    || null;
+  const serie =
+    (xml.match(/<serie>([^<]+)<\/serie>/i) || [])[1]
+    || (dpsId?.match(/^DPS\d{7}\d{14}\d{5}([A-Z0-9]+?)\d{15}$/i) || [])[1]
+    || (typeof meta.serie === 'string' ? meta.serie : null)
+    || null;
+  const numero =
+    (xml.match(/<nDPS>([^<]+)<\/nDPS>/i) || [])[1]
+    || (dpsId?.match(/(\d{15})$/) || [])[1]
+    || (typeof meta.numero === 'string' ? meta.numero : null)
+    || null;
+  const ambiente =
+    (xml.match(/<tpAmb>(\d+)<\/tpAmb>/i) || [])[1] === '1'
+      ? 'PRODUCAO'
+      : (xml.match(/<tpAmb>(\d+)<\/tpAmb>/i) || [])[1] === '2'
+        ? 'HOMOLOGACAO'
+        : (typeof meta.ambiente === 'string' ? meta.ambiente : null);
+
+  return {
+    id: mov.id,
+    orderId: mov.orderId,
+    status: mov.status,
+    contingencia: mov.contingencia,
+    errorLog: mov.errorLog,
+    createdAt: mov.createdAt,
+    updatedAt: mov.updatedAt,
+    chaveAcesso: chaveFromXml,
+    numeroNfse: nNFSe,
+    numeroDfse: nDFSe,
+    dpsId,
+    serie,
+    numero,
+    ambiente,
+    hasXml: xml.trim().startsWith('<?xml') || /<NFSe\b/i.test(xml),
+    order: mov.Order || null,
+  };
+};
+
+const isNfseDuplicateNumberError = (data: unknown): boolean => {
+  const raw = typeof data === 'string' ? data : JSON.stringify(data || {});
+  return raw.includes('"Codigo":"E0014"') || raw.includes('"Código":"E0014"') || raw.includes('E0014');
+};
+
+const buildNextDuplicateRetryPayload = (payload: unknown): { payload: unknown; numero: number } | null => {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const cloned = JSON.parse(JSON.stringify(payload)) as Record<string, unknown>;
+  const dps = cloned.dps;
+  if (!dps || typeof dps !== 'object' || Array.isArray(dps)) return null;
+  const dpsObj = dps as Record<string, unknown>;
+  const currentNumero = Math.max(1, Math.floor(Number(dpsObj.numero || dpsObj.nDPS || 1) || 1));
+  const nextNumero = currentNumero + 1;
+  dpsObj.numero = String(nextNumero);
+  dpsObj.nDPS = String(nextNumero);
+  const infDps = dpsObj.infDPS;
+  if (infDps && typeof infDps === 'object' && !Array.isArray(infDps)) {
+    const infDpsObj = infDps as Record<string, unknown>;
+    infDpsObj.numero = String(nextNumero);
+    infDpsObj.nDPS = String(nextNumero);
+  }
+  return { payload: cloned, numero: nextNumero };
 };
 
 const mapNfseMtlsErrorMessage = (rawMessage: string): string => {
@@ -2538,6 +2778,69 @@ server.post('/fiscal/nfse/adn/test', { preHandler: [authenticateToken, requireAd
   }
 });
 
+server.get<{ Params: { codigoMunicipio: string } }>(
+  '/fiscal/nfse/adn/parametros-municipais/:codigoMunicipio/convenio',
+  { preHandler: [authenticateToken, requireAdmin] },
+  async (request, reply) => {
+    const codigoMunicipio = String(request.params.codigoMunicipio || '').replace(/\D/g, '');
+    if (codigoMunicipio.length !== 7) {
+      return reply.status(400).send({
+        success: false,
+        error: 'Codigo do municipio invalido. Informe o codigo IBGE com 7 digitos.',
+      });
+    }
+
+    const runLookup = async (environment: 'HOMOLOGACAO' | 'PRODUCAO') => {
+      try {
+        const client = await buildNfseAdnClientForEnvironment(environment);
+        const response = await client.consultarConvenioMunicipal(codigoMunicipio);
+        return {
+          environment,
+          success: response.status >= 200 && response.status < 300,
+          status: response.status,
+          data: response.data,
+          testedUrl: response.url,
+          tried: response.tried || [],
+        };
+      } catch (error) {
+        const raw = (error as Error).message || 'Falha ao consultar convenio municipal.';
+        return {
+          environment,
+          success: false,
+          error: mapNfseMtlsErrorMessage(raw),
+          technicalError: raw,
+        };
+      }
+    };
+
+    try {
+      const [homologacao, producao] = await Promise.all([
+        runLookup('HOMOLOGACAO'),
+        runLookup('PRODUCAO'),
+      ]);
+
+      const overallSuccess = homologacao.success || producao.success;
+      return reply.status(overallSuccess ? 200 : 400).send({
+        success: overallSuccess,
+        codigoMunicipio,
+        results: {
+          homologacao,
+          producao,
+        },
+      });
+    } catch (error) {
+      const raw = (error as Error).message || 'Falha ao comparar convenio municipal entre ambientes.';
+      const friendly = mapNfseMtlsErrorMessage(raw);
+      server.log.warn({ err: raw, codigoMunicipio }, 'NFS-e municipal convention diagnostic failed');
+      return reply.status(400).send({
+        success: false,
+        error: friendly,
+        technicalError: raw,
+      });
+    }
+  },
+);
+
 // Consulta distribuição por NSU
 server.get<{ Params: { nsu: string }; Querystring: { cnpjConsulta?: string; lote?: string } }>(
   '/fiscal/nfse/adn/dfe/:nsu',
@@ -2600,6 +2903,39 @@ server.get<{ Params: { chaveAcesso: string } }>(
 );
 
 // Emissao sincrona de NFS-e no Sistema Nacional (manual assistida via tela)
+server.post<{ Body: { payload: unknown; contentType?: string } }>(
+  '/fiscal/nfse/adn/preview',
+  { preHandler: [authenticateToken, requireAdmin] },
+  async (request, reply) => {
+    try {
+      const payload = request.body?.payload;
+      const contentType = String(request.body?.contentType || 'application/json').trim() || 'application/json';
+
+      if (payload === undefined || payload === null || (typeof payload === 'string' && !String(payload).trim())) {
+        return reply.status(400).send({ success: false, error: 'Payload da NFS-e obrigatorio.' });
+      }
+
+      const client = await buildNfseAdnClientFromSettings();
+      const dpsXml = client.previewDpsXml(payload, contentType);
+      if (!dpsXml) {
+        return reply.status(400).send({
+          success: false,
+          error: 'Nao foi possivel montar a pre-visualizacao da DPS com o payload informado.',
+        });
+      }
+
+      return reply.status(200).send({
+        success: true,
+        xml: dpsXml,
+      });
+    } catch (error) {
+      const raw = (error as Error).message || 'Falha ao gerar pre-visualizacao da NFS-e.';
+      return reply.status(400).send({ success: false, error: raw });
+    }
+  },
+);
+
+// Emissao sincrona de NFS-e no Sistema Nacional (manual assistida via tela)
 server.post<{ Body: { payload: unknown; contentType?: string; movimentacaoIds?: string[] } }>(
   '/fiscal/nfse/adn/emitir',
   { preHandler: [authenticateToken, requireAdmin] },
@@ -2631,21 +2967,49 @@ server.post<{ Body: { payload: unknown; contentType?: string; movimentacaoIds?: 
       }
 
       const client = await buildNfseAdnClientFromSettings();
-      const response = (await client.emitirNfse(payload, contentType)) as {
+      let payloadToSend: unknown = payload;
+      let attemptMeta = extractAttemptMetaFromPayload(payloadToSend) || {};
+      let response = (await client.emitirNfse(payloadToSend, contentType)) as {
         status: number;
         data: unknown;
         url?: string;
         tried?: Array<{ url: string; status: number }>;
       };
 
+      let retriedDuplicateNumero: number | null = null;
+      if (
+        response.status >= 400
+        && contentType.toLowerCase().includes('json')
+        && isNfseDuplicateNumberError(response.data)
+      ) {
+        const retriedPayload = buildNextDuplicateRetryPayload(payloadToSend);
+        if (retriedPayload) {
+          payloadToSend = retriedPayload.payload;
+          retriedDuplicateNumero = retriedPayload.numero;
+          attemptMeta = extractAttemptMetaFromPayload(payloadToSend) || attemptMeta;
+          response = (await client.emitirNfse(payloadToSend, contentType)) as {
+            status: number;
+            data: unknown;
+            url?: string;
+            tried?: Array<{ url: string; status: number }>;
+          };
+        }
+      }
+
       if (response.status < 200 || response.status >= 300) {
         const friendly = mapNfseUpstreamHttpError(response.status, response.data);
         if (movimentacaoIds.length > 0) {
+          const metaText = encodeAttemptMeta({
+            ...attemptMeta,
+            testedUrl: response.url || null,
+            upstreamStatus: response.status,
+          });
           await prisma.movimentacaoFiscal.updateMany({
             where: { id: { in: movimentacaoIds } },
             data: {
               status: 'FALHA',
-              errorLog: `${friendly} (HTTP ${response.status})`,
+              errorLog: `${friendly} (HTTP ${response.status}) | ${metaText}`,
+              xml: metaText,
             },
           });
         }
@@ -2659,23 +3023,45 @@ server.post<{ Body: { payload: unknown; contentType?: string; movimentacaoIds?: 
         });
       }
 
+      if (retriedDuplicateNumero !== null) {
+        const operationalSettings = (await SettingsService.getOperationalSettings()) as Record<string, unknown>;
+        const isProd =
+          String(operationalSettings.nfseEnvironment || 'HOMOLOGACAO').toUpperCase() === 'PRODUCAO';
+        await SettingsService.saveOperationalSettings(
+          isProd
+            ? { nfseProximoNumeroProd: retriedDuplicateNumero + 1 }
+            : { nfseProximoNumeroHomolog: retriedDuplicateNumero + 1 }
+        );
+      }
+
       if (movimentacaoIds.length > 0) {
         const ok = response.status >= 200 && response.status < 300;
         const resumido = typeof response.data === 'string' ? response.data.slice(0, 3000) : JSON.stringify(response.data).slice(0, 3000);
+        const decodedNfseXml = ok ? extractDecodedNfseXml(response.data) : null;
+        const metaText = encodeAttemptMeta({
+          ...attemptMeta,
+          testedUrl: response.url || null,
+          upstreamStatus: response.status,
+        });
         await prisma.movimentacaoFiscal.updateMany({
           where: { id: { in: movimentacaoIds } },
           data: {
             status: ok ? 'ENVIADO' : 'FALHA',
-            xml: `SNNFSE:${ok ? 'SUCESSO' : 'ERRO'}|HTTP:${response.status}|${resumido}`,
-            errorLog: ok ? null : `Falha emissao NFS-e nacional. HTTP ${response.status}`,
+            xml: decodedNfseXml || `SNNFSE:${ok ? 'SUCESSO' : 'ERRO'}|HTTP:${response.status}|${resumido} | ${metaText}`,
+            errorLog: ok ? null : `Falha emissao NFS-e nacional. HTTP ${response.status} | ${metaText}`,
           },
         });
       }
+
+      const decodedNfseXml = extractDecodedNfseXml(response.data);
 
       return reply.status(200).send({
         success: response.status >= 200 && response.status < 300,
         status: response.status,
         data: response.data,
+        artifacts: {
+          nfseXml: decodedNfseXml,
+        },
         testedUrl: response.url,
         tried: response.tried || [],
       });
@@ -2723,7 +3109,14 @@ server.get<{ Params: { chaveAcesso: string } }>(
       if (!chaveAcesso) return reply.status(400).send({ error: 'Chave de acesso obrigatoria.' });
       const client = await buildNfseAdnClientFromSettings();
       const response = await client.consultarNfsePorChave(chaveAcesso);
-      return reply.status(200).send({ success: true, status: response.status, data: response.data });
+      return reply.status(200).send({
+        success: true,
+        status: response.status,
+        data: response.data,
+        artifacts: {
+          nfseXml: extractDecodedNfseXml(response.data),
+        },
+      });
     } catch (error) {
       const raw = (error as Error).message || 'Falha ao consultar NFS-e por chave.';
       const friendly = mapNfseMtlsErrorMessage(raw);
@@ -14045,6 +14438,9 @@ const start = async () => {
   try {
     const host = String(process.env.HOST || '0.0.0.0').trim();
     const port = Number(String(process.env.PORT || 3000).trim());
+    const redisHost = String(process.env.REDIS_HOST || 'localhost').trim();
+    const redisPort = Number(String(process.env.REDIS_PORT || 6379).trim());
+    const redisAvailable = await probeRedisAvailability(redisHost, redisPort);
     await AuditTrailService.ensureTable();
     await ensureGroupSchedulingTable();
     await ensureFinanceiroDreSnapshotsTable();
@@ -14056,14 +14452,27 @@ const start = async () => {
     applyPixOperationalSettings(operationalSettings as Record<string, unknown>);
     paymentService.refreshPixProviderFromEnv();
     scheduleDailyDreSnapshot();
-    await ensureVisitorsCounterCurrentDay();
+    if (redisAvailable) {
+      await ensureVisitorsCounterCurrentDay();
+    } else {
+      server.log.warn(
+        { redisHost, redisPort },
+        '[Bootstrap] Redis indisponivel; contador de visitantes e filas permanecem desativados no arranque'
+      );
+    }
     await server.listen({ host, port });
     server.log.info(`Servidor escutando em ${host}:${port}`);
-    const tefRecovery = await paymentService.recoverPendingTefTransactionsOnStartup();
-    server.log.info(
-      { tefRecovery },
-      '[TEF] Recuperação de pendências pós-reinício concluída'
-    );
+    if (redisAvailable) {
+      const tefRecovery = await paymentService.recoverPendingTefTransactionsOnStartup();
+      server.log.info(
+        { tefRecovery },
+        '[TEF] Recuperação de pendências pós-reinício concluída'
+      );
+    } else {
+      server.log.warn(
+        '[TEF] Recuperação de pendências ignorada no arranque porque o Redis nao respondeu'
+      );
+    }
     const criticalRoutesHealth = getCriticalRoutesHealth();
     if (!criticalRoutesHealth.ok) {
       server.log.error(

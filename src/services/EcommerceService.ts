@@ -4,6 +4,7 @@ import { emailService } from './EmailService';
 import Redis from 'ioredis';
 import crypto from 'crypto';
 import { TicketPricingService } from './TicketPricingService';
+import { createRedisClient, probeRedisAvailability } from '../lib/redis';
 
 interface PurchaseRequest {
   apiKey: string;
@@ -42,15 +43,31 @@ export class EcommerceService {
     string,
     { expiresAt: number; payload: Array<Record<string, unknown>> }
   >();
+  private static rateLimitFallbackCache = new Map<string, { count: number; resetAt: number }>();
+  private static redisProbeState = { available: false, lastCheckedAt: 0 };
 
   private redis: Redis;
   private accessControl: AccessControlEngine;
-  private rateLimitCache: Map<string, { count: number; resetAt: number }>;
 
   constructor() {
-    this.redis = new Redis({ host: 'localhost', port: 6379 });
+    this.redis = createRedisClient();
     this.accessControl = new AccessControlEngine();
-    this.rateLimitCache = new Map();
+  }
+
+  private static async isRedisAvailable(): Promise<boolean> {
+    const ttlRaw = Number(process.env.REDIS_AVAILABILITY_CACHE_MS || '5000');
+    const ttl = Number.isFinite(ttlRaw) && ttlRaw >= 0 ? ttlRaw : 5000;
+    const now = Date.now();
+
+    if (now - EcommerceService.redisProbeState.lastCheckedAt < ttl) {
+      return EcommerceService.redisProbeState.available;
+    }
+
+    const host = process.env.REDIS_HOST || 'localhost';
+    const port = Number.parseInt(process.env.REDIS_PORT || '6379', 10);
+    const available = await probeRedisAvailability(host, port, 750);
+    EcommerceService.redisProbeState = { available, lastCheckedAt: now };
+    return available;
   }
 
   async validateApiKey(apiKey: string): Promise<{ valid: boolean; keyData?: any; error?: string }> {
@@ -102,7 +119,27 @@ export class EcommerceService {
   async checkRateLimit(apiKey: string, limit: number): Promise<{ allowed: boolean; remaining: number }> {
     const now = Date.now();
     const windowMs = 60 * 1000;
-    const cached = this.rateLimitCache.get(apiKey);
+    const normalizedKey = String(apiKey || '').trim();
+    const hash = crypto.createHash('sha1').update(normalizedKey).digest('hex');
+    const bucket = Math.floor(now / windowMs);
+    const redisKey = `ecommerce:rate-limit:${hash}:${bucket}`;
+
+    if (await EcommerceService.isRedisAvailable()) {
+      try {
+        const count = await this.redis.incr(redisKey);
+        if (count === 1) {
+          await this.redis.expire(redisKey, Math.ceil(windowMs / 1000) + 5);
+        }
+        if (count > limit) {
+          return { allowed: false, remaining: 0 };
+        }
+        return { allowed: true, remaining: Math.max(0, limit - count) };
+      } catch (error) {
+        console.warn('[Ecommerce] Redis indisponivel para rate limit, usando fallback em memoria:', error);
+      }
+    }
+
+    const cached = EcommerceService.rateLimitFallbackCache.get(redisKey);
 
     if (cached && cached.resetAt > now) {
       if (cached.count >= limit) {
@@ -110,15 +147,15 @@ export class EcommerceService {
       }
 
       cached.count++;
-      return { allowed: true, remaining: limit - cached.count };
+      return { allowed: true, remaining: Math.max(0, limit - cached.count) };
     }
 
-    this.rateLimitCache.set(apiKey, {
+    EcommerceService.rateLimitFallbackCache.set(redisKey, {
       count: 1,
       resetAt: now + windowMs,
     });
 
-    return { allowed: true, remaining: limit - 1 };
+    return { allowed: true, remaining: Math.max(0, limit - 1) };
   }
 
   async createPublicOrder(request: PurchaseRequest): Promise<PurchaseResponse> {
@@ -455,6 +492,25 @@ export class EcommerceService {
       return cached.payload as Array<Record<string, unknown>>;
     }
 
+    const redisClient = createRedisClient();
+    if (await EcommerceService.isRedisAvailable()) {
+      try {
+        const cachedRaw = await redisClient.get(cacheKey);
+        if (cachedRaw) {
+          const parsed = JSON.parse(cachedRaw);
+          if (Array.isArray(parsed)) {
+            EcommerceService.publicTicketsCache.set(cacheKey, {
+              expiresAt: Date.now() + cacheMs,
+              payload: parsed as Array<Record<string, unknown>>,
+            });
+            return parsed as Array<Record<string, unknown>>;
+          }
+        }
+      } catch (error) {
+        console.warn('[Ecommerce] Cache Redis indisponivel para lista de ingressos:', error);
+      }
+    }
+
     if (visitDateRaw && String(visitDateRaw).trim()) {
       const raw = String(visitDateRaw).trim();
       const [year, month, day] = raw.split('-').map((v) => Number(v));
@@ -534,6 +590,13 @@ export class EcommerceService {
       expiresAt: Date.now() + cacheMs,
       payload: payload as Array<Record<string, unknown>>,
     });
+    if (await EcommerceService.isRedisAvailable()) {
+      try {
+        await redisClient.set(cacheKey, JSON.stringify(payload), 'EX', Math.max(1, Math.ceil(cacheMs / 1000)));
+      } catch (error) {
+        console.warn('[Ecommerce] Falha ao persistir cache de ingressos em Redis:', error);
+      }
+    }
     if (EcommerceService.publicTicketsCache.size > 25) {
       const keys = Array.from(EcommerceService.publicTicketsCache.keys());
       EcommerceService.publicTicketsCache.delete(keys[0]);

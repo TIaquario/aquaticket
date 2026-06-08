@@ -1,5 +1,6 @@
 import { Queue } from 'bullmq';
 import Redis from 'ioredis';
+import { createRedisClient, getBullMqRedisConnection } from '../lib/redis';
 
 export interface QueueMetrics {
   name: string;
@@ -23,17 +24,15 @@ export class QueuesMonitorService {
   private queues: Map<string, any>;
 
   constructor() {
-    this.redis = new Redis({ host: 'localhost', port: 6379 });
+    this.redis = createRedisClient();
     this.queues = new Map();
-    
-    // Registrar filas existentes
     this.registerQueue('fiscalQueue');
     this.registerQueue('dbUpdateQueue');
   }
 
   private registerQueue(queueName: string): void {
     const queue = new Queue(queueName, {
-      connection: { host: 'localhost', port: 6379 },
+      connection: getBullMqRedisConnection(),
     });
     this.queues.set(queueName, queue);
   }

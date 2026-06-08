@@ -1952,7 +1952,7 @@ export async function publicRoutes(server: FastifyInstance) {
    * GET /api/public/orders
    * Listar pedidos do cliente autenticado
    */
-  server.get('/api/public/orders', {
+  server.get<{ Querystring: { page?: string; limit?: string } }>('/api/public/orders', {
     preHandler: authenticateCustomer
   }, async (request, reply) => {
     try {
@@ -1961,7 +1961,16 @@ export async function publicRoutes(server: FastifyInstance) {
       }
       
       const customerId = request.customer.customerId;
+      const query = (request.query || {}) as Record<string, unknown>;
+      const hasPagination = Object.prototype.hasOwnProperty.call(query, 'page') || Object.prototype.hasOwnProperty.call(query, 'limit');
+      const pageRaw = Number.parseInt(String(query.page || '1'), 10);
+      const limitRaw = Number.parseInt(String(query.limit || '20'), 10);
+      const page = Number.isFinite(pageRaw) && pageRaw > 0 ? pageRaw : 1;
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 100) : 20;
+      const skip = hasPagination ? (page - 1) * limit : undefined;
       
+      const total = hasPagination ? await prisma.customerOrder.count({ where: { customerId } }) : 0;
+
       const orders = await prisma.customerOrder.findMany({
         where: { customerId },
         include: {
@@ -1977,13 +1986,24 @@ export async function publicRoutes(server: FastifyInstance) {
             }
           }
         },
-        orderBy: { createdAt: 'desc' }
+        orderBy: { createdAt: 'desc' },
+        ...(hasPagination ? { skip, take: limit } : {})
       });
 
       const normalizedOrders = await Promise.all(
         orders.map((entry) => expireStalePendingCustomerOrder(entry))
       );
-      return reply.send(normalizedOrders);
+      if (!hasPagination) {
+        return reply.send(normalizedOrders);
+      }
+
+      return reply.send({
+        items: normalizedOrders,
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      });
     } catch (error) {
       server.log.error(error);
       return reply.status(500).send({ error: 'Erro ao buscar pedidos' });

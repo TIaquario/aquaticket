@@ -18,6 +18,7 @@ type NfseSettings = {
   nfseAdnCnpjConsulta: string;
   nfseAdnTimeoutMs: number;
   nfseSerie: string;
+  nfseAllowProdSerie900Override: boolean;
   nfseProximoNumero: number;
   nfseProximoNumeroHomolog: number;
   nfseProximoNumeroProd: number;
@@ -28,6 +29,14 @@ type NfseSettings = {
   nfseCodigoTributacaoMunicipio: string;
   nfseCnae: string;
   nfseAliquotaPercentual: string;
+  nfseNbsCode: string;
+  nfsePisAliquotaPercentual: string;
+  nfseCofinsAliquotaPercentual: string;
+  nfsePisCofinsCst: string;
+  nfseTpRetPisCofins: string;
+  nfseTotTribFedPercentual: string;
+  nfseTotTribEstPercentual: string;
+  nfseTotTribMunPercentual: string;
   nfseAllowAnonymousTomador: boolean;
 };
 
@@ -43,16 +52,25 @@ const defaults: NfseSettings = {
   nfseAdnCnpjConsulta: '',
   nfseAdnTimeoutMs: 15000,
   nfseSerie: '900',
+  nfseAllowProdSerie900Override: false,
   nfseProximoNumero: 1,
   nfseProximoNumeroHomolog: 1,
   nfseProximoNumeroProd: 1,
-  nfseCodigoMunicipio: '3555406',
-  nfseCodigoMunicipioPrestacao: '3555406',
+  nfseCodigoMunicipio: '4115200',
+  nfseCodigoMunicipioPrestacao: '4115200',
   nfseCodigoServicoMunicipio: '12.08.01',
   nfseItemListaServico: '12',
-  nfseCodigoTributacaoMunicipio: '120',
+  nfseCodigoTributacaoMunicipio: '150',
   nfseCnae: '8230001',
   nfseAliquotaPercentual: '5',
+  nfseNbsCode: '118066300',
+  nfsePisAliquotaPercentual: '0.65',
+  nfseCofinsAliquotaPercentual: '3',
+  nfsePisCofinsCst: '01',
+  nfseTpRetPisCofins: '0',
+  nfseTotTribFedPercentual: '13.45',
+  nfseTotTribEstPercentual: '0',
+  nfseTotTribMunPercentual: '4.37',
   nfseAllowAnonymousTomador: false,
 };
 
@@ -93,11 +111,8 @@ export function Nfse() {
       if (!token) return;
       setLoading(true);
       try {
-        let localDefaults: Record<string, string> = {};
         let localAllowAnonymous: boolean | null = null;
         try {
-          const raw = localStorage.getItem(NFSE_DEFAULTS_STORAGE_KEY);
-          if (raw) localDefaults = JSON.parse(raw);
           const rawAllow = localStorage.getItem(NFSE_ALLOW_ANON_TOMADOR_STORAGE_KEY);
           if (rawAllow === 'true') localAllowAnonymous = true;
           if (rawAllow === 'false') localAllowAnonymous = false;
@@ -124,16 +139,34 @@ export function Nfse() {
           nfseAdnCnpjConsulta: String(json?.nfseAdnCnpjConsulta || ''),
           nfseAdnTimeoutMs: Number(json?.nfseAdnTimeoutMs || 15000),
           nfseSerie: String(json?.nfseSerie || '900'),
+          nfseAllowProdSerie900Override: Boolean(json?.nfseAllowProdSerie900Override),
           nfseProximoNumero: Math.max(1, Number(json?.nfseProximoNumero || 1)),
           nfseProximoNumeroHomolog: Math.max(1, Number(json?.nfseProximoNumeroHomolog || 1)),
           nfseProximoNumeroProd: Math.max(1, Number(json?.nfseProximoNumeroProd || 1)),
-          nfseCodigoMunicipio: String(json?.nfseCodigoMunicipio || localDefaults?.codigoMunicipio || prev.nfseCodigoMunicipio || defaults.nfseCodigoMunicipio),
-          nfseCodigoMunicipioPrestacao: String(json?.nfseCodigoMunicipioPrestacao || localDefaults?.codigoMunicipioPrestacao || prev.nfseCodigoMunicipioPrestacao || defaults.nfseCodigoMunicipioPrestacao),
-          nfseCodigoServicoMunicipio: String(json?.nfseCodigoServicoMunicipio || localDefaults?.codigoServicoMunicipio || prev.nfseCodigoServicoMunicipio || defaults.nfseCodigoServicoMunicipio),
-          nfseItemListaServico: String(json?.nfseItemListaServico || localDefaults?.itemListaServico || prev.nfseItemListaServico || defaults.nfseItemListaServico),
-          nfseCodigoTributacaoMunicipio: String(json?.nfseCodigoTributacaoMunicipio || localDefaults?.codigoTributacaoMunicipio || prev.nfseCodigoTributacaoMunicipio || defaults.nfseCodigoTributacaoMunicipio),
-          nfseCnae: String(json?.nfseCnae || localDefaults?.cnae || prev.nfseCnae || defaults.nfseCnae),
-          nfseAliquotaPercentual: String(json?.nfseAliquotaPercentual || localDefaults?.aliquotaPercentual || prev.nfseAliquotaPercentual || defaults.nfseAliquotaPercentual),
+          nfseCodigoMunicipio:
+            json?.nfseCodigoMunicipio !== undefined && json?.nfseCodigoMunicipio !== null
+              ? String(json.nfseCodigoMunicipio)
+              : String(prev.nfseCodigoMunicipio || defaults.nfseCodigoMunicipio),
+          nfseCodigoMunicipioPrestacao:
+            json?.nfseCodigoMunicipioPrestacao !== undefined && json?.nfseCodigoMunicipioPrestacao !== null
+              ? String(json.nfseCodigoMunicipioPrestacao)
+              : String(prev.nfseCodigoMunicipioPrestacao || defaults.nfseCodigoMunicipioPrestacao),
+          nfseCodigoServicoMunicipio: String(json?.nfseCodigoServicoMunicipio || prev.nfseCodigoServicoMunicipio || defaults.nfseCodigoServicoMunicipio),
+          nfseItemListaServico: String(json?.nfseItemListaServico || prev.nfseItemListaServico || defaults.nfseItemListaServico),
+          nfseCodigoTributacaoMunicipio:
+            json?.nfseCodigoTributacaoMunicipio !== undefined && json?.nfseCodigoTributacaoMunicipio !== null
+              ? String(json.nfseCodigoTributacaoMunicipio)
+              : String(prev.nfseCodigoTributacaoMunicipio || defaults.nfseCodigoTributacaoMunicipio),
+          nfseCnae: String(json?.nfseCnae || prev.nfseCnae || defaults.nfseCnae),
+          nfseAliquotaPercentual: String(json?.nfseAliquotaPercentual || prev.nfseAliquotaPercentual || defaults.nfseAliquotaPercentual),
+          nfseNbsCode: String(json?.nfseNbsCode || prev.nfseNbsCode || defaults.nfseNbsCode),
+          nfsePisAliquotaPercentual: String(json?.nfsePisAliquotaPercentual || prev.nfsePisAliquotaPercentual || defaults.nfsePisAliquotaPercentual),
+          nfseCofinsAliquotaPercentual: String(json?.nfseCofinsAliquotaPercentual || prev.nfseCofinsAliquotaPercentual || defaults.nfseCofinsAliquotaPercentual),
+          nfsePisCofinsCst: String(json?.nfsePisCofinsCst || prev.nfsePisCofinsCst || defaults.nfsePisCofinsCst),
+          nfseTpRetPisCofins: String(json?.nfseTpRetPisCofins || prev.nfseTpRetPisCofins || defaults.nfseTpRetPisCofins),
+          nfseTotTribFedPercentual: String(json?.nfseTotTribFedPercentual || prev.nfseTotTribFedPercentual || defaults.nfseTotTribFedPercentual),
+          nfseTotTribEstPercentual: String(json?.nfseTotTribEstPercentual || prev.nfseTotTribEstPercentual || defaults.nfseTotTribEstPercentual),
+          nfseTotTribMunPercentual: String(json?.nfseTotTribMunPercentual || prev.nfseTotTribMunPercentual || defaults.nfseTotTribMunPercentual),
           nfseAllowAnonymousTomador: json?.nfseAllowAnonymousTomador === undefined ? (localAllowAnonymous ?? prev.nfseAllowAnonymousTomador) : Boolean(json?.nfseAllowAnonymousTomador),
         }));
       } catch (error) {
@@ -170,6 +203,14 @@ export function Nfse() {
             codigoTributacaoMunicipio: data.nfseCodigoTributacaoMunicipio || '',
             cnae: data.nfseCnae || '',
             aliquotaPercentual: data.nfseAliquotaPercentual || '',
+            nbsCode: data.nfseNbsCode || '',
+            pisAliquotaPercentual: data.nfsePisAliquotaPercentual || '',
+            cofinsAliquotaPercentual: data.nfseCofinsAliquotaPercentual || '',
+            pisCofinsCst: data.nfsePisCofinsCst || '',
+            tpRetPisCofins: data.nfseTpRetPisCofins || '',
+            totTribFedPercentual: data.nfseTotTribFedPercentual || '',
+            totTribEstPercentual: data.nfseTotTribEstPercentual || '',
+            totTribMunPercentual: data.nfseTotTribMunPercentual || '',
           }),
         );
         localStorage.setItem(
@@ -267,7 +308,10 @@ export function Nfse() {
                 setData((p) => ({
                   ...p,
                   nfseEnvironment: e.target.value === 'PRODUCAO' ? 'PRODUCAO' : 'HOMOLOGACAO',
-                  nfseSerie: e.target.value === 'PRODUCAO' ? '1' : '900',
+                  nfseSerie:
+                    e.target.value === 'PRODUCAO'
+                      ? (p.nfseAllowProdSerie900Override ? '900' : '1')
+                      : '900',
                   nfseProximoNumero:
                     e.target.value === 'PRODUCAO'
                       ? Math.max(1, Number(p.nfseProximoNumeroProd || 1))
@@ -299,8 +343,31 @@ export function Nfse() {
               placeholder="Automatico por ambiente"
             />
             <p className="mt-1 text-xs text-slate-500">
-              Serie automatica: Homologacao = <strong>900</strong> | Producao = <strong>1</strong>.
+              Serie automatica: Homologacao = <strong>900</strong> | Producao = <strong>{data.nfseAllowProdSerie900Override ? '900' : '1'}</strong>.
             </p>
+          </div>
+          <div className="md:col-span-2">
+            <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              <input
+                className="mt-1"
+                type="checkbox"
+                checked={data.nfseAllowProdSerie900Override}
+                onChange={(e) =>
+                  setData((p) => {
+                    const checked = e.target.checked;
+                    return {
+                      ...p,
+                      nfseAllowProdSerie900Override: checked,
+                      nfseSerie: p.nfseEnvironment === 'PRODUCAO' ? (checked ? '900' : '1') : '900',
+                    };
+                  })
+                }
+              />
+              <span>
+                Permitir override temporario de <strong>serie 900</strong> em <strong>producao</strong> para teste manual.
+                Use apenas para diagnostico controlado com certificado digital.
+              </span>
+            </label>
           </div>
           <div>
             <label className={label}>Próximo número</label>
@@ -392,6 +459,9 @@ export function Nfse() {
             <div>
               <label className={label}>Código de tributação municipal</label>
               <input className={input} value={data.nfseCodigoTributacaoMunicipio} onChange={(e) => setData((p) => ({ ...p, nfseCodigoTributacaoMunicipio: e.target.value }))} />
+              <p className="mt-1 text-xs text-slate-500">
+                Se o município rejeitar esse código, deixe o campo em branco para omitir `cTribMun` na DPS.
+              </p>
             </div>
             <div>
               <label className={label}>CNAE</label>
@@ -400,6 +470,38 @@ export function Nfse() {
             <div>
               <label className={label}>Alíquota ISS (%)</label>
               <input className={input} value={data.nfseAliquotaPercentual} onChange={(e) => setData((p) => ({ ...p, nfseAliquotaPercentual: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>Código NBS</label>
+              <input className={input} value={data.nfseNbsCode} onChange={(e) => setData((p) => ({ ...p, nfseNbsCode: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>CST PIS/COFINS</label>
+              <input className={input} value={data.nfsePisCofinsCst} onChange={(e) => setData((p) => ({ ...p, nfsePisCofinsCst: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>Tipo retenção PIS/COFINS</label>
+              <input className={input} value={data.nfseTpRetPisCofins} onChange={(e) => setData((p) => ({ ...p, nfseTpRetPisCofins: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>PIS (%)</label>
+              <input className={input} value={data.nfsePisAliquotaPercentual} onChange={(e) => setData((p) => ({ ...p, nfsePisAliquotaPercentual: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>COFINS (%)</label>
+              <input className={input} value={data.nfseCofinsAliquotaPercentual} onChange={(e) => setData((p) => ({ ...p, nfseCofinsAliquotaPercentual: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>Tributos federais aprox. (%)</label>
+              <input className={input} value={data.nfseTotTribFedPercentual} onChange={(e) => setData((p) => ({ ...p, nfseTotTribFedPercentual: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>Tributos estaduais aprox. (%)</label>
+              <input className={input} value={data.nfseTotTribEstPercentual} onChange={(e) => setData((p) => ({ ...p, nfseTotTribEstPercentual: e.target.value }))} />
+            </div>
+            <div>
+              <label className={label}>Tributos municipais aprox. (%)</label>
+              <input className={input} value={data.nfseTotTribMunPercentual} onChange={(e) => setData((p) => ({ ...p, nfseTotTribMunPercentual: e.target.value }))} />
             </div>
           </div>
           <label className="mt-3 flex items-center gap-2 text-sm font-medium text-slate-700">

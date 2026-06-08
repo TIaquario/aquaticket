@@ -1,0 +1,17 @@
+{
+  "id": "cmlx4gh340000r1nnrts0n3ql",
+  "pix_mode": "real",
+  "pix_provider": "bradesco",
+  "pdv_payment_methods_enabled": [
+    "PIX",
+    "DINHEIRO",
+    "CREDITO",
+    "DEBITO"
+  ],
+  "site_payment_methods_enabled": [
+    "PIX",
+    "CREDITO",
+    "DEBITO"
+  ],
+  "updatedAt": "2026-05-27T15:05:25.940Z"
+}

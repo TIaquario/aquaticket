@@ -1,0 +1,199 @@
+PAGBANK - LOGS END-TO-END (SANDBOX)
+Gerado em: 2026-05-28T18:20:38.182Z
+Fonte: C:\Projetos-Aquario\AquaTicket\runtime\pagbank-homolog-end2end.jsonl
+
+Formato solicitado: Request + Response (com trilha de tokenizacao ate CARD_ID).
+
+==================================================
+ORDER REF: cmppsom310001p0nyhs1wd40y
+
+[REQUEST] tokenization.request
+Method: POST
+URL: https://sandbox.api.pagseguro.com/tokens/cards
+Timestamp: 2026-05-28T17:56:40.651Z
+{
+  "number": "**** **** **** 2097",
+  "exp_month": "12",
+  "exp_year": "2030",
+  "security_code": "***",
+  "holder": {
+    "name": "PagBank"
+  }
+}
+
+[RESPONSE] tokenization.response
+Status: 201
+Timestamp: 2026-05-28T17:56:45.693Z
+{
+  "id": "CARD_142022F6-22FA-45C3-B1F1-10765811B6FE",
+  "brand": "visa",
+  "first_digits": "453962",
+  "last_digits": "2097",
+  "exp_month": "12",
+  "exp_year": "2030",
+  "holder": {
+    "name": "PagBank"
+  }
+}
+
+[REQUEST] order.request
+Method: POST
+URL: https://sandbox.api.pagseguro.com/orders
+Timestamp: 2026-05-28T17:56:45.694Z
+{
+  "reference_id": "cmppsom310001p0nyhs1wd40y",
+  "customer": {
+    "name": "ERICK JOSE SOUZA LIMA",
+    "email": "assisteq@gmail.com",
+    "tax_id": "72286202168",
+    "phones": [
+      {
+        "country": "55",
+        "area": "64",
+        "number": "**** **** **** 9604",
+        "type": "MOBILE"
+      }
+    ]
+  },
+  "items": [
+    {
+      "reference_id": "ORDER-cmppsom310001p0nyhs1wd40y",
+      "name": "Ingressos Aquario de Ubatuba",
+      "quantity": 1,
+      "unit_amount": 7000
+    }
+  ],
+  "charges": [
+    {
+      "reference_id": "CHARGE-cmppsom310001p0nyhs1wd40y",
+      "description": "Pagamento pedido cmppsom310001p0nyhs1wd40y",
+      "amount": {
+        "value": 7000,
+        "currency": "BRL"
+      },
+      "payment_method": {
+        "type": "CREDIT_CARD",
+        "installments": 1,
+        "capture": true,
+        "card": {
+          "id": "CARD_142022F6-22FA-45C3-B1F1-10765811B6FE",
+          "security_code": "***",
+          "holder": {
+            "name": "PagBank"
+          }
+        }
+      },
+      "notification_urls": []
+    }
+  ]
+}
+
+[RESPONSE] order.response
+Status: 201
+Timestamp: 2026-05-28T17:56:49.515Z
+{
+  "id": "ORDE_C4F5018D-6326-4B4B-B2D2-FC01045E4554",
+  "reference_id": "cmppsom310001p0nyhs1wd40y",
+  "created_at": "2026-05-28T14:56:45.019-03:00",
+  "customer": {
+    "name": "ERICK JOSE SOUZA LIMA",
+    "email": "assisteq@gmail.com",
+    "tax_id": "72286202168",
+    "phones": [
+      {
+        "type": "MOBILE",
+        "country": "55",
+        "area": "64",
+        "number": "**** **** **** 9604"
+      }
+    ]
+  },
+  "items": [
+    {
+      "reference_id": "ORDER-cmppsom310001p0nyhs1wd40y",
+      "name": "Ingressos Aquario de Ubatuba",
+      "quantity": 1,
+      "unit_amount": 7000
+    }
+  ],
+  "charges": [
+    {
+      "id": "CHAR_1A7F2BFF-E982-41FF-96E3-898B77488BF7",
+      "reference_id": "CHARGE-cmppsom310001p0nyhs1wd40y",
+      "status": "PAID",
+      "created_at": "2026-05-28T14:56:45.597-03:00",
+      "paid_at": "2026-05-28T14:56:46.000-03:00",
+      "description": "Pagamento pedido cmppsom310001p0nyhs1wd40y",
+      "amount": {
+        "value": 7000,
+        "currency": "BRL",
+        "summary": {
+          "total": 7000,
+          "paid": 7000,
+          "refunded": 0
+        }
+      },
+      "payment_response": {
+        "code": "20000",
+        "message": "SUCESSO",
+        "reference": "032416400102",
+        "raw_data": {
+          "authorization_code": "145803",
+          "nsu": "032416400102",
+          "reason_code": "00"
+        }
+      },
+      "payment_method": {
+        "type": "CREDIT_CARD",
+        "installments": 1,
+        "capture": true,
+        "card": {
+          "id": "CARD_142022F6-22FA-45C3-B1F1-10765811B6FE",
+          "brand": "visa",
+          "first_digits": "453962",
+          "last_digits": "2097",
+          "exp_month": "12",
+          "exp_year": "2030",
+          "holder": {
+            "name": "PagBank"
+          },
+          "issuer": {},
+          "country": "BRA"
+        },
+        "soft_descriptor": "Argonautacomercio"
+      },
+      "metadata": {
+        "ps_order_id": "ORDE_C4F5018D-6326-4B4B-B2D2-FC01045E4554"
+      },
+      "links": [
+        {
+          "rel": "SELF",
+          "href": "https://sandbox.api.pagseguro.com/charges/CHAR_1A7F2BFF-E982-41FF-96E3-898B77488BF7",
+          "media": "application/json",
+          "type": "GET"
+        },
+        {
+          "rel": "CHARGE.CANCEL",
+          "href": "https://sandbox.api.pagseguro.com/charges/CHAR_1A7F2BFF-E982-41FF-96E3-898B77488BF7/cancel",
+          "media": "application/json",
+          "type": "POST"
+        }
+      ]
+    }
+  ],
+  "notification_urls": [],
+  "links": [
+    {
+      "rel": "SELF",
+      "href": "https://sandbox.api.pagseguro.com/orders/ORDE_C4F5018D-6326-4B4B-B2D2-FC01045E4554",
+      "media": "application/json",
+      "type": "GET"
+    },
+    {
+      "rel": "PAY",
+      "href": "https://sandbox.api.pagseguro.com/orders/ORDE_C4F5018D-6326-4B4B-B2D2-FC01045E4554/pay",
+      "media": "application/json",
+      "type": "POST"
+    }
+  ]
+}

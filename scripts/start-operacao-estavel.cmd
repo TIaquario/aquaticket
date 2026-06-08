@@ -20,6 +20,10 @@ echo [5/5] Worker Banco....... fila dbUpdateQueue
 echo.
 echo Pre-requisito: PostgreSQL e Redis precisam estar rodando.
 
+set REDIS_OK=0
+for /f %%R in ('powershell -NoProfile -ExecutionPolicy Bypass -Command "try { if (Test-NetConnection -ComputerName '127.0.0.1' -Port 6379 -InformationLevel Quiet) { '1' } else { '0' } } catch { '0' }"') do set REDIS_OK=%%R
+set AQUA_REDIS_AVAILABLE=%REDIS_OK%
+
 echo.
 echo Encerrando instancias anteriores...
 call "%ROOT%\scripts\stop-homolog.cmd" >nul 2>&1
@@ -32,6 +36,15 @@ timeout /t 2 /nobreak >nul
 start "AquaTicket Backend" cmd /k "cd /d "%ROOT%" && set HOST=%BIND_HOST% && set PORT=%BACKEND_PORT% && npm run dev"
 start "AquaTicket PDV Frontend" cmd /k "cd /d "%ROOT%\pdv-frontend" && npm run start:https:stable"
 start "AquaTicket Site Publico" cmd /k "cd /d "%ROOT%\site-publico" && npm run start:stable"
+if "%REDIS_OK%"=="1" (
+  echo Redis disponivel: iniciando workers.
+) else (
+  echo.
+  echo [AVISO] Redis nao respondeu em localhost:6379.
+  echo [AVISO] Workers Fiscal e DB serao abertos em modo de espera.
+  echo [AVISO] O backend, PDV e site continuam subindo normalmente.
+)
+
 start "AquaTicket Worker Fiscal" cmd /k "cd /d "%ROOT%" && npm run dev-worker"
 start "AquaTicket Worker DB" cmd /k "cd /d "%ROOT%" && npm run dev-worker-db"
 

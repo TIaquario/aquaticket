@@ -1,11 +1,7 @@
 import { Queue } from 'bullmq';
+import { getBullMqRedisConnection } from './redis';
 
-// Configuração da conexão com o Redis.
-// Como estamos usando Docker Compose, o nome do serviço 'redis' é o hostname.
-const connection = {
-  host: 'localhost', // 'redis' quando a aplicação estiver rodando dentro do Docker
-  port: 6379,
-};
+const connection = getBullMqRedisConnection();
 
 // Cria e exporta a fila 'fiscalQueue'.
 // É aqui que os jobs para processamento de NFC-e serão adicionados.

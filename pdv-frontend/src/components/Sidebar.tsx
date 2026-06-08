@@ -65,6 +65,8 @@ const menuItems: MenuItem[] = [
     roles: ['ADMIN'],
     children: [
       { path: '/operacao/nfse-manual', icon: 'relatorios', label: 'Emissão NFS-e', roles: ['ADMIN'] },
+      { path: '/operacao/nfse-emitidas', icon: 'auditoria', label: 'Notas emitidas NFS-e', roles: ['ADMIN'] },
+      { path: '/operacao/nfse-diagnostico', icon: 'auditoria', label: 'Diagnóstico NFS-e', roles: ['ADMIN'] },
       { path: '/configuracoes/nfse', icon: 'operacional', label: 'Configuração NFS-e', roles: ['ADMIN'] },
     ],
   },

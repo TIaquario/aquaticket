@@ -3,6 +3,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { hasPdvPermission, pdvPermissionDeniedMessage } from '../security/pdvPermissions';
 import { getBrandPrintProfile } from '../constants/brandPrint';
 import { API_BASE_URL } from '../lib/apiBase';
+import { printThermalReceipt } from '../utils/thermalReceiptPrint';
 import '../styles/FechamentoCaixaPrint.css';
 import { CenteredNotice } from '../components/CenteredNotice';
 
@@ -118,7 +119,7 @@ export default function FechamentoCaixa() {
   const [showCloseConfirmModal, setShowCloseConfirmModal] = useState(false);
   const [showPrintChoiceModal, setShowPrintChoiceModal] = useState(false);
   const [movimentacaoFeatureAvailable, setMovimentacaoFeatureAvailable] = useState(true);
-  const [printMode, setPrintMode] = useState<'FECHAMENTO' | 'ABERTURA' | 'MOVIMENTACAO'>('FECHAMENTO');
+  const [printMode] = useState<'FECHAMENTO' | 'ABERTURA' | 'MOVIMENTACAO'>('FECHAMENTO');
   const [aberturaRecibo, setAberturaRecibo] = useState<{
     dataHora: string;
     operador: string;
@@ -158,22 +159,114 @@ export default function FechamentoCaixa() {
     }, 2200);
   };
 
-  const printReceiptMode = (mode: 'FECHAMENTO' | 'ABERTURA' | 'MOVIMENTACAO') => {
-    setPrintMode(mode);
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        const restore = () => setPrintMode('FECHAMENTO');
-        window.addEventListener('afterprint', restore, { once: true });
-        window.print();
-        // Fallback para navegadores que não disparam afterprint com consistência
-        window.setTimeout(restore, 1800);
-      });
+  const printReceiptTextDirect = (
+    title: string,
+    lines: Array<string | null | undefined>
+  ) => {
+    const text = lines
+      .map((line) => (line == null ? null : String(line)))
+      .filter((line): line is string => line !== null)
+      .join('\n');
+
+    if (!text) return;
+
+    printThermalReceipt({
+      title,
+      text,
+      copyLabel: 'VIA OPERADOR',
+      copies: 1,
+      mode: 'IFRAME',
+      fontSize: 15,
+      lineHeight: 1.3,
+      labelFontSize: 14,
     });
+  };
+
+const employeeSignatureBlock = () => [
+    '--------------------------------',
+    'ASSINATURA DO FUNCIONARIO',
+    '',
+    '',
+    '________________________________',
+  ];
+
+  const printAberturaReceiptDirect = (recibo: {
+    dataHora: string;
+    operador: string;
+    suprimentoAbertura: number;
+    observacoes: string;
+  }) => {
+    printReceiptTextDirect('Abertura de Caixa', [
+      `${(brand.displayName || 'AQUATICKET').toUpperCase()} - ABERTURA DE CAIXA`,
+      'DADOS DA OPERACAO',
+      `Operador: ${recibo.operador}`,
+      `Data/Hora: ${recibo.dataHora}`,
+      '--------------------------------',
+      'VALOR PRINCIPAL',
+      `Suprimento inicial: ${money(recibo.suprimentoAbertura)}`,
+      recibo.observacoes ? '--------------------------------' : '',
+      recibo.observacoes ? 'OBSERVACOES' : '',
+      recibo.observacoes || '',
+      '--------------------------------',
+      brand.addressLine,
+      brand.cityLine,
+      `CNPJ: ${brand.cnpj}`,
+      '--------------------------------',
+      'CAIXA ABERTO',
+      ...employeeSignatureBlock(),
+    ]);
+  };
+
+  const printFechamentoReceiptDirect = () => {
+    if (!resumo) return;
+    const emittedAt = new Date().toLocaleString('pt-BR');
+    const movimentoLines =
+      movimentacoes.length === 0
+        ? ['Sem movimentacoes.']
+        : movimentacoes.slice(0, 120).map((mov) =>
+            `${new Date(mov.createdAt).toLocaleString('pt-BR')} | ${tipoLabel[mov.tipo]} | ${money(mov.valor)}${mov.descricao ? ` | ${mov.descricao}` : ''}`
+          );
+
+    printReceiptTextDirect('Fechamento de Caixa', [
+      `${(brand.displayName || 'AQUATICKET').toUpperCase()} - FECHAMENTO DE CAIXA`,
+      'DADOS DA OPERACAO',
+      `Operador: ${user?.name || '-'}`,
+      `Emitido em: ${emittedAt}`,
+      brand.addressLine,
+      brand.cityLine,
+      `CNPJ: ${brand.cnpj}`,
+      '--------------------------------',
+      'RESUMO PRINCIPAL',
+      `Total vendido: ${money(resumo.totalVendido)}`,
+      `Qtd vendas: ${String(resumo.quantidadeVendas)}`,
+      `Cancelado: ${money(resumo.totalCancelado)}`,
+      `Qtd cancel.: ${String(resumo.quantidadeCancela)}`,
+      '--------------------------------',
+      'CONFERENCIA DO CAIXA',
+      `Dinheiro esperado: ${money(resumo.saldoDinheiroEsperado)}`,
+      `Dinheiro contado: ${money(Number(dinheiroContado) || 0)}`,
+      `PIX contado: ${money(Number(pixContado) || 0)}`,
+      `Debito contado: ${money(Number(debitoContado) || 0)}`,
+      `Credito contado: ${money(Number(creditoContado) || 0)}`,
+      `Div. Dinheiro: ${money(divergenciaDinheiro || 0)}`,
+      `Div. PIX: ${money(divergenciaPix || 0)}`,
+      `Div. Debito: ${money(divergenciaDebito || 0)}`,
+      `Div. Credito: ${money(divergenciaCredito || 0)}`,
+      '--------------------------------',
+      'MOVIMENTACOES',
+      ...movimentoLines,
+      observacoes.trim() ? '--------------------------------' : '',
+      observacoes.trim() ? 'OBSERVACOES' : '',
+      observacoes.trim() || '',
+      '--------------------------------',
+      'FIM DO FECHAMENTO',
+      ...employeeSignatureBlock(),
+    ]);
   };
 
   const imprimirMovimentacao = (movimentacao: Partial<MovimentacaoCaixa>, saldoDinheiroEsperado?: number) => {
     const tipo = movimentacao.tipo || 'SUPRIMENTO';
-    setMovimentacaoRecibo({
+    const recibo = {
       tipo,
       dataHora: movimentacao.createdAt
         ? new Date(movimentacao.createdAt).toLocaleString('pt-BR')
@@ -183,8 +276,29 @@ export default function FechamentoCaixa() {
       descricao: String(movimentacao.descricao || '').trim() || '-',
       movimentacaoId: String(movimentacao.id || '-'),
       saldoDinheiroEsperado,
-    });
-    printReceiptMode('MOVIMENTACAO');
+    };
+    setMovimentacaoRecibo(recibo);
+    printReceiptTextDirect(`Comprovante de ${tipoLabel[recibo.tipo]}`, [
+      `${(brand.displayName || 'AQUATICKET').toUpperCase()} - COMPROVANTE DE ${tipoLabel[recibo.tipo].toUpperCase()}`,
+      'DADOS DA OPERACAO',
+      `Operador: ${recibo.operador}`,
+      `Data/Hora: ${recibo.dataHora}`,
+      `Movimentacao: ${recibo.movimentacaoId}`,
+      '--------------------------------',
+      'VALOR PRINCIPAL',
+      `${recibo.tipo === 'SANGRIA' ? 'Valor retirado' : 'Valor adicionado'}: ${money(recibo.valor)}`,
+      typeof recibo.saldoDinheiroEsperado === 'number'
+        ? `Saldo esperado apos movimentacao: ${money(recibo.saldoDinheiroEsperado)}`
+        : '',
+      '--------------------------------',
+      'DESCRICAO',
+      recibo.descricao,
+      '--------------------------------',
+      brand.addressLine,
+      brand.cityLine,
+      `CNPJ: ${brand.cnpj}`,
+      ...employeeSignatureBlock(),
+    ]);
   };
 
   const authHeaders = useMemo(
@@ -387,7 +501,12 @@ export default function FechamentoCaixa() {
       setSuprimentoAbertura('');
       setClimaAbertura('SOL');
       await loadAll();
-      printReceiptMode('ABERTURA');
+      printAberturaReceiptDirect({
+        dataHora: new Date(data?.caixa?.dataAbertura || new Date().toISOString()).toLocaleString('pt-BR'),
+        operador: user?.name || '-',
+        suprimentoAbertura: Number((data?.suprimentoAbertura ?? valorSuprimento).toFixed(2)),
+        observacoes: [`Clima: ${climaAbertura}`, observacoes.trim()].filter(Boolean).join(' | '),
+      });
     } catch (error) {
       const message = (error as Error).message || 'Erro ao abrir caixa.';
       if (message.toLowerCase().includes('já existe um caixa aberto no sistema')) {
@@ -547,9 +666,7 @@ export default function FechamentoCaixa() {
 
   const handlePrintAfterClose = async () => {
     setShowPrintChoiceModal(false);
-    setPrintMode('FECHAMENTO');
-    await new Promise((resolve) => window.setTimeout(resolve, 120));
-    window.print();
+    printFechamentoReceiptDirect();
     finalizeCloseFlow();
   };
 
@@ -1036,8 +1153,7 @@ export default function FechamentoCaixa() {
           {isAdmin && (
             <button
               onClick={() => {
-                setPrintMode('FECHAMENTO');
-                window.setTimeout(() => window.print(), 100);
+                printFechamentoReceiptDirect();
               }}
               className="w-full px-4 py-2 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 font-semibold"
             >

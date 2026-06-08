@@ -109,9 +109,26 @@ interface OperationalSettingsInput {
     nfseAdnCnpjConsulta?: string;
     nfseAdnTimeoutMs?: number;
     nfseSerie?: string;
+    nfseAllowProdSerie900Override?: boolean;
     nfseProximoNumero?: number;
     nfseProximoNumeroHomolog?: number;
     nfseProximoNumeroProd?: number;
+    nfseCodigoMunicipio?: string;
+    nfseCodigoMunicipioPrestacao?: string;
+    nfseCodigoServicoMunicipio?: string;
+    nfseItemListaServico?: string;
+    nfseCodigoTributacaoMunicipio?: string;
+    nfseCnae?: string;
+    nfseAliquotaPercentual?: number;
+    nfseNbsCode?: string;
+    nfsePisAliquotaPercentual?: number;
+    nfseCofinsAliquotaPercentual?: number;
+    nfsePisCofinsCst?: string;
+    nfseTpRetPisCofins?: string;
+    nfseTotTribFedPercentual?: number;
+    nfseTotTribEstPercentual?: number;
+    nfseTotTribMunPercentual?: number;
+    nfseAllowAnonymousTomador?: boolean;
     publicSiteBaseUrl?: string;
     publicApiBaseUrl?: string;
     oauthGoogleClientId?: string;
@@ -506,6 +523,10 @@ export class SettingsService {
     `);
     await prisma.$executeRawUnsafe(`
       ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_allow_prod_serie_900_override BOOLEAN NOT NULL DEFAULT false
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
       ADD COLUMN IF NOT EXISTS nfse_proximo_numero BIGINT NOT NULL DEFAULT 1
     `);
     await prisma.$executeRawUnsafe(`
@@ -607,6 +628,73 @@ export class SettingsService {
     await prisma.$executeRawUnsafe(`
       ALTER TABLE "OperationalSettings"
       ADD COLUMN IF NOT EXISTS report_pdf_default_template TEXT NOT NULL DEFAULT 'director'
+    `);
+  }
+
+  private static async ensureOperationalNfseMunicipalColumns() {
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_codigo_municipio TEXT NOT NULL DEFAULT '4115200'
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_codigo_municipio_prestacao TEXT NOT NULL DEFAULT '4115200'
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_codigo_servico_municipio TEXT NOT NULL DEFAULT '12.08.01'
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_item_lista_servico TEXT NOT NULL DEFAULT '12'
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_codigo_tributacao_municipio TEXT NOT NULL DEFAULT '150'
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_cnae TEXT NOT NULL DEFAULT '8230001'
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_aliquota_percentual NUMERIC(10,4) NOT NULL DEFAULT 5
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_nbs_code TEXT NOT NULL DEFAULT '118066300'
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_pis_aliquota_percentual NUMERIC(10,4) NOT NULL DEFAULT 0.65
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_cofins_aliquota_percentual NUMERIC(10,4) NOT NULL DEFAULT 3
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_pis_cofins_cst TEXT NOT NULL DEFAULT '01'
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_tp_ret_pis_cofins TEXT NOT NULL DEFAULT '0'
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_tot_trib_fed_percentual NUMERIC(10,4) NOT NULL DEFAULT 13.45
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_tot_trib_est_percentual NUMERIC(10,4) NOT NULL DEFAULT 0
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_tot_trib_mun_percentual NUMERIC(10,4) NOT NULL DEFAULT 4.37
+    `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "OperationalSettings"
+      ADD COLUMN IF NOT EXISTS nfse_allow_anonymous_tomador BOOLEAN NOT NULL DEFAULT true
     `);
   }
   /**
@@ -738,6 +826,7 @@ export class SettingsService {
     await SettingsService.ensureOperationalSmartTefColumns();
     await SettingsService.ensureOperationalPlugPagBridgeColumns();
     await SettingsService.ensureOperationalPixColumns();
+    await SettingsService.ensureOperationalNfseMunicipalColumns();
     let settings = await prisma.operationalSettings.findFirst({
       orderBy: { updatedAt: 'desc' },
     });
@@ -911,19 +1000,36 @@ export class SettingsService {
       nfse_adn_cnpj_consulta: unknown;
       nfse_adn_timeout_ms: unknown;
       nfse_serie: unknown;
+      nfse_allow_prod_serie_900_override: unknown;
       nfse_proximo_numero: unknown;
       nfse_proximo_numero_homolog: unknown;
       nfse_proximo_numero_prod: unknown;
+      nfse_codigo_municipio: unknown;
+      nfse_codigo_municipio_prestacao: unknown;
+      nfse_codigo_servico_municipio: unknown;
+      nfse_item_lista_servico: unknown;
+      nfse_codigo_tributacao_municipio: unknown;
+      nfse_cnae: unknown;
+      nfse_aliquota_percentual: unknown;
+      nfse_nbs_code: unknown;
+      nfse_pis_aliquota_percentual: unknown;
+      nfse_cofins_aliquota_percentual: unknown;
+      nfse_pis_cofins_cst: unknown;
+      nfse_tp_ret_pis_cofins: unknown;
+      nfse_tot_trib_fed_percentual: unknown;
+      nfse_tot_trib_est_percentual: unknown;
+      nfse_tot_trib_mun_percentual: unknown;
+      nfse_allow_anonymous_tomador: unknown;
     }>>(
-      `SELECT nfse_enabled, nfse_environment, nfse_adn_base_url_homolog, nfse_adn_base_url_prod, nfse_adn_cert_path, nfse_adn_key_path, nfse_adn_pfx_path, nfse_adn_pfx_passphrase, nfse_adn_cnpj_consulta, nfse_adn_timeout_ms, nfse_serie, nfse_proximo_numero, nfse_proximo_numero_homolog, nfse_proximo_numero_prod
+      `SELECT nfse_enabled, nfse_environment, nfse_adn_base_url_homolog, nfse_adn_base_url_prod, nfse_adn_cert_path, nfse_adn_key_path, nfse_adn_pfx_path, nfse_adn_pfx_passphrase, nfse_adn_cnpj_consulta, nfse_adn_timeout_ms, nfse_serie, nfse_allow_prod_serie_900_override, nfse_proximo_numero, nfse_proximo_numero_homolog, nfse_proximo_numero_prod, nfse_codigo_municipio, nfse_codigo_municipio_prestacao, nfse_codigo_servico_municipio, nfse_item_lista_servico, nfse_codigo_tributacao_municipio, nfse_cnae, nfse_aliquota_percentual, nfse_nbs_code, nfse_pis_aliquota_percentual, nfse_cofins_aliquota_percentual, nfse_pis_cofins_cst, nfse_tp_ret_pis_cofins, nfse_tot_trib_fed_percentual, nfse_tot_trib_est_percentual, nfse_tot_trib_mun_percentual, nfse_allow_anonymous_tomador
        FROM "OperationalSettings" WHERE id = $1 LIMIT 1`,
       settings.id
     );
     const nfse = nfseRows[0] || {
       nfse_enabled: false,
       nfse_environment: 'HOMOLOGACAO',
-      nfse_adn_base_url_homolog: 'https://adn.producaorestrita.nfse.gov.br',
-      nfse_adn_base_url_prod: 'https://adn.nfse.gov.br',
+      nfse_adn_base_url_homolog: 'https://sefin.producaorestrita.nfse.gov.br/SefinNacional',
+      nfse_adn_base_url_prod: 'https://sefin.nfse.gov.br/SefinNacional',
       nfse_adn_cert_path: '',
       nfse_adn_key_path: '',
       nfse_adn_pfx_path: '',
@@ -931,9 +1037,26 @@ export class SettingsService {
       nfse_adn_cnpj_consulta: '',
       nfse_adn_timeout_ms: 15000,
       nfse_serie: '900',
+      nfse_allow_prod_serie_900_override: false,
       nfse_proximo_numero: 1,
       nfse_proximo_numero_homolog: 1,
       nfse_proximo_numero_prod: 1,
+      nfse_codigo_municipio: '4115200',
+      nfse_codigo_municipio_prestacao: '4115200',
+      nfse_codigo_servico_municipio: '12.08.01',
+      nfse_item_lista_servico: '12',
+      nfse_codigo_tributacao_municipio: '150',
+      nfse_cnae: '8230001',
+      nfse_aliquota_percentual: 5,
+      nfse_nbs_code: '118066300',
+      nfse_pis_aliquota_percentual: 0.65,
+      nfse_cofins_aliquota_percentual: 3,
+      nfse_pis_cofins_cst: '01',
+      nfse_tp_ret_pis_cofins: '0',
+      nfse_tot_trib_fed_percentual: 13.45,
+      nfse_tot_trib_est_percentual: 0,
+      nfse_tot_trib_mun_percentual: 4.37,
+      nfse_allow_anonymous_tomador: true,
     };
     const nfseEnvironmentValue = String(nfse.nfse_environment || 'HOMOLOGACAO').toUpperCase();
     const nfseProximoNumeroHomolog = Math.max(
@@ -1026,9 +1149,45 @@ export class SettingsService {
       nfseAdnCnpjConsulta: String(nfse.nfse_adn_cnpj_consulta || ''),
       nfseAdnTimeoutMs: Number(nfse.nfse_adn_timeout_ms || 15000),
       nfseSerie: String(nfse.nfse_serie || '900'),
+      nfseAllowProdSerie900Override:
+        nfse.nfse_allow_prod_serie_900_override === true ||
+        String(nfse.nfse_allow_prod_serie_900_override).toLowerCase() === 'true',
       nfseProximoNumero: nfseProximoNumeroCurrent,
       nfseProximoNumeroHomolog,
       nfseProximoNumeroProd,
+      nfseCodigoMunicipio:
+        nfse.nfse_codigo_municipio === undefined || nfse.nfse_codigo_municipio === null
+          ? '4115200'
+          : String(nfse.nfse_codigo_municipio),
+      nfseCodigoMunicipioPrestacao:
+        nfse.nfse_codigo_municipio_prestacao === undefined || nfse.nfse_codigo_municipio_prestacao === null
+          ? '4115200'
+          : String(nfse.nfse_codigo_municipio_prestacao),
+      nfseCodigoServicoMunicipio:
+        nfse.nfse_codigo_servico_municipio === undefined || nfse.nfse_codigo_servico_municipio === null
+          ? '12.08.01'
+          : String(nfse.nfse_codigo_servico_municipio),
+      nfseItemListaServico:
+        nfse.nfse_item_lista_servico === undefined || nfse.nfse_item_lista_servico === null
+          ? '12'
+          : String(nfse.nfse_item_lista_servico),
+      nfseCodigoTributacaoMunicipio:
+        nfse.nfse_codigo_tributacao_municipio === undefined || nfse.nfse_codigo_tributacao_municipio === null
+          ? ''
+          : String(nfse.nfse_codigo_tributacao_municipio),
+      nfseCnae: String(nfse.nfse_cnae || '8230001'),
+      nfseAliquotaPercentual: Number(nfse.nfse_aliquota_percentual || 5),
+      nfseNbsCode: String(nfse.nfse_nbs_code || '118066300'),
+      nfsePisAliquotaPercentual: Number(nfse.nfse_pis_aliquota_percentual || 0.65),
+      nfseCofinsAliquotaPercentual: Number(nfse.nfse_cofins_aliquota_percentual || 3),
+      nfsePisCofinsCst: String(nfse.nfse_pis_cofins_cst || '01'),
+      nfseTpRetPisCofins: String(nfse.nfse_tp_ret_pis_cofins || '0'),
+      nfseTotTribFedPercentual: Number(nfse.nfse_tot_trib_fed_percentual || 13.45),
+      nfseTotTribEstPercentual: Number(nfse.nfse_tot_trib_est_percentual || 0),
+      nfseTotTribMunPercentual: Number(nfse.nfse_tot_trib_mun_percentual || 4.37),
+      nfseAllowAnonymousTomador:
+        nfse.nfse_allow_anonymous_tomador === true ||
+        String(nfse.nfse_allow_anonymous_tomador).toLowerCase() === 'true',
       reportPdfDefaultTemplate: 
         SettingsService.normalizeReportPdfDefaultTemplate(String(blocked.report_pdf_default_template || 'director')) || 
         'director', 
@@ -1049,6 +1208,7 @@ export class SettingsService {
     const existing = await prisma.operationalSettings.findFirst({
       orderBy: { updatedAt: 'desc' },
     });
+    const currentSettings = (existing ? await SettingsService.getOperationalSettings() : {}) as Record<string, unknown>;
     const {
       blockedDatesPdv: _blockedDatesPdv,
       blockedDatesSite: _blockedDatesSite,
@@ -1101,9 +1261,26 @@ export class SettingsService {
       nfseAdnCnpjConsulta: _nfseAdnCnpjConsulta,
       nfseAdnTimeoutMs: _nfseAdnTimeoutMs,
       nfseSerie: _nfseSerie,
+      nfseAllowProdSerie900Override: _nfseAllowProdSerie900Override,
       nfseProximoNumero: _nfseProximoNumero,
       nfseProximoNumeroHomolog: _nfseProximoNumeroHomolog,
       nfseProximoNumeroProd: _nfseProximoNumeroProd,
+      nfseCodigoMunicipio: _nfseCodigoMunicipio,
+      nfseCodigoMunicipioPrestacao: _nfseCodigoMunicipioPrestacao,
+      nfseCodigoServicoMunicipio: _nfseCodigoServicoMunicipio,
+      nfseItemListaServico: _nfseItemListaServico,
+      nfseCodigoTributacaoMunicipio: _nfseCodigoTributacaoMunicipio,
+      nfseCnae: _nfseCnae,
+      nfseAliquotaPercentual: _nfseAliquotaPercentual,
+      nfseNbsCode: _nfseNbsCode,
+      nfsePisAliquotaPercentual: _nfsePisAliquotaPercentual,
+      nfseCofinsAliquotaPercentual: _nfseCofinsAliquotaPercentual,
+      nfsePisCofinsCst: _nfsePisCofinsCst,
+      nfseTpRetPisCofins: _nfseTpRetPisCofins,
+      nfseTotTribFedPercentual: _nfseTotTribFedPercentual,
+      nfseTotTribEstPercentual: _nfseTotTribEstPercentual,
+      nfseTotTribMunPercentual: _nfseTotTribMunPercentual,
+      nfseAllowAnonymousTomador: _nfseAllowAnonymousTomador,
       publicSiteBaseUrl: _publicSiteBaseUrl, 
       publicApiBaseUrl: _publicApiBaseUrl, 
       oauthGoogleClientId: _oauthGoogleClientId,
@@ -1213,10 +1390,88 @@ export class SettingsService {
       14
     );
     const normalizedNfseAdnTimeoutMs = SettingsService.normalizeSmartTefTimeout(data.nfseAdnTimeoutMs);
+    const normalizedNfseAllowProdSerie900Override =
+      data.nfseAllowProdSerie900Override === undefined ? undefined : Boolean(data.nfseAllowProdSerie900Override);
+    const normalizedNfseCodigoMunicipio = SettingsService.normalizeOptionalText(
+      String(data.nfseCodigoMunicipio || '').replace(/\D/g, ''),
+      7
+    );
+    const normalizedNfseCodigoMunicipioPrestacao = SettingsService.normalizeOptionalText(
+      String(data.nfseCodigoMunicipioPrestacao || '').replace(/\D/g, ''),
+      7
+    );
+    const normalizedNfseCodigoServicoMunicipio = SettingsService.normalizeOptionalText(
+      String(data.nfseCodigoServicoMunicipio || '').trim(),
+      32
+    );
+    const normalizedNfseItemListaServico = SettingsService.normalizeOptionalText(
+      String(data.nfseItemListaServico || '').trim(),
+      16
+    );
+    const normalizedNfseCodigoTributacaoMunicipio = SettingsService.normalizeOptionalText(
+      String(data.nfseCodigoTributacaoMunicipio || '').trim(),
+      16
+    );
+    const normalizedNfseCnae = SettingsService.normalizeOptionalText(
+      String(data.nfseCnae || '').replace(/\D/g, ''),
+      10
+    );
+    const normalizedNfseAliquotaPercentual =
+      data.nfseAliquotaPercentual === undefined || data.nfseAliquotaPercentual === null
+        ? undefined
+        : Number.isFinite(Number(data.nfseAliquotaPercentual))
+          ? Math.max(0, Number(data.nfseAliquotaPercentual))
+          : undefined;
+    const normalizedNfseNbsCode = SettingsService.normalizeOptionalText(
+      String(data.nfseNbsCode || '').replace(/\D/g, ''),
+      9
+    );
+    const normalizedNfsePisAliquotaPercentual =
+      data.nfsePisAliquotaPercentual === undefined || data.nfsePisAliquotaPercentual === null
+        ? undefined
+        : Number.isFinite(Number(data.nfsePisAliquotaPercentual))
+          ? Math.max(0, Number(data.nfsePisAliquotaPercentual))
+          : undefined;
+    const normalizedNfseCofinsAliquotaPercentual =
+      data.nfseCofinsAliquotaPercentual === undefined || data.nfseCofinsAliquotaPercentual === null
+        ? undefined
+        : Number.isFinite(Number(data.nfseCofinsAliquotaPercentual))
+          ? Math.max(0, Number(data.nfseCofinsAliquotaPercentual))
+          : undefined;
+    const normalizedNfsePisCofinsCst = SettingsService.normalizeOptionalText(
+      String(data.nfsePisCofinsCst || '').trim(),
+      4
+    );
+    const normalizedNfseTpRetPisCofins = SettingsService.normalizeOptionalText(
+      String(data.nfseTpRetPisCofins || '').trim(),
+      4
+    );
+    const normalizedNfseTotTribFedPercentual =
+      data.nfseTotTribFedPercentual === undefined || data.nfseTotTribFedPercentual === null
+        ? undefined
+        : Number.isFinite(Number(data.nfseTotTribFedPercentual))
+          ? Math.max(0, Number(data.nfseTotTribFedPercentual))
+          : undefined;
+    const normalizedNfseTotTribEstPercentual =
+      data.nfseTotTribEstPercentual === undefined || data.nfseTotTribEstPercentual === null
+        ? undefined
+        : Number.isFinite(Number(data.nfseTotTribEstPercentual))
+          ? Math.max(0, Number(data.nfseTotTribEstPercentual))
+          : undefined;
+    const normalizedNfseTotTribMunPercentual =
+      data.nfseTotTribMunPercentual === undefined || data.nfseTotTribMunPercentual === null
+        ? undefined
+        : Number.isFinite(Number(data.nfseTotTribMunPercentual))
+          ? Math.max(0, Number(data.nfseTotTribMunPercentual))
+          : undefined;
+    const normalizedNfseAllowAnonymousTomador =
+      data.nfseAllowAnonymousTomador === undefined ? undefined : Boolean(data.nfseAllowAnonymousTomador);
     // Travamento de série por ambiente para reduzir erro operacional:
     // Homologação = 900, Produção = 1.
     const normalizedNfseSerie =
-      (normalizedNfseEnvironment ?? 'HOMOLOGACAO') === 'PRODUCAO' ? '1' : '900';
+      (normalizedNfseEnvironment ?? 'HOMOLOGACAO') === 'PRODUCAO'
+        ? (normalizedNfseAllowProdSerie900Override ? '900' : '1')
+        : '900';
     const normalizedNfseProximoNumero = Math.max(1, Math.floor(Number(data.nfseProximoNumero || 1) || 1));
     const normalizedNfseProximoNumeroHomolog = Math.max(
       1,
@@ -1238,6 +1493,81 @@ export class SettingsService {
         : (normalizedNfseEnvironment ?? 'HOMOLOGACAO') === 'PRODUCAO'
           ? normalizedNfseProximoNumero
           : normalizedNfseProximoNumeroProd;
+    const finalNfseEnabled = normalizedNfseEnabled ?? Boolean(currentSettings.nfseEnabled);
+    const finalNfseEnvironment = String(
+      normalizedNfseEnvironment ?? currentSettings.nfseEnvironment ?? 'HOMOLOGACAO'
+    ).trim().toUpperCase() || 'HOMOLOGACAO';
+    const finalNfseAdnBaseUrlHomolog =
+      normalizedNfseAdnBaseUrlHomolog ?? String(currentSettings.nfseAdnBaseUrlHomolog || '');
+    const finalNfseAdnBaseUrlProd =
+      normalizedNfseAdnBaseUrlProd ?? String(currentSettings.nfseAdnBaseUrlProd || '');
+    const finalNfseAdnCertPath =
+      normalizedNfseAdnCertPath ?? String(currentSettings.nfseAdnCertPath || '');
+    const finalNfseAdnKeyPath =
+      normalizedNfseAdnKeyPath ?? String(currentSettings.nfseAdnKeyPath || '');
+    const finalNfseAdnPfxPath =
+      normalizedNfseAdnPfxPath ?? String(currentSettings.nfseAdnPfxPath || '');
+    const finalNfseAdnPfxPassphrase =
+      normalizedNfseAdnPfxPassphrase ?? String(currentSettings.nfseAdnPfxPassphrase || '');
+    const finalNfseAdnCnpjConsulta =
+      normalizedNfseAdnCnpjConsulta ?? String(currentSettings.nfseAdnCnpjConsulta || '');
+    const finalNfseAdnTimeoutMs =
+      normalizedNfseAdnTimeoutMs ?? Number(currentSettings.nfseAdnTimeoutMs || 15000);
+    const finalNfseAllowProdSerie900Override =
+      normalizedNfseAllowProdSerie900Override ?? Boolean(currentSettings.nfseAllowProdSerie900Override);
+    const finalNfseSerie =
+      data.nfseSerie !== undefined
+        ? normalizedNfseSerie
+        : String(
+            currentSettings.nfseSerie
+            || (finalNfseEnvironment === 'PRODUCAO'
+              ? (finalNfseAllowProdSerie900Override ? '900' : '1')
+              : '900')
+          );
+    const finalNfseCodigoMunicipio =
+      normalizedNfseCodigoMunicipio ?? String(currentSettings.nfseCodigoMunicipio ?? '4115200');
+    const finalNfseCodigoMunicipioPrestacao =
+      normalizedNfseCodigoMunicipioPrestacao ?? String(currentSettings.nfseCodigoMunicipioPrestacao ?? '4115200');
+    const finalNfseCodigoServicoMunicipio =
+      normalizedNfseCodigoServicoMunicipio ?? String(currentSettings.nfseCodigoServicoMunicipio || '12.08.01');
+    const finalNfseItemListaServico =
+      normalizedNfseItemListaServico ?? String(currentSettings.nfseItemListaServico || '12');
+    const finalNfseCodigoTributacaoMunicipio =
+      normalizedNfseCodigoTributacaoMunicipio ?? String(currentSettings.nfseCodigoTributacaoMunicipio ?? '150');
+    const finalNfseCnae =
+      normalizedNfseCnae ?? String(currentSettings.nfseCnae || '8230001');
+    const finalNfseAliquotaPercentual =
+      normalizedNfseAliquotaPercentual ?? Number(currentSettings.nfseAliquotaPercentual || 5);
+    const finalNfseNbsCode =
+      normalizedNfseNbsCode ?? String(currentSettings.nfseNbsCode || '118066300');
+    const finalNfsePisAliquotaPercentual =
+      normalizedNfsePisAliquotaPercentual ?? Number(currentSettings.nfsePisAliquotaPercentual || 0.65);
+    const finalNfseCofinsAliquotaPercentual =
+      normalizedNfseCofinsAliquotaPercentual ?? Number(currentSettings.nfseCofinsAliquotaPercentual || 3);
+    const finalNfsePisCofinsCst =
+      normalizedNfsePisCofinsCst ?? String(currentSettings.nfsePisCofinsCst || '01');
+    const finalNfseTpRetPisCofins =
+      normalizedNfseTpRetPisCofins ?? String(currentSettings.nfseTpRetPisCofins || '0');
+    const finalNfseTotTribFedPercentual =
+      normalizedNfseTotTribFedPercentual ?? Number(currentSettings.nfseTotTribFedPercentual || 13.45);
+    const finalNfseTotTribEstPercentual =
+      normalizedNfseTotTribEstPercentual ?? Number(currentSettings.nfseTotTribEstPercentual || 0);
+    const finalNfseTotTribMunPercentual =
+      normalizedNfseTotTribMunPercentual ?? Number(currentSettings.nfseTotTribMunPercentual || 4.37);
+    const finalNfseAllowAnonymousTomador =
+      normalizedNfseAllowAnonymousTomador ?? Boolean(currentSettings.nfseAllowAnonymousTomador ?? true);
+    const persistedNfseProximoNumeroHomolog =
+      data.nfseProximoNumeroHomolog !== undefined
+        ? normalizedNfseProximoNumeroHomolog
+        : finalNfseEnvironment === 'PRODUCAO'
+          ? Number(currentSettings.nfseProximoNumeroHomolog || normalizedNfseProximoNumeroHomolog)
+          : normalizedNfseProximoNumero;
+    const persistedNfseProximoNumeroProd =
+      data.nfseProximoNumeroProd !== undefined
+        ? normalizedNfseProximoNumeroProd
+        : finalNfseEnvironment === 'PRODUCAO'
+          ? normalizedNfseProximoNumero
+          : Number(currentSettings.nfseProximoNumeroProd || normalizedNfseProximoNumeroProd);
     const normalizedPublicSiteBaseUrl = SettingsService.normalizeOptionalText(data.publicSiteBaseUrl, 1024); 
     const normalizedPublicApiBaseUrl = SettingsService.normalizeOptionalText(data.publicApiBaseUrl, 1024);
     const normalizedOauthGoogleClientId = SettingsService.normalizeOptionalText(data.oauthGoogleClientId, 512);
@@ -1496,24 +1826,58 @@ export class SettingsService {
            nfse_adn_cnpj_consulta = $9::text,
            nfse_adn_timeout_ms = $10::integer,
            nfse_serie = $11::text,
-           nfse_proximo_numero = $12::bigint,
-           nfse_proximo_numero_homolog = $13::bigint,
-           nfse_proximo_numero_prod = $14::bigint
-       WHERE id = $15`,
-      normalizedNfseEnabled ?? false,
-      normalizedNfseEnvironment ?? 'HOMOLOGACAO',
-      normalizedNfseAdnBaseUrlHomolog ?? '',
-      normalizedNfseAdnBaseUrlProd ?? '',
-      normalizedNfseAdnCertPath ?? '',
-      normalizedNfseAdnKeyPath ?? '',
-      normalizedNfseAdnPfxPath ?? '',
-      normalizedNfseAdnPfxPassphrase ?? '',
-      normalizedNfseAdnCnpjConsulta ?? '',
-      normalizedNfseAdnTimeoutMs ?? 15000,
-      normalizedNfseSerie,
+           nfse_allow_prod_serie_900_override = $12::boolean,
+      nfse_proximo_numero = $13::bigint,
+      nfse_proximo_numero_homolog = $14::bigint,
+      nfse_proximo_numero_prod = $15::bigint,
+      nfse_codigo_municipio = $16::text,
+      nfse_codigo_municipio_prestacao = $17::text,
+      nfse_codigo_servico_municipio = $18::text,
+      nfse_item_lista_servico = $19::text,
+      nfse_codigo_tributacao_municipio = $20::text,
+      nfse_cnae = $21::text,
+      nfse_aliquota_percentual = $22::numeric,
+      nfse_nbs_code = $23::text,
+      nfse_pis_aliquota_percentual = $24::numeric,
+      nfse_cofins_aliquota_percentual = $25::numeric,
+      nfse_pis_cofins_cst = $26::text,
+      nfse_tp_ret_pis_cofins = $27::text,
+      nfse_tot_trib_fed_percentual = $28::numeric,
+      nfse_tot_trib_est_percentual = $29::numeric,
+      nfse_tot_trib_mun_percentual = $30::numeric,
+      nfse_allow_anonymous_tomador = $31::boolean
+       WHERE id = $32`,
+      finalNfseEnabled,
+      finalNfseEnvironment,
+      finalNfseAdnBaseUrlHomolog,
+      finalNfseAdnBaseUrlProd,
+      finalNfseAdnCertPath,
+      finalNfseAdnKeyPath,
+      finalNfseAdnPfxPath,
+      finalNfseAdnPfxPassphrase,
+      finalNfseAdnCnpjConsulta,
+      finalNfseAdnTimeoutMs,
+      finalNfseSerie,
+      finalNfseAllowProdSerie900Override,
       normalizedNfseProximoNumero,
-      finalNfseProximoNumeroHomolog,
-      finalNfseProximoNumeroProd,
+      persistedNfseProximoNumeroHomolog,
+      persistedNfseProximoNumeroProd,
+      finalNfseCodigoMunicipio,
+      finalNfseCodigoMunicipioPrestacao,
+      finalNfseCodigoServicoMunicipio,
+      finalNfseItemListaServico,
+      finalNfseCodigoTributacaoMunicipio,
+      finalNfseCnae,
+      finalNfseAliquotaPercentual,
+      finalNfseNbsCode,
+      finalNfsePisAliquotaPercentual,
+      finalNfseCofinsAliquotaPercentual,
+      finalNfsePisCofinsCst,
+      finalNfseTpRetPisCofins,
+      finalNfseTotTribFedPercentual,
+      finalNfseTotTribEstPercentual,
+      finalNfseTotTribMunPercentual,
+      finalNfseAllowAnonymousTomador,
       saved.id
     );
 

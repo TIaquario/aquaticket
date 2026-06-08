@@ -105,6 +105,7 @@ model CustomerOrder {
   Order         Order         @relation(fields: [orderId], references: [id])
 
   @@index([customerId])
+  @@index([customerId, createdAt], map: "CustomerOrder_customerId_createdAt_idx")
 }
 
 model FechamentoCaixa {
@@ -194,6 +195,9 @@ model Order {
   User               User                @relation(fields: [userId], references: [id])
   OrderItem          OrderItem[]
   Transaction        Transaction[]
+
+  @@index([userId, createdAt], map: "Order_userId_createdAt_idx")
+  @@index([status, createdAt], map: "Order_status_createdAt_idx")
 }
 
 model OrderItem {
@@ -265,7 +269,8 @@ model Ticket {
   TicketBatch    TicketBatch[]
   WishlistItem   WishlistItem[]
 
-  @@index([isActive])
+  @@index([isActive], map: "Ticket_isActive_idx")
+  @@index([stock], map: "Ticket_stock_idx")
   @@index([category])
   @@index([sessionDate])
 }
@@ -312,6 +317,9 @@ model TicketInstance {
   usedCount   Int          @default(0)
   qrCode      String?      @unique
   OrderItem   OrderItem    @relation(fields: [orderItemId], references: [id])
+
+  @@index([status, createdAt], map: "TicketInstance_status_createdAt_idx")
+  @@index([qrCode], map: "TicketInstance_qrCode_idx")
 }
 
 model Transaction {

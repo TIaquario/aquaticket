@@ -1,0 +1,530 @@
+diff --git a/pdv-frontend/src/pages/NfseEmissaoManual.tsx b/pdv-frontend/src/pages/NfseEmissaoManual.tsx
+index 04ef34f..33ff074 100644
+--- a/pdv-frontend/src/pages/NfseEmissaoManual.tsx
++++ b/pdv-frontend/src/pages/NfseEmissaoManual.tsx
+@@ -77,6 +77,8 @@ type NfseAutofillConfig = {
+   prestadorCnpj: string;
+   prestadorInscricaoMunicipal: string;
+   prestadorUf: string;
++  serie: string;
++  proximoNumero: number;
+ };
+ 
+ type NfseMunicipalDefaults = {
+@@ -91,6 +93,8 @@ type NfseMunicipalDefaults = {
+ 
+ const NFSE_DEFAULTS_STORAGE_KEY = 'nfse_municipal_defaults_v1';
+ const NFSE_ADN_PAYLOAD_STORAGE_KEY = 'nfse_adn_payload_v1';
++const NFSE_AUTOFILL_STORAGE_KEY = 'nfse_autofill_config_v1';
++const NFSE_ALLOW_ANON_TOMADOR_STORAGE_KEY = 'nfse_allow_anonymous_tomador_v1';
+ 
+ const card = 'bg-white border border-slate-200 rounded-xl shadow-sm';
+ const input =
+@@ -108,7 +112,7 @@ const moneyToCents = (value?: number | null) => Math.round(Number(value || 0) *
+ 
+ const hasPlaceholderToken = (value: unknown): boolean => String(value ?? '').toUpperCase().includes('PREENCHER_');
+ 
+-const validateNfsePayloadForSubmit = (payload: unknown): string[] => {
++const validateNfsePayloadForSubmit = (payload: unknown, options?: { allowAnonymousTomador?: boolean }): string[] => {
+   const errors: string[] = [];
+   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+     return ['Payload inválido: estrutura principal deve ser um objeto JSON.'];
+@@ -133,7 +137,7 @@ const validateNfsePayloadForSubmit = (payload: unknown): string[] => {
+     { label: 'dps.prestador.cpfCnpj', value: prestador?.cpfCnpj },
+     { label: 'dps.prestador.inscricaoMunicipal', value: prestador?.inscricaoMunicipal },
+     { label: 'dps.prestador.codigoMunicipio', value: prestador?.codigoMunicipio },
+-    { label: 'dps.tomador.cpfCnpj', value: tomador?.cpfCnpj },
++    ...(options?.allowAnonymousTomador ? [] : [{ label: 'dps.tomador.cpfCnpj', value: tomador?.cpfCnpj }]),
+     { label: 'dps.tomador.razaoNome', value: tomador?.razaoNome },
+     { label: 'dps.servico.codigoServicoMunicipio', value: servico?.codigoServicoMunicipio },
+     { label: 'dps.servico.itemListaServico', value: servico?.itemListaServico },
+@@ -193,6 +197,8 @@ export function NfseEmissaoManual() {
+   const [consultaDpsId, setConsultaDpsId] = useState('');
+   const [adnConsultando, setAdnConsultando] = useState(false);
+   const [payloadValidationErrors, setPayloadValidationErrors] = useState<string[]>([]);
++  const [exportingAdnJson, setExportingAdnJson] = useState(false);
++  const [allowAnonymousTomador, setAllowAnonymousTomador] = useState(false);
+   const [municipalDefaults, setMunicipalDefaults] = useState<NfseMunicipalDefaults>({
+     codigoMunicipio: '',
+     codigoMunicipioPrestacao: '',
+@@ -207,6 +213,8 @@ export function NfseEmissaoManual() {
+     prestadorCnpj: '',
+     prestadorInscricaoMunicipal: '',
+     prestadorUf: 'SP',
++    serie: '900',
++    proximoNumero: 1,
+   });
+ 
+   const notify = (type: 'success' | 'error' | 'info', text: string) => {
+@@ -324,6 +332,30 @@ export function NfseEmissaoManual() {
+     void loadList();
+   }, [loadList]);
+ 
++  useEffect(() => {
++    try {
++      const raw = localStorage.getItem(NFSE_AUTOFILL_STORAGE_KEY);
++      if (!raw) return;
++      const parsed = JSON.parse(raw) as Partial<NfseAutofillConfig>;
++      setNfseAutofillConfig((prev) => ({
++        ...prev,
++        ...parsed,
++      }));
++    } catch {
++      // no-op
++    }
++  }, []);
++
++  useEffect(() => {
++    try {
++      const raw = localStorage.getItem(NFSE_ALLOW_ANON_TOMADOR_STORAGE_KEY);
++      if (!raw) return;
++      setAllowAnonymousTomador(raw === 'true');
++    } catch {
++      // no-op
++    }
++  }, []);
++
+   useEffect(() => {
+     const loadAutofillConfig = async () => {
+       if (!token) return;
+@@ -350,13 +382,24 @@ export function NfseEmissaoManual() {
+         const prestadorCnpj = String(company.document || '').replace(/\D/g, '');
+         const prestadorInscricaoMunicipal = String(company.cityRegistration || '').trim();
+         const prestadorUf = String(company.state || 'SP').trim().toUpperCase() || 'SP';
++        const cnaeFromCompany = String(company.cnaeCode || '').replace(/\D/g, '').trim();
++        const serie = String(operational.nfseSerie || '900').trim() || '900';
++        const proximoNumero = Math.max(1, Number(operational.nfseProximoNumero || 1));
+ 
+         setNfseAutofillConfig({
+           ambiente,
+           prestadorCnpj,
+           prestadorInscricaoMunicipal,
+           prestadorUf,
++          serie,
++          proximoNumero,
+         });
++        if (cnaeFromCompany) {
++          setMunicipalDefaults((prev) => ({
++            ...prev,
++            cnae: prev.cnae || cnaeFromCompany,
++          }));
++        }
+       } catch {
+         // Sem bloquear o fluxo: se falhar, o usuário ainda pode preencher manualmente.
+       }
+@@ -397,6 +440,22 @@ export function NfseEmissaoManual() {
+     }
+   }, [adnPayload]);
+ 
++  useEffect(() => {
++    try {
++      localStorage.setItem(NFSE_AUTOFILL_STORAGE_KEY, JSON.stringify(nfseAutofillConfig));
++    } catch {
++      // no-op
++    }
++  }, [nfseAutofillConfig]);
++
++  useEffect(() => {
++    try {
++      localStorage.setItem(NFSE_ALLOW_ANON_TOMADOR_STORAGE_KEY, allowAnonymousTomador ? 'true' : 'false');
++    } catch {
++      // no-op
++    }
++  }, [allowAnonymousTomador]);
++
+   useEffect(() => {
+     const runPreview = async () => {
+       if (!token) return;
+@@ -578,7 +637,7 @@ export function NfseEmissaoManual() {
+         return;
+       }
+ 
+-      const errors = validateNfsePayloadForSubmit(payload);
++      const errors = validateNfsePayloadForSubmit(payload, { allowAnonymousTomador });
+       setPayloadValidationErrors(errors);
+       if (errors.length > 0) {
+         notify('error', 'Corrija os campos obrigatórios do payload antes de transmitir.');
+@@ -610,6 +669,22 @@ export function NfseEmissaoManual() {
+       const data = (await response.json()) as { success?: boolean; status?: number; error?: string; data?: unknown };
+       if (!response.ok) throw new Error(data.error || 'Falha na emissao pelo Sistema Nacional NFS-e.');
+       setAdnResponse(JSON.stringify(data, null, 2));
++      if (data.success && adnContentType === 'application/json') {
++        const nextNumero = Math.max(1, (nfseAutofillConfig.proximoNumero || 1) + 1);
++        setNfseAutofillConfig((prev) => ({ ...prev, proximoNumero: nextNumero }));
++        try {
++          await fetch(apiUrl('/api/settings/operational'), {
++            method: 'POST',
++            headers: {
++              Authorization: `Bearer ${token}`,
++              'Content-Type': 'application/json',
++            },
++            body: JSON.stringify({ nfseProximoNumero: nextNumero }),
++          });
++        } catch {
++          // Nao bloqueia a emissao se falhar apenas a persistencia do proximo numero.
++        }
++      }
+       notify(data.success ? 'success' : 'info', `Retorno ADN HTTP ${data.status ?? response.status}.`);
+     } catch (error) {
+       setAdnResponse(String((error as Error).message || error));
+@@ -629,17 +704,19 @@ export function NfseEmissaoManual() {
+     const isoDate = now.toISOString();
+     const competencia = isoDate.slice(0, 10);
+     const idBase = `AQT-${competencia.replace(/-/g, '')}-${ids[0].slice(0, 8)}-${ids.length}`;
+-    const numeroBase = String(Date.now()).slice(-15).padStart(15, '0');
++    const numeroBase = String(nfseAutofillConfig.proximoNumero || 1);
+ 
+     const aliquotaPercent = Number(String(municipalDefaults.aliquotaPercentual || '').replace(',', '.'));
+     const aliquotaDecimal = Number.isFinite(aliquotaPercent) ? aliquotaPercent / 100 : 0;
+ 
++    const tomadorSemIdentificacao = allowAnonymousTomador && !clienteCpf;
++
+     return {
+       ambiente: nfseAutofillConfig.ambiente,
+       dps: {
+         id: idBase,
+         versao: '1.00',
+-        serie: '00001',
++        serie: nfseAutofillConfig.serie || '900',
+         numero: numeroBase,
+         dataEmissao: isoDate,
+         competencia,
+@@ -655,8 +732,8 @@ export function NfseEmissaoManual() {
+         },
+         tomador: {
+           tipoPessoa: clienteCpf.length === 14 ? 2 : 1,
+-          cpfCnpj: clienteCpf || 'PREENCHER_CPF_CNPJ_TOMADOR',
+-          razaoNome: clienteNome,
++          ...(tomadorSemIdentificacao ? {} : { cpfCnpj: clienteCpf || 'PREENCHER_CPF_CNPJ_TOMADOR' }),
++          razaoNome: tomadorSemIdentificacao ? 'CONSUMIDOR NAO IDENTIFICADO' : clienteNome,
+           email: clienteEmail || 'PREENCHER_EMAIL_TOMADOR',
+           telefone: clienteTelefone || 'PREENCHER_TELEFONE_TOMADOR',
+           endereco: {
+@@ -727,7 +804,7 @@ export function NfseEmissaoManual() {
+     const payloadBase = buildPayloadBase(ids);
+     setAdnPayload(JSON.stringify(payloadBase, null, 2));
+     setPayloadValidationErrors([]);
+-  }, [selectedMovIds, selectedMovId, selectedTotal, details, municipalDefaults, nfseAutofillConfig, adnContentType]);
++  }, [selectedMovIds, selectedMovId, selectedTotal, details, municipalDefaults, nfseAutofillConfig, adnContentType, allowAnonymousTomador]);
+ 
+   const handleConsultarNfse = async () => {
+     if (!token) return;
+@@ -783,6 +860,79 @@ export function NfseEmissaoManual() {
+     }
+   };
+ 
++  const handleExportAdnResponseJson = () => {
++    if (!adnResponse.trim()) {
++      notify('info', 'Nenhum retorno da API para exportar.');
++      return;
++    }
++    try {
++      setExportingAdnJson(true);
++      const blob = new Blob([adnResponse], { type: 'application/json;charset=utf-8' });
++      const url = URL.createObjectURL(blob);
++      const a = document.createElement('a');
++      a.href = url;
++      a.download = `nfse-adn-retorno-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
++      document.body.appendChild(a);
++      a.click();
++      document.body.removeChild(a);
++      URL.revokeObjectURL(url);
++      notify('success', 'Retorno da NFS-e exportado em JSON.');
++    } catch (error) {
++      notify('error', `Erro ao exportar retorno: ${(error as Error).message}`);
++    } finally {
++      setExportingAdnJson(false);
++    }
++  };
++
++  const handlePrintAdnResponse = () => {
++    if (!adnResponse.trim()) {
++      notify('info', 'Nenhum retorno da API para imprimir.');
++      return;
++    }
++    try {
++      let parsed: unknown = null;
++      try {
++        parsed = JSON.parse(adnResponse);
++      } catch {
++        parsed = null;
++      }
++
++      const pretty = parsed ? JSON.stringify(parsed, null, 2) : adnResponse;
++      const title = `Comprovante NFS-e - ${new Date().toLocaleString('pt-BR')}`;
++      const html = `<!doctype html>
++<html lang="pt-BR">
++<head>
++  <meta charset="utf-8" />
++  <title>${title}</title>
++  <style>
++    body { font-family: Arial, sans-serif; margin: 24px; color: #0f172a; }
++    h1 { font-size: 18px; margin-bottom: 8px; }
++    .meta { font-size: 12px; color: #334155; margin-bottom: 16px; }
++    pre { white-space: pre-wrap; word-break: break-word; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; font-size: 12px; }
++  </style>
++</head>
++<body>
++  <h1>Comprovante de Retorno NFS-e</h1>
++  <div class="meta">Gerado pelo AquaTicket em ${new Date().toLocaleString('pt-BR')}</div>
++  <pre>${pretty.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</pre>
++</body>
++</html>`;
++      const w = window.open('', '_blank', 'noopener,noreferrer,width=900,height=700');
++      if (!w) {
++        notify('error', 'Não foi possível abrir a janela de impressão.');
++        return;
++      }
++      w.document.open();
++      w.document.write(html);
++      w.document.close();
++      w.focus();
++      w.print();
++      notify('success', 'Comprovante de retorno pronto para impressão.');
++    } catch (error) {
++      notify('error', `Erro ao preparar impressão: ${(error as Error).message}`);
++    }
++  };
++
+   return (
+     <div className="space-y-4">
+       <div className="rounded-2xl border border-slate-200 bg-gradient-to-r from-slate-50 via-white to-cyan-50 p-4 shadow-sm sm:p-5">
+@@ -1016,6 +1166,80 @@ export function NfseEmissaoManual() {
+         <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
+           <p className="text-xs font-semibold uppercase tracking-wide text-amber-800">Parâmetros municipais fixos</p>
+           <div className="mt-2 grid gap-2 md:grid-cols-4">
++            <input
++              className={input}
++              placeholder="CNPJ do prestador (somente números)"
++              value={nfseAutofillConfig.prestadorCnpj}
++              onChange={(e) =>
++                setNfseAutofillConfig((p) => ({
++                  ...p,
++                  prestadorCnpj: e.target.value.replace(/\D/g, ''),
++                }))
++              }
++            />
++            <input
++              className={input}
++              placeholder="Inscrição municipal do prestador"
++              value={nfseAutofillConfig.prestadorInscricaoMunicipal}
++              onChange={(e) =>
++                setNfseAutofillConfig((p) => ({
++                  ...p,
++                  prestadorInscricaoMunicipal: e.target.value,
++                }))
++              }
++            />
++            <input
++              className={input}
++              maxLength={2}
++              placeholder="UF do prestador (ex.: SP)"
++              value={nfseAutofillConfig.prestadorUf}
++              onChange={(e) =>
++                setNfseAutofillConfig((p) => ({
++                  ...p,
++                  prestadorUf: e.target.value.toUpperCase().slice(0, 2),
++                }))
++              }
++            />
++            <select
++              className={input}
++              value={nfseAutofillConfig.ambiente}
++              onChange={(e) =>
++                setNfseAutofillConfig((p) => ({
++                  ...p,
++                  ambiente: e.target.value === 'producao' ? 'producao' : 'homologacao',
++                }))
++              }
++            >
++              <option value="homologacao">Homologação</option>
++              <option value="producao">Produção</option>
++            </select>
++          </div>
++          <div className="mt-2 grid gap-2 md:grid-cols-4">
++            <input
++              className={input}
++              placeholder="Série NFS-e (ex.: 900)"
++              value={nfseAutofillConfig.serie}
++              onChange={(e) =>
++                setNfseAutofillConfig((p) => ({
++                  ...p,
++                  serie: e.target.value.toUpperCase().slice(0, 20),
++                }))
++              }
++            />
++            <input
++              className={input}
++              type="number"
++              min={1}
++              step={1}
++              placeholder="Próximo número"
++              value={nfseAutofillConfig.proximoNumero}
++              onChange={(e) =>
++                setNfseAutofillConfig((p) => ({
++                  ...p,
++                  proximoNumero: Math.max(1, Number(e.target.value || 1)),
++                }))
++              }
++            />
+             <input className={input} placeholder="Código município (IBGE)" value={municipalDefaults.codigoMunicipio} onChange={(e) => setMunicipalDefaults((p) => ({ ...p, codigoMunicipio: e.target.value }))} />
+             <input className={input} placeholder="Município prestação (IBGE)" value={municipalDefaults.codigoMunicipioPrestacao} onChange={(e) => setMunicipalDefaults((p) => ({ ...p, codigoMunicipioPrestacao: e.target.value }))} />
+             <input className={input} placeholder="Código serviço municipal" value={municipalDefaults.codigoServicoMunicipio} onChange={(e) => setMunicipalDefaults((p) => ({ ...p, codigoServicoMunicipio: e.target.value }))} />
+@@ -1033,6 +1257,18 @@ export function NfseEmissaoManual() {
+               Salvar parâmetros municipais
+             </button>
+           </div>
++          <p className="mt-2 text-[11px] text-amber-900">
++            Dica: estes campos alimentam automaticamente o payload (prestador e serviço) e evitam falhas de validação na transmissão.
++          </p>
++          <label className="mt-2 inline-flex items-center gap-2 text-xs font-semibold text-amber-900">
++            <input
++              type="checkbox"
++              checked={allowAnonymousTomador}
++              onChange={(e) => setAllowAnonymousTomador(e.target.checked)}
++              className="h-4 w-4 rounded border-amber-300 text-amber-600 focus:ring-amber-500"
++            />
++            Permitir tomador não identificado (sem CPF/CNPJ quando permitido pelo município)
++          </label>
+         </div>
+         <div className="mt-3 grid gap-3 md:grid-cols-2">
+           <div>
+@@ -1122,7 +1358,26 @@ export function NfseEmissaoManual() {
+         </div>
+ 
+         <div className="mt-4">
+-          <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-600">Retorno da API nacional</label>
++          <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
++            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600">Retorno da API nacional</label>
++            <div className="flex gap-2">
++              <button
++                type="button"
++                onClick={handleExportAdnResponseJson}
++                disabled={exportingAdnJson}
++                className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
++              >
++                {exportingAdnJson ? 'Exportando...' : 'Exportar JSON'}
++              </button>
++              <button
++                type="button"
++                onClick={handlePrintAdnResponse}
++                className="rounded-lg bg-slate-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
++              >
++                Imprimir retorno
++              </button>
++            </div>
++          </div>
+           <pre className="max-h-72 overflow-auto rounded-lg border border-slate-200 bg-slate-900 p-3 text-xs text-slate-100">
+             {adnResponse || 'Sem retorno ainda.'}
+           </pre>
+diff --git a/src/services/SettingsService.ts b/src/services/SettingsService.ts
+index ab5da6f..acbd04e 100644
+--- a/src/services/SettingsService.ts
++++ b/src/services/SettingsService.ts
+@@ -108,6 +108,8 @@ interface OperationalSettingsInput {
+     nfseAdnPfxPassphrase?: string;
+     nfseAdnCnpjConsulta?: string;
+     nfseAdnTimeoutMs?: number;
++    nfseSerie?: string;
++    nfseProximoNumero?: number;
+     publicSiteBaseUrl?: string;
+     publicApiBaseUrl?: string;
+     oauthGoogleClientId?: string;
+@@ -496,6 +498,14 @@ export class SettingsService {
+       ALTER TABLE "OperationalSettings"
+       ADD COLUMN IF NOT EXISTS nfse_adn_timeout_ms INTEGER NOT NULL DEFAULT 15000
+     `);
++    await prisma.$executeRawUnsafe(`
++      ALTER TABLE "OperationalSettings"
++      ADD COLUMN IF NOT EXISTS nfse_serie TEXT NOT NULL DEFAULT '900'
++    `);
++    await prisma.$executeRawUnsafe(`
++      ALTER TABLE "OperationalSettings"
++      ADD COLUMN IF NOT EXISTS nfse_proximo_numero BIGINT NOT NULL DEFAULT 1
++    `);
+     await prisma.$executeRawUnsafe(` 
+       ALTER TABLE "OperationalSettings" 
+       ADD COLUMN IF NOT EXISTS public_site_base_url TEXT NOT NULL DEFAULT '' 
+@@ -890,22 +900,26 @@ export class SettingsService {
+       nfse_adn_pfx_passphrase: unknown;
+       nfse_adn_cnpj_consulta: unknown;
+       nfse_adn_timeout_ms: unknown;
++      nfse_serie: unknown;
++      nfse_proximo_numero: unknown;
+     }>>(
+-      `SELECT nfse_enabled, nfse_environment, nfse_adn_base_url_homolog, nfse_adn_base_url_prod, nfse_adn_cert_path, nfse_adn_key_path, nfse_adn_pfx_path, nfse_adn_pfx_passphrase, nfse_adn_cnpj_consulta, nfse_adn_timeout_ms
++      `SELECT nfse_enabled, nfse_environment, nfse_adn_base_url_homolog, nfse_adn_base_url_prod, nfse_adn_cert_path, nfse_adn_key_path, nfse_adn_pfx_path, nfse_adn_pfx_passphrase, nfse_adn_cnpj_consulta, nfse_adn_timeout_ms, nfse_serie, nfse_proximo_numero
+        FROM "OperationalSettings" WHERE id = $1 LIMIT 1`,
+       settings.id
+     );
+     const nfse = nfseRows[0] || {
+       nfse_enabled: false,
+       nfse_environment: 'HOMOLOGACAO',
+-      nfse_adn_base_url_homolog: '',
+-      nfse_adn_base_url_prod: '',
++      nfse_adn_base_url_homolog: 'https://adn.producaorestrita.nfse.gov.br',
++      nfse_adn_base_url_prod: 'https://adn.nfse.gov.br',
+       nfse_adn_cert_path: '',
+       nfse_adn_key_path: '',
+       nfse_adn_pfx_path: '',
+       nfse_adn_pfx_passphrase: '',
+       nfse_adn_cnpj_consulta: '',
+       nfse_adn_timeout_ms: 15000,
++      nfse_serie: '900',
++      nfse_proximo_numero: 1,
+     };
+ 
+     return { 
+@@ -986,6 +1000,8 @@ export class SettingsService {
+       nfseAdnPfxPassphrase: String(nfse.nfse_adn_pfx_passphrase || ''),
+       nfseAdnCnpjConsulta: String(nfse.nfse_adn_cnpj_consulta || ''),
+       nfseAdnTimeoutMs: Number(nfse.nfse_adn_timeout_ms || 15000),
++      nfseSerie: String(nfse.nfse_serie || '900'),
++      nfseProximoNumero: Math.max(1, Number(nfse.nfse_proximo_numero || 1)),
+       reportPdfDefaultTemplate: 
+         SettingsService.normalizeReportPdfDefaultTemplate(String(blocked.report_pdf_default_template || 'director')) || 
+         'director', 
+@@ -1057,6 +1073,8 @@ export class SettingsService {
+       nfseAdnPfxPassphrase: _nfseAdnPfxPassphrase,
+       nfseAdnCnpjConsulta: _nfseAdnCnpjConsulta,
+       nfseAdnTimeoutMs: _nfseAdnTimeoutMs,
++      nfseSerie: _nfseSerie,
++      nfseProximoNumero: _nfseProximoNumero,
+       publicSiteBaseUrl: _publicSiteBaseUrl, 
+       publicApiBaseUrl: _publicApiBaseUrl, 
+       oauthGoogleClientId: _oauthGoogleClientId,
+@@ -1166,6 +1184,11 @@ export class SettingsService {
+       14
+     );
+     const normalizedNfseAdnTimeoutMs = SettingsService.normalizeSmartTefTimeout(data.nfseAdnTimeoutMs);
++    // Travamento de série por ambiente para reduzir erro operacional:
++    // Homologação = 900, Produção = 1.
++    const normalizedNfseSerie =
++      (normalizedNfseEnvironment ?? 'HOMOLOGACAO') === 'PRODUCAO' ? '1' : '900';
++    const normalizedNfseProximoNumero = Math.max(1, Math.floor(Number(data.nfseProximoNumero || 1) || 1));
+     const normalizedPublicSiteBaseUrl = SettingsService.normalizeOptionalText(data.publicSiteBaseUrl, 1024); 
+     const normalizedPublicApiBaseUrl = SettingsService.normalizeOptionalText(data.publicApiBaseUrl, 1024);
+     const normalizedOauthGoogleClientId = SettingsService.normalizeOptionalText(data.oauthGoogleClientId, 512);
+@@ -1422,8 +1445,10 @@ export class SettingsService {
+            nfse_adn_pfx_path = $7::text,
+            nfse_adn_pfx_passphrase = $8::text,
+            nfse_adn_cnpj_consulta = $9::text,
+-           nfse_adn_timeout_ms = $10::integer
+-       WHERE id = $11`,
++           nfse_adn_timeout_ms = $10::integer,
++           nfse_serie = $11::text,
++           nfse_proximo_numero = $12::bigint
++       WHERE id = $13`,
+       normalizedNfseEnabled ?? false,
+       normalizedNfseEnvironment ?? 'HOMOLOGACAO',
+       normalizedNfseAdnBaseUrlHomolog ?? '',
+@@ -1434,6 +1459,8 @@ export class SettingsService {
+       normalizedNfseAdnPfxPassphrase ?? '',
+       normalizedNfseAdnCnpjConsulta ?? '',
+       normalizedNfseAdnTimeoutMs ?? 15000,
++      normalizedNfseSerie,
++      normalizedNfseProximoNumero,
+       saved.id
+     );
+ 
+
