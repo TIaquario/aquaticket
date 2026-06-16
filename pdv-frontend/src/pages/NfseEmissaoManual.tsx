@@ -379,11 +379,12 @@ const parsePreviewXml = (xml: string): NfsePreviewData | null => {
   }
 };
 
-type NfsePageMode = 'operacao' | 'diagnostico' | 'emitidas';
+type NfsePageMode = 'operacao' | 'diagnostico' | 'emitidas' | 'cancelamento';
 
 function NfseEmissaoBase({ mode = 'operacao' }: { mode?: NfsePageMode }) {
   const isDiagnosticMode = mode === 'diagnostico';
   const isHistoryMode = mode === 'emitidas';
+  const isCancelMode = mode === 'cancelamento';
   const { token, logout } = useAuth();
   const [notice, setNotice] = useState<Notice>(null);
   const [loadingList, setLoadingList] = useState(false);
@@ -481,7 +482,7 @@ function NfseEmissaoBase({ mode = 'operacao' }: { mode?: NfsePageMode }) {
     return nextNumero;
   }, [nfseAutofillConfig.proximoNumero, persistNextNumero]);
 
-  const hasUnsavedNfseDraft = !isDiagnosticMode && !isHistoryMode && nfseDraftDirty;
+  const hasUnsavedNfseDraft = !isDiagnosticMode && !isHistoryMode && !isCancelMode && nfseDraftDirty;
 
   useBeforeUnload(
     useCallback(
@@ -2440,6 +2441,78 @@ function NfseEmissaoBase({ mode = 'operacao' }: { mode?: NfsePageMode }) {
     );
   }
 
+  if (isCancelMode) {
+    return (
+      <div className="space-y-4">
+        <div className="rounded-2xl border border-slate-200 bg-gradient-to-r from-slate-50 via-white to-rose-50 p-4 shadow-sm sm:p-5">
+          <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-center">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-rose-700">Fiscal • NFS-e</p>
+              <h1 className="mt-1 text-2xl font-bold text-slate-900">Cancelamento de NFS-e</h1>
+              <p className="mt-2 max-w-3xl text-sm text-slate-600">
+                Separe o cancelamento da emissão: informe a chave da NFS-e, gere o evento oficial e transmita à SEFIN.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Link
+                to="/operacao/nfse-manual"
+                className="inline-flex items-center justify-center rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+              >
+                Nova NFS-e
+              </Link>
+              <Link
+                to="/operacao/nfse-emitidas"
+                className="inline-flex items-center justify-center rounded-lg bg-slate-800 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-900"
+              >
+                Ver notas emitidas
+              </Link>
+            </div>
+          </div>
+        </div>
+
+        <CenteredNotice notice={notice} />
+
+        <div className="border border-[#cfcfcf] bg-white px-4 py-3 text-sm text-slate-700">
+          <p className="text-xs font-semibold uppercase tracking-wide text-rose-700">Cancelamento</p>
+          <p className="mt-2 text-xs">
+            Informe a chave da NFS-e e o motivo. O AquaTicket prepara o cancelamento automaticamente.
+          </p>
+          <div className="mt-3 grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto] md:items-center">
+            <input
+              className={input}
+              value={cancelChaveAcesso}
+              onChange={(e) => setCancelChaveAcesso(e.target.value)}
+              placeholder="Chave de acesso da NFS-e"
+            />
+            <input
+              className={input}
+              value={cancelMotivo}
+              onChange={(e) => setCancelMotivo(e.target.value)}
+              placeholder="Motivo do cancelamento"
+            />
+            <button
+              type="button"
+              onClick={handleGerarCancelamentoAutomatico}
+              className="rounded-lg border border-rose-300 bg-white px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+            >
+              Preparar cancelamento
+            </button>
+            <button
+              type="button"
+              onClick={handleCancelarNfse}
+              disabled={cancelandoNfse}
+              className="rounded-lg bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+            >
+              {cancelandoNfse ? 'Cancelando...' : 'Cancelar NFS-e'}
+            </button>
+          </div>
+        </div>
+
+        {historySection}
+      </div>
+    );
+  }
+
   if (isDiagnosticMode) {
     return (
       <div className="space-y-4">
@@ -3705,41 +3778,6 @@ function NfseEmissaoBase({ mode = 'operacao' }: { mode?: NfsePageMode }) {
             </div>
           </div>
         </div>
-        <div className="mt-4 border border-[#cfcfcf] bg-white px-4 py-3 text-sm text-slate-700">
-          <p className="text-xs font-semibold uppercase tracking-wide text-rose-700">Cancelamento</p>
-          <p className="mt-2 text-xs">
-            Informe a chave da NFS-e e o motivo. O AquaTicket prepara o cancelamento automaticamente.
-          </p>
-          <div className="mt-3 grid gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto_auto] md:items-center">
-            <input
-              className={input}
-              value={cancelChaveAcesso}
-              onChange={(e) => setCancelChaveAcesso(e.target.value)}
-              placeholder="Chave de acesso da NFS-e"
-            />
-            <input
-              className={input}
-              value={cancelMotivo}
-              onChange={(e) => setCancelMotivo(e.target.value)}
-              placeholder="Motivo do cancelamento"
-            />
-            <button
-              type="button"
-              onClick={handleGerarCancelamentoAutomatico}
-              className="rounded-lg border border-rose-300 bg-white px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
-            >
-              Preparar cancelamento
-            </button>
-            <button
-              type="button"
-              onClick={handleCancelarNfse}
-              disabled={cancelandoNfse}
-              className="rounded-lg bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
-            >
-              {cancelandoNfse ? 'Cancelando...' : 'Cancelar NFS-e'}
-            </button>
-          </div>
-        </div>
         <details className="mt-4 rounded-xl border border-slate-200 bg-white">
           <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm font-semibold text-slate-800">
             <span>Controle das notas</span>
@@ -4315,6 +4353,10 @@ function NfseEmissaoBase({ mode = 'operacao' }: { mode?: NfsePageMode }) {
 
 export function NfseEmissaoManual() {
   return <NfseEmissaoBase mode="operacao" />;
+}
+
+export function NfseCancelamento() {
+  return <NfseEmissaoBase mode="cancelamento" />;
 }
 
 export function NfseDiagnostico() {
